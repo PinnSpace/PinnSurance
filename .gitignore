@@ -1,0 +1,32 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.eggs/
+build/
+dist/
+.venv/
+venv/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# Checkpoints & large binary outputs
+results/checkpoints/*.pt
+results/checkpoints/*.pth
+results_quick/
+*.pt
+*.pth
+
+# OS / Editor
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+
+# Keep directory placeholders
+!results/checkpoints/.gitkeep
+
+# Local planning notes
+project_idea.md

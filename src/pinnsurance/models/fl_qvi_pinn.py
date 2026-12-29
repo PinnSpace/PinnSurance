@@ -1,0 +1,1031 @@
+"""Second-order (Levenberg-Marquardt) QVI-PINN in float64, built on ``fltorch``.
+
+Same problem, ansatz and public API as :mod:`pinnsurance.models.qvi_pinn`; what changes is
+how a period is trained:
+
+* ``(R, grad R, L R)`` of the network correction ``R`` comes out of one forward pass of
+  :func:`fltorch.forward_operator`, without second-order backpropagation;
+* the weighted residuals on fixed scrambled Sobol pools are a least-squares problem, solved
+  by :class:`fltorch.LevenbergMarquardt` with the exact layerwise Jacobian. All trainable
+  parameters live in supported ``nn.Linear`` or ``fl.RWFLinear`` layers.
+
+Source term. The residual of :mod:`~pinnsurance.models.pde_ops` is affine in ``V``,
+``P(V) = V_tau - G V - lam w`` with ``G V = 0.5 tr(A V_zz) + b . V_z - (r + lam) V``. The
+forward operator yields only the homogeneous part, so for ``V = base + R``::
+
+    P(V) = P(base) + (R_tau - G R)
+
+and the stored source is ``P(base)``, *including* the death benefit ``-lam w``. (In
+``qvi_pinn`` the source is ``P(base) - P(0)`` because there ``P(R)`` brings its own ``-lam w``.)
+"""
+
+from __future__ import annotations
+
+import math
+import time
+from collections.abc import Sequence
+from dataclasses import dataclass, replace
+from pathlib import Path
+from typing import Any
+
+import fltorch as fl
+import torch
+from torch import Tensor, nn
+
+from pinnsurance.models.pde_ops import bs_put_baseline
+from pinnsurance.models.qvi_pinn import (
+    GREEK_NAMES,
+    REGIME_EXCESS,
+    REGIME_GUARANTEED,
+    REGIME_HOLD,
+    REGIME_SURRENDER,
+    _TIE_TOL,
+    BackwardQVIPINN,
+    apply_impulse_operator,
+)
+from pinnsurance.specs import (
+    BlackScholesParams,
+    DomainBounds,
+    GMWBContract,
+    HestonHWParams,
+    MortalityParams,
+    build_candidate_withdrawals,
+    get_device,
+    gompertz_mortality,
+    set_seed,
+    surrender_payoff,
+    terminal_payoff,
+    withdrawal_cashflow,
+)
+
+_EXACT_RMSE = 1e-6  # period M is not trained if its untrained ansatz is this accurate
+_EXHAUSTED_TOL = 1e-7  # w and a below this: nothing is left, the value is exactly zero
+_TAU_MIN = 0.003  # smallest interior collocation time, in units of dt
+_TAU_WEIGHT = 0.03  # interior residuals are weighted by tau / (tau + _TAU_WEIGHT * dt)
+_PUT_EPS = 1e-8  # as in pde_ops: below this the put is replaced by its intrinsic value
+_MIN_VARIANCE = 1e-4  # floor of the local variance in the 4D/5D put
+_PASS_1_SHARE = 0.6  # share of the steps before the collocation points are refreshed
+_RAD_CANDIDATES = 4  # candidates per interior point in the adaptive refresh
+_LOSS_FLOOR = 1e-11
+_MAX_REJECTED = 4  # consecutive steps without progress before a pass is stopped
+_MAX_DAMPING = 1e12
+_CHECKPOINT_KIND = "FLBackwardQVIPINN"
+
+
+def _lm_solver(net: nn.Module, rows: int, solver: str) -> str:
+    """Prefer the smaller row-space system unless the dense Jacobian is too large."""
+    if solver != "auto":
+        return solver
+    p = sum(z.numel() for z in net.parameters())
+    if rows * p > 100_000_000:
+        return "cg"
+    return "woodbury" if rows < p else "auto"
+
+
+def _check_lm_options(refine_steps: int, solver: str) -> None:
+    if not isinstance(refine_steps, int) or refine_steps < 0:
+        raise ValueError("refine_steps must be a nonnegative integer")
+    if solver not in ("auto", "woodbury", "cg"):
+        raise ValueError("Expected auto, woodbury or cg")
+
+
+def _stop_lm(info, rejected: int, loss_floor: float = _LOSS_FLOOR) -> bool:
+    return info.loss < loss_floor or rejected >= _MAX_REJECTED or info.damping >= _MAX_DAMPING
+
+
+class FLPeriodNet(nn.Module):
+    """Value function of one contract period: analytical baseline plus MLP correction.
+
+    Drop-in for :class:`pinnsurance.models.qvi_pinn.PeriodNet`: inputs are ``(B,)`` or
+    ``(B, 1)`` columns ``tau, w, a[, v, r[, mu]]``, the output is ``(B, 1)`` in the dtype of
+    the parameters. ``correction_from_x`` takes the same coordinates as one ``(B, dim + 1)``
+    tensor and also runs on the jets of :func:`fltorch.forward_operator`.
+
+    Args:
+        dim: state dimension (2, 4 or 5).
+        slope: asymptotic slope ``s_k`` of the period.
+        alpha: continuous fee rate.
+        low, high: training box of ``(tau, w, a, *z)``, mapped to ``[-1, 1]``.
+        hidden_dim, num_layers, activation: correction network configuration.
+        arch: "modified_mlp" (gated), "mlp" or "rwf_mlp" (factorized weights).
+        use_put_baseline: period-``M`` ansatz: put control variate and a correction multiplied
+            by ``tau``, which starts at exactly zero.
+        bs_r, bs_sigma: rate and volatility of the 2D put; 4D/5D use the local ``r, sqrt(v)``.
+        g_step, kappa: guaranteed withdrawal and penalty that define the strike.
+        dt: length of the period.
+        head_gain: initial scale of the output weights without the put baseline.
+    """
+
+    x_low: Tensor
+    x_high: Tensor
+    head_gain: Tensor
+
+    def __init__(
+        self,
+        dim: int,
+        slope: float,
+        alpha: float,
+        low: Sequence[float],
+        high: Sequence[float],
+        hidden_dim: int = 64,
+        num_layers: int = 3,
+        activation: str = "silu",
+        use_put_baseline: bool = False,
+        bs_r: float = 0.0,
+        bs_sigma: float = 0.0,
+        g_step: float = 0.10,
+        kappa: float = 0.10,
+        dt: float = 1.0,
+        head_gain: float = 0.1,
+        dtype: torch.dtype = torch.float64,
+        arch: str = "modified_mlp",
+    ) -> None:
+        super().__init__()
+        if dim not in (2, 4, 5):
+            raise ValueError(f"dim must be 2, 4 or 5, got {dim}")
+        x_low, x_high = (torch.as_tensor(b, dtype=torch.float64).clone() for b in (low, high))
+        if x_low.shape != (dim + 1,) or x_high.shape != (dim + 1,) or not bool((x_low < x_high).all()):
+            raise ValueError(f"low and high need {dim + 1} entries with low < high")
+        self.dim = dim
+        self.slope = float(slope)
+        self.alpha = float(alpha)
+        self.use_put_baseline = bool(use_put_baseline)
+        self.bs_r = float(bs_r)
+        self.bs_sigma = float(bs_sigma)
+        self.g_step = float(g_step)
+        self.kappa = float(kappa)
+        self.dt = float(dt)
+        self.register_buffer("x_low", x_low)
+        self.register_buffer("x_high", x_high)
+        self.register_buffer("head_gain", torch.tensor(float(head_gain), dtype=torch.float64))
+        self.arch = arch
+        sizes = [dim + 1] + [hidden_dim] * num_layers + [1]
+        if arch == "modified_mlp":
+            self.net = fl.ModifiedMLP(sizes, activation=activation)
+        elif arch in ("mlp", "rwf_mlp"):
+            self.net = fl.mlp(sizes, activation=activation)
+            if arch == "rwf_mlp":
+                for i, (s, t) in enumerate(zip(sizes[:-1], sizes[1:])):
+                    self.net[2 * i] = fl.RWFLinear(s, t)
+        else:
+            raise ValueError(f"unknown arch {arch!r}")
+        self.to(dtype)
+        self.reset_parameters()
+
+    @property
+    def dtype(self) -> torch.dtype:
+        return self.x_low.dtype
+
+    @torch.no_grad()
+    def reset_parameters(self) -> None:
+        """Xavier-uniform layers with zero biases; output layer zero or scaled by ``head_gain``."""
+        for layer in self.net.modules():
+            if isinstance(layer, nn.Linear):
+                nn.init.xavier_uniform_(layer.weight)
+                nn.init.zeros_(layer.bias)
+            elif isinstance(layer, fl.RWFLinear):
+                # W = exp(s) V. Initialize the effective W, then solve for V.
+                layer.s.normal_(0.5, 0.1)
+                nn.init.xavier_uniform_(layer.V).mul_((-layer.s).exp())
+                nn.init.zeros_(layer.bias)
+        head = self.net.out if self.arch == "modified_mlp" else self.net[-1]
+        weight = head.V if isinstance(head, fl.RWFLinear) else head.weight
+        weight.mul_(0.0 if self.use_put_baseline else self.head_gain)
+
+    def _columns(self, coords: Sequence[Tensor | None]) -> list[Tensor]:
+        if len(coords) != self.dim + 1 or any(x is None for x in coords):
+            raise ValueError(f"a {self.dim}D period network takes {self.dim + 1} coordinates")
+        return [x.reshape(-1, 1).to(self.dtype) for x in coords]
+
+    def _put_inputs(self, a: Tensor, z: Sequence[Tensor]) -> tuple[Tensor, Any, Any]:
+        """Strike, rate and volatility of the put control variate."""
+        strike = a - self.kappa * (a - self.g_step).clamp(min=0.0)
+        if self.dim == 2:
+            return strike, self.bs_r, self.bs_sigma
+        return strike, z[1], z[0].clamp(min=_MIN_VARIANCE).sqrt()
+
+    def baseline(self, tau: Tensor, w: Tensor, a: Tensor, *z: Tensor) -> Tensor:
+        """Parameter-free part of the ansatz."""
+        tau, w, a, *z = self._columns((tau, w, a, *z))
+        linear = self.slope * torch.exp(-self.alpha * tau) * w
+        if not self.use_put_baseline:
+            return linear
+        tau, w, a, *z = (x.double() for x in (tau, w, a, *z))
+        strike, rate, sigma = self._put_inputs(a, z)
+        return linear + bs_put_baseline(tau, w, strike, rate, self.alpha, sigma).to(self.dtype)
+
+    @torch.no_grad()
+    def baseline_greeks(
+        self, tau: Tensor, w: Tensor, a: Tensor, *z: Tensor, include_a: bool = False
+    ) -> dict[str, Tensor]:
+        """Closed-form value and Greeks of :meth:`baseline`, keyed as in ``compute_greeks``."""
+        tau, w, a, *z = self._columns((tau, w, a, *z))
+        fee = torch.exp(-self.alpha * tau)
+        out = {name: torch.zeros_like(w) for name in GREEK_NAMES[: self.dim + 1]}
+        out["V"], out["delta"] = self.slope * fee * w, self.slope * fee
+        if include_a:
+            out["V_a"] = torch.zeros_like(w)
+        if not self.use_put_baseline:
+            return out
+
+        strike, rate, sigma = self._put_inputs(a, z)
+        rate, sigma = (torch.as_tensor(x, dtype=w.dtype, device=w.device) for x in (rate, sigma))
+        discount = torch.exp(-rate * tau)
+        regular = (tau > _PUT_EPS) & (w > _PUT_EPS) & (strike > _PUT_EPS) & (sigma > _PUT_EPS)
+        one = torch.ones_like(w)
+        tau_s, w_s, strike_s, sigma_s = (torch.where(regular, x, one) for x in (tau, w, strike, sigma))
+        total_vol = sigma_s * tau_s.sqrt()
+        d1 = (torch.log(w_s / strike_s) + (rate - self.alpha) * tau_s) / total_vol + 0.5 * total_vol
+        root2 = math.sqrt(2.0)
+        below = (strike * discount > w * fee).to(w.dtype)  # exercised for sure if not `regular`
+        n1 = torch.where(regular, 0.5 * torch.erfc(d1 / root2), below)  # N(-d1)
+        n2 = torch.where(regular, 0.5 * torch.erfc((d1 - total_vol) / root2), below)  # N(-d2)
+        density = torch.exp(-0.5 * d1.square()) / math.sqrt(2.0 * math.pi) * regular
+
+        out["V"] = out["V"] + strike * discount * n2 - w * fee * n1
+        out["delta"] = out["delta"] - fee * n1
+        out["gamma"] = fee * density / (w_s * total_vol)
+        if include_a:
+            out["V_a"] = discount * n2 * (1.0 - self.kappa * (a >= self.g_step).to(a.dtype))
+        if self.dim > 2:
+            # d/dv = (d/dsigma) / (2 sigma); the floor on the variance switches it off
+            out["vega_v"] = w * fee * density * tau_s.sqrt() / (2.0 * sigma_s) * (z[0] > _MIN_VARIANCE)
+            out["rho"] = -tau * strike * discount * n2
+        return out
+
+    def correction_from_x(self, x: Tensor) -> Tensor:
+        """Trainable part of the ansatz at rows ``x = (tau, w, a, *z)``."""
+        x_norm = (2.0 * x - (self.x_high + self.x_low)) / (self.x_high - self.x_low)
+        out = self.net(x_norm)
+        return x[:, :1] * out if self.use_put_baseline else out
+
+    def correction(self, *coords: Tensor) -> Tensor:
+        """:meth:`correction_from_x` for separate columns."""
+        return self.correction_from_x(torch.cat(self._columns(coords), dim=1))
+
+    def forward(
+        self,
+        tau: Tensor,
+        w: Tensor,
+        a: Tensor,
+        v: Tensor | None = None,
+        r: Tensor | None = None,
+        mu: Tensor | None = None,
+    ) -> Tensor:
+        coords = (tau, w, a, v, r, mu)[: self.dim + 1]
+        return self.baseline(*coords) + self.correction(*coords)
+
+
+@dataclass
+class _Rows:
+    """PDE rows with everything that does not depend on the network."""
+
+    x: Tensor  # (N, dim + 1)
+    A: Tensor  # (N, k, k) diffusion matrix over the coordinates `dims`
+    drift: Tensor  # (N, k)
+    kill: Tensor  # (N,) discount rate plus hazard
+    source: Tensor  # (N,) PDE residual of the baseline
+    root_weight: Tensor  # (N,) square root of the time weight
+
+    def __getitem__(self, index: Tensor) -> _Rows:
+        return _Rows(*(getattr(self, name)[index] for name in self.__dataclass_fields__))
+
+
+@dataclass
+class _Pool:
+    """Fixed collocation points of one least-squares problem."""
+
+    interior: _Rows
+    w0: _Rows
+    wmax: Tensor
+    wmax_source: Tensor
+    term: Tensor
+    term_target: Tensor
+    a0: Tensor
+    zero: Tensor
+    impulse_options: tuple[int, int]
+
+
+class FLBackwardQVIPINN(BackwardQVIPINN):
+    """Backward sequence of period PINNs trained by Levenberg-Marquardt in float64.
+
+    A :class:`BackwardQVIPINN` with a different network (:class:`FLPeriodNet`) and
+    :meth:`fit`. Pricing, Greeks, policy and persistence keep their conventions, except that
+    the two evaluation methods also take ``side``: at an interior anniversary ``t_k``,
+    ``"minus"`` is the value before the withdrawal (period ``k`` at ``tau = 0``) and
+    ``"plus"`` the value after it (period ``k + 1`` at ``tau = dt``). ``eval_value`` defaults
+    to ``"minus"`` like ``FD2DSolver``, whereas ``BackwardQVIPINN.eval_value`` is always
+    post-withdrawal.
+
+    Args:
+        dim, contract, market_params, mortality_params, bounds, device: see
+            :class:`BackwardQVIPINN`.
+        hidden_dim, num_layers, activation: size of every period network.
+        dtype: dtype of the networks and of the training.
+        arch: architecture for every period, as in FLPeriodNet.
+    """
+
+    def __init__(
+        self,
+        dim: int,
+        contract: GMWBContract | None = None,
+        market_params: BlackScholesParams | HestonHWParams | None = None,
+        mortality_params: MortalityParams | None = None,
+        bounds: DomainBounds | None = None,
+        hidden_dim: int = 64,
+        num_layers: int = 3,
+        activation: str = "silu",
+        dtype: torch.dtype = torch.float64,
+        device: torch.device | str | None = None,
+        arch: str = "modified_mlp",
+    ) -> None:
+        super().__init__(
+            dim, contract, market_params, mortality_params, bounds, hidden_dim, num_layers, device
+        )
+        self.activation = activation
+        self.arch = arch
+        self.dtype = dtype
+        c = self.contract
+        box = [(0.0, c.dt)] + [self._range(name) for name in ("w", "a", *self.factors)]
+        low, high = zip(*box)
+        self.period_nets = nn.ModuleDict()  # replaces the networks of the base class
+        for k in range(1, c.n_periods + 1):
+            self.period_nets[str(k)] = FLPeriodNet(
+                dim,
+                slope=self.slopes[k],
+                alpha=c.fee_rate,
+                low=low,
+                high=high,
+                hidden_dim=hidden_dim,
+                num_layers=num_layers,
+                activation=activation,
+                arch=arch,
+                use_put_baseline=k == c.n_periods,
+                bs_r=self.market_params.r if dim == 2 else 0.0,
+                bs_sigma=self.market_params.sigma if dim == 2 else 0.0,
+                g_step=c.g_step,
+                kappa=c.surrender_penalty,
+                dt=c.dt,
+                dtype=dtype,
+            )
+        self.period_nets.to(self.device)
+
+    # ------------------------------------------------------------- PDE operator
+
+    @property
+    def _pde_dims(self) -> list[int]:
+        """Columns of ``x`` the generator differentiates: ``w`` and ``z``, but not ``a``."""
+        return [1, *range(3, self.dim + 1)]
+
+    def _operator(self, k: int, x: Tensor) -> tuple[Tensor, Tensor, Tensor]:
+        """``(A, drift, r + lam)`` of the pricing PDE at rows ``x``, as in ``pde_ops``."""
+        alpha, w = self.contract.fee_rate, x[:, 1]
+        t = k * self.contract.dt - x[:, 0]
+        if self.dim == 2:
+            p = self.market_params
+            A = (p.sigma**2 * w.square())[:, None, None]
+            return A, ((p.r - alpha) * w)[:, None], torch.full_like(w, p.r + p.mortality_rate)
+
+        p = self.market_params
+        v, r = x[:, 3], x[:, 4]
+        vol = v.clamp(min=0.0).sqrt()
+        n_factors = self.dim - 1
+        A = x.new_zeros(x.shape[0], n_factors, n_factors)
+        A[:, 0, 0] = v * w.square()
+        A[:, 1, 1] = p.xi**2 * v
+        A[:, 2, 2] = p.sigma_r**2
+        A[:, 0, 1] = A[:, 1, 0] = p.rho_sv * p.xi * v * w
+        A[:, 0, 2] = A[:, 2, 0] = p.rho_sr * p.sigma_r * vol * w
+        A[:, 1, 2] = A[:, 2, 1] = p.rho_vr * p.xi * p.sigma_r * vol
+        drift = [(r - alpha) * w, p.kappa_v * (p.theta_v - v), p.kappa_r * (p.theta_r - r)]
+        if self.dim == 5:
+            q, mu = self.mortality_params, x[:, 5]
+            A[:, 3, 3] = q.sigma_mu**2 * mu
+            drift.append(q.kappa_mu * (q.theta_mu(t) - mu))
+            lam = mu
+        elif p.mortality_age_x0 is not None:
+            lam = gompertz_mortality(t, p.mortality_age_x0)
+        else:
+            lam = torch.zeros_like(w)
+        return A, torch.stack(drift, dim=1), r + lam
+
+    def _pde_rows(self, k: int, x: Tensor) -> _Rows:  # type: ignore[override]
+        A, drift, kill = self._operator(k, x)
+        source = self._residual(k, self.period_nets[str(k)].baseline, x, False)[0][:, 0]
+        root_weight = (x[:, 0] / (x[:, 0] + _TAU_WEIGHT * self.contract.dt)).sqrt()
+        return _Rows(x, A, drift, kill, source, root_weight)
+
+    def _pde_residual(self, k: int, rows: _Rows) -> Tensor:
+        """``V_tau - L V`` of period ``k``, shape ``(N,)``, from one forward pass."""
+        net = self.period_nets[str(k)]
+        d = fl.forward_operator(
+            net.correction_from_x, rows.x, A=rows.A, drift=rows.drift, dims=self._pde_dims, grad=True
+        )
+        return d.grad[:, 0, 0] - d.lap[:, 0] + rows.kill * d.value[:, 0] + rows.source
+
+    def _w_operator(self, k: int, x: Tensor, coef: float, grad: bool) -> fl.Derivatives:
+        """Forward pass with ``lap = 0.5 * coef * R_ww``."""
+        A = torch.tensor([coef], dtype=x.dtype, device=x.device)
+        net = self.period_nets[str(k)]
+        return fl.forward_operator(net.correction_from_x, x, A=A, dims=[1], grad=grad)
+
+    # ------------------------------------------------------------ training data
+
+    def _sample_states(self, n: int, seed: int) -> Tensor:  # type: ignore[override]
+        """``n`` scrambled Sobol rows ``(tau, w, a, *z)``, denser where the solution bends."""
+        engine = torch.quasirandom.SobolEngine(self.dim + 4, scramble=True, seed=seed)
+        u = engine.draw(n, dtype=torch.float64).to(self.device)
+        u_tau, u_w, u_a, pick_tau, pick_a, pick_w, *u_z = u.unbind(1)
+        c = self.contract
+        w_lo, w_hi = self._range("w")
+        a_lo, a_hi = self._range("a")
+
+        # Retain uniform time coverage while resolving the short-time diffusion layer.
+        u_tau = torch.where(pick_tau < 0.4, u_tau.pow(3), u_tau)
+        tau = c.dt * (_TAU_MIN + (1.0 - _TAU_MIN) * u_tau)
+
+        # a: uniform with atoms at the edges a = 0 and a = 1, plus 15% in [0, 2G]
+        a = a_lo + (a_hi - a_lo) * (1.15 * u_a - 0.05).clamp(0.0, 1.0)
+        a = torch.where(pick_a < 0.15, (a_lo + 2.0 * c.g_step * u_a).clamp(max=a_hi), a)
+
+        # 35% global, 25% low wealth, 20% each around K(a) and the diagonal.
+        # Diffusive width shrinks like sqrt(tau), with a floor for shifted kinks.
+        strike = a - c.surrender_penalty * (a - c.g_step).clamp(min=0.0)
+        normal = math.sqrt(2.0) * torch.erfinv((2.0 * u_w - 1.0).clamp(-1.0 + 1e-6, 1.0 - 1e-6))
+        width = 0.025 + 0.25 * a * tau.sqrt()
+        near_kink = torch.where(pick_w < 0.20, strike, a) + width * normal
+        low_hi = min(w_hi, max(w_lo, 0.6))
+        w = w_lo + torch.where(pick_w < 0.65, (low_hi - w_lo) * u_w, (w_hi - w_lo) * u_w)
+        w = torch.where(pick_w < 0.40, near_kink, w).clamp(w_lo, w_hi)
+
+        z = [lo + (hi - lo) * s for s, (lo, hi) in zip(u_z, map(self._range, self.factors))]
+        return torch.stack([tau, w, a, *z], dim=1).to(self.dtype)
+
+    @torch.no_grad()
+    def _terminal_rows(
+        self, k: int, n: int, n_gamma: int, seed: int, refine_steps: int = 0,
+        solver: str = "auto", geodesic: bool = False,
+    ) -> tuple[Tensor, Tensor]:
+        """Rows at ``tau = 0`` and the values left there for the correction."""
+        _check_lm_options(refine_steps, solver)
+        net, c = self.period_nets[str(k)], self.contract
+        x = self._sample_states(n, seed)
+        x[:, 0] = 0.0
+        w, a, *z = x[:, 1:].unbind(1)
+        if k == c.n_periods:
+            value = terminal_payoff(w, a, c.g_step, c.surrender_penalty)
+        elif refine_steps:
+            value, _, _ = self._impulse_with_refinement(
+                k, w, a, dict(zip(self.factors, z)), n_gamma, refine_steps
+            )
+        else:
+            value, _, _ = apply_impulse_operator(
+                self._continuation(k), w, a, c, *z, n_gamma=n_gamma, chunk_size=262144
+            )
+        return x, value - net.baseline(*x.unbind(1))[:, 0]
+
+    def _make_pool(
+        self, k: int, n_pde: int, n_term: int, n_bc: int, n_gamma: int, seed: int,
+        refine_steps: int = 0,
+    ) -> _Pool:
+        interior = self._sample_states(n_pde, seed)
+        w0, wmax, a0, zero = (self._sample_states(n_bc, seed + i) for i in range(1, 5))
+        w0[:, 1] = self.bounds.w_min
+        wmax[:, 1] = self.bounds.w_max
+        a0[:, 2] = 0.0
+        zero[:, 1:3] = 0.0
+        term, term_target = self._terminal_rows(k, n_term, n_gamma, seed + 5, refine_steps)
+        _, _, base_grads = self._residual(k, self.period_nets[str(k)].baseline, wmax, False)
+        return _Pool(
+            interior=self._pde_rows(k, interior),
+            w0=self._pde_rows(k, w0),
+            wmax=wmax,
+            wmax_source=base_grads["V_ww"][:, 0],
+            term=term,
+            term_target=term_target,
+            a0=a0,
+            zero=zero,
+            impulse_options=(n_gamma, refine_steps),
+        )
+
+    @torch.no_grad()
+    def _adapt_pool(
+        self, k: int, pool: _Pool, seed: int, n_gamma: int = 41, refine_steps: int = 0,
+    ) -> _Pool:
+        """Resample interior and anniversary rows by their respective residuals."""
+        n = pool.interior.x.shape[0]
+        rows = self._pde_rows(k, self._sample_states(_RAD_CANDIDATES * n, seed))
+        size = (rows.root_weight * self._pde_residual(k, rows)).abs()
+        density = size / size.mean().clamp(min=torch.finfo(size.dtype).tiny) + 1.0
+        gen = torch.Generator(device=size.device).manual_seed(seed)
+        chosen = torch.multinomial(density, n, generator=gen)
+        pool = replace(pool, interior=rows[chosen])
+        if k < self.contract.n_periods:
+            nt = len(pool.term)
+            # Keep difficult first-pass states eligible. Their continuation is
+            # frozen, so only the fresh half needs new impulse evaluations.
+            reuse = pool.impulse_options == (n_gamma, refine_steps)
+            term, target = self._terminal_rows(k, nt if reuse else 2 * nt, n_gamma, seed + 5, refine_steps)
+            if reuse:
+                term = torch.cat((pool.term, term))
+                target = torch.cat((pool.term_target, target))
+            gen.manual_seed(seed + 5)
+            error = (self.period_nets[str(k)].correction_from_x(term)[:, 0] - target).abs()
+            ids = torch.multinomial(error + error.mean() + 1e-15, nt, generator=gen)
+            pool = replace(pool, term=term[ids], term_target=target[ids],
+                           impulse_options=(n_gamma, refine_steps))
+        return pool
+
+    # ----------------------------------------------------------------- training
+
+    def _no_arb(self, k: int, x: Tensor) -> Tensor:
+        """One smooth residual per state so the layerwise tape preserves row locality."""
+        d = self._w_operator(k, x, 2.0, grad=True)
+        base = self.period_nets[str(k)].baseline_greeks(*x.unbind(1), include_a=True)
+        slopes = torch.stack([
+            d.grad[:, 0, 1] + base["delta"][:, 0],
+            d.lap[:, 0] + base["gamma"][:, 0],
+            d.grad[:, 0, 2] + base["V_a"][:, 0],
+        ], dim=1)
+        # Squaring this residual adds the three squared smooth negative parts.
+        violations = nn.functional.softplus(-slopes, beta=1000.0)
+        return (violations.square().sum(dim=1) + 1e-24).sqrt()
+
+    def _errors(self, k: int, pool: _Pool, no_arb: bool = False) -> dict[str, Tensor]:
+        """Unweighted residual blocks, each of shape ``(n_block,)``.
+
+        Every block needs a forward pass of its own: the layerwise Jacobian matches the rows
+        of a block to those of a layer call one to one.
+        """
+        net = self.period_nets[str(k)]
+        out = {name: self._pde_residual(k, getattr(pool, name)) for name in ("interior", "w0")}
+        out["wmax"] = self._w_operator(k, pool.wmax, 2.0, grad=False).lap[:, 0] + pool.wmax_source
+        out["terminal"] = net.correction_from_x(pool.term)[:, 0] - pool.term_target
+        if self.has_mortality:
+            # At a = 0 the value is 1-homogeneous in w, and so is the baseline: R = w R_w.
+            d = self._w_operator(k, pool.a0, 0.0, grad=True)
+            out["a0"] = d.value[:, 0] - pool.a0[:, 1] * d.grad[:, 0, 1]
+        else:
+            out["a0"] = net.correction_from_x(pool.a0)[:, 0]  # the linear baseline is exact
+        out["zero"] = net.correction_from_x(pool.zero)[:, 0]
+        if no_arb:
+            out["no_arb"] = self._no_arb(k, pool.interior.x)
+        return out
+
+    @staticmethod
+    def _weighted(errors: dict[str, Tensor], pool: _Pool, coef: dict[str, float]) -> dict[str, Tensor]:
+        """Blocks whose summed mean squares are the training loss."""
+        root = {"interior": pool.interior.root_weight, "w0": pool.w0.root_weight}
+        return {name: math.sqrt(coef[name]) * root.get(name, 1.0) * e for name, e in errors.items()}
+
+    @torch.no_grad()
+    def _metrics(  # type: ignore[override]
+        self, k: int, pool: _Pool, coef: dict[str, float]
+    ) -> dict[str, float]:
+        """Weighted loss, and unweighted interior PDE and terminal RMSE."""
+        errors = self._errors(k, pool, "no_arb" in coef)
+        loss = sum(b.square().mean() for b in self._weighted(errors, pool, coef).values())
+        rmse = [errors[name].square().mean().sqrt() for name in ("interior", "terminal")]
+        return dict(zip(("loss", "pde_rmse", "term_rmse"), torch.stack([loss, *rmse]).tolist()))
+
+    @staticmethod
+    def _optimizer(
+        net: nn.Module, scaling: str = "marquardt", jacobian: str = "layerwise",
+        solver: str = "auto", geodesic: bool = False,
+    ) -> fl.LevenbergMarquardt:
+        return fl.LevenbergMarquardt(
+            net,
+            damping="auto",
+            scaling=scaling,
+            solver=solver,
+            geodesic=geodesic,
+            jacobian=jacobian,
+            solve_dtype=torch.float64,
+        )
+
+    def fit(  # type: ignore[override]
+        self,
+        first_period_steps: int = 45,
+        warm_period_steps: int = 25,
+        n_pde: int = 2048,
+        n_term: int = 1536,
+        n_bc: int = 256,
+        w_term: float = 25.0,
+        w_w0: float = 2.0,
+        w_wmax: float = 1.0,
+        w_a0: float = 10.0,
+        w_zero: float = 20.0,
+        n_gamma: int = 41,
+        use_rad: bool = True,
+        use_ntk_balance: bool = False,
+        log_every: int = 10,
+        seed: int = 2026,
+        scaling: str = "marquardt",
+        w_no_arb: float = 0.0,
+        refine_steps: int = 0,
+        solver: str = "auto",
+        geodesic: bool = False,
+    ) -> dict[str, Any]:
+        """Train all periods backward from ``k = M`` to ``1`` by Levenberg-Marquardt.
+
+        Each period takes 60% of its steps on a first set of points and the rest on a second
+        one. After either pass the weights are kept only if they lower the loss on held-out
+        points, so a period never ends worse than it started. Periods ``M`` and ``M - 1``
+        start from fresh weights, earlier ones from their successor.
+
+        Args:
+            first_period_steps, warm_period_steps: LM steps of fresh and warm-started periods.
+            n_pde, n_term, n_bc: interior points, points at ``tau = 0``, and points for each
+                of ``w = 0``, ``w = w_max``, ``a = 0`` and ``w = a = 0``.
+            w_term, w_w0, w_wmax, w_a0, w_zero: loss weights relative to the interior PDE.
+            w_no_arb: weight for squared negative parts of delta, gamma and V_a.
+                Zero skips the extra forward operator entirely.
+            n_gamma: withdrawal candidates in the impulse operator.
+            refine_steps: golden-section iterations around the best grid withdrawal.
+            solver: auto, woodbury or cg. Auto uses the actual training row count.
+            geodesic: enable LM geodesic acceleration.
+            use_rad: choose interior and anniversary points by residual size, otherwise
+                they are a new Sobol set.
+            use_ntk_balance: multiply the loss weights by :func:`fltorch.balance_blocks`,
+                recomputed at the start of each pass. Held-out losses keep the plain weights.
+            log_every: print and log interval in steps; ``<= 0`` disables printing.
+            seed: seeds initialization and sampling.
+            scaling: damping metric of :class:`fltorch.LevenbergMarquardt`. With the default
+                64 x 3 network ``"identity"`` converged much faster than ``"marquardt"``: the
+                small initial output weights make most of ``diag(J^T J)`` tiny, and the damping
+                then starts near 1e4 and stalls around 1.
+
+        Returns:
+            The dictionary of :meth:`BackwardQVIPINN.fit` with ``max_`` / ``mean_`` of
+            ``pde_rmse`` and ``term_rmse`` and ``n_periods``; also stored in ``self.history``.
+            Periods also report ``jacobian``, the Jacobian mode that was used (``None`` if the
+            period was not trained).
+        """
+        _check_lm_options(refine_steps, solver)
+        if min(first_period_steps, warm_period_steps, n_pde, n_term, n_bc) < 1:
+            raise ValueError("step counts and point counts must be positive")
+        if not math.isfinite(w_no_arb) or w_no_arb < 0:
+            raise ValueError("w_no_arb must be finite and nonnegative")
+        set_seed(seed)
+        coef = {
+            "interior": 1.0,
+            "w0": w_w0,
+            "wmax": w_wmax,
+            "terminal": w_term,
+            "a0": w_a0,
+            "zero": w_zero,
+        }
+        if w_no_arb:
+            coef["no_arb"] = w_no_arb
+        m = self.contract.n_periods
+        sizes = (n_pde, n_term, n_bc, n_gamma)
+        periods: dict[int, dict[str, Any]] = {}
+        start = time.perf_counter()
+
+        for k in range(m, 0, -1):
+            period_start = time.perf_counter()
+            period_seed = 1000 * seed + 100 * k
+            net = self.period_nets[str(k)]
+            fresh = k >= m - 1
+            if fresh:
+                net.reset_parameters()
+            else:
+                net.net.load_state_dict(self.period_nets[str(k + 1)].net.state_dict())
+            net.requires_grad_(True)
+
+            held_out = self._make_pool(k, 2 * n_pde, 2 * n_term, n_bc, n_gamma, period_seed + 50, refine_steps)
+            before = self._metrics(k, held_out, coef)
+            exact = k == m and max(before["pde_rmse"], before["term_rmse"]) < _EXACT_RMSE
+            steps, log, jacobian = 0, [], None
+            if not exact:
+                budget = first_period_steps if fresh else warm_period_steps
+                steps, log, jacobian = self._run_lm(
+                    k, held_out, before["loss"], budget, sizes, coef, use_rad, use_ntk_balance,
+                    log_every, period_seed, scaling, refine_steps, solver, geodesic,
+                )  # fmt: skip
+            after = self._metrics(k, held_out, coef)
+            if not math.isfinite(after["loss"]):
+                raise FloatingPointError(f"training of period {k} diverged")
+            net.requires_grad_(False)
+            periods[k] = {
+                "steps": steps,
+                "pde_rmse": after["pde_rmse"],
+                "term_rmse": after["term_rmse"],
+                "val_loss_initial": before["loss"],
+                "val_loss_final": after["loss"],
+                "elapsed_sec": time.perf_counter() - period_start,
+                "log": log,
+                "jacobian": jacobian,
+            }
+            if log_every > 0:
+                print(
+                    f"[{self.dim}D FL-QVI-PINN] period {k:2d}/{m}: {steps} LM steps, "
+                    f"val loss {before['loss']:.2e} -> {after['loss']:.2e}, "
+                    f"pde rmse {after['pde_rmse']:.2e}, terminal rmse {after['term_rmse']:.2e}, "
+                    f"{periods[k]['elapsed_sec']:.1f}s",
+                    flush=True,
+                )
+
+        pde_rmse, term_rmse = ([p[key] for p in periods.values()] for key in ("pde_rmse", "term_rmse"))
+        self.history = {
+            "periods": periods,
+            "total_elapsed_sec": time.perf_counter() - start,
+            "price_at_inception": self.price_at_inception(),
+            "max_pde_rmse": max(pde_rmse),
+            "max_term_rmse": max(term_rmse),
+            "mean_pde_rmse": sum(pde_rmse) / m,
+            "mean_term_rmse": sum(term_rmse) / m,
+            "n_periods": m,
+        }
+        return self.history
+
+    def _run_lm(
+        self,
+        k: int,
+        held_out: _Pool,
+        best_loss: float,
+        budget: int,
+        sizes: tuple[int, int, int, int],
+        coef: dict[str, float],
+        use_rad: bool,
+        use_ntk_balance: bool,
+        log_every: int,
+        seed: int,
+        scaling: str,
+        refine_steps: int = 0,
+        solver: str = "auto",
+        geodesic: bool = False,
+    ) -> tuple[int, list[dict[str, float]], str]:
+        """Two LM passes that leave the best held-out weights in the network."""
+        net = self.period_nets[str(k)]
+        n_pde, n_term, n_bc, n_gamma = sizes
+        rows = n_pde * (1 + int("no_arb" in coef)) + n_term + 4 * n_bc
+        opt = self._optimizer(net, scaling, solver=_lm_solver(net, rows, solver), geodesic=geodesic)
+        best = {name: x.clone() for name, x in net.state_dict().items()}
+        pass_1 = math.ceil(_PASS_1_SHARE * budget)
+        done, log = 0, []
+
+        for number, pass_steps in enumerate((pass_1, budget - pass_1)):
+            if pass_steps == 0:
+                continue
+            if number == 0:
+                pool = self._make_pool(k, *sizes, seed, refine_steps)
+            else:
+                pool = (
+                    self._adapt_pool(k, pool, seed + 10, n_gamma, refine_steps)
+                    if use_rad
+                    else self._make_pool(k, *sizes, seed + 10, refine_steps)
+                )
+                opt.resampled()
+
+            def residuals() -> dict[str, Tensor]:
+                return self._weighted(self._errors(k, pool, "no_arb" in coef), pool, train_coef)
+
+            train_coef = coef
+            if use_ntk_balance:
+                balance = fl.balance_blocks(net, residuals)
+                train_coef = {name: coef[name] * balance[name] for name in coef}
+
+            rejected = 0
+            for i in range(pass_steps):
+                info = opt.step(residuals)
+                done += 1
+                rejected = 0 if info.accepted else rejected + 1
+                stop = _stop_lm(info, rejected)
+                last = stop or i == pass_steps - 1
+                if done == 1 or last or (log_every > 0 and done % log_every == 0):
+                    log.append(
+                        {
+                            "step": done,
+                            **self._metrics(k, held_out, coef),
+                            "train_loss": info.loss,
+                            "damping": info.damping,
+                        }
+                    )
+                if stop:
+                    break
+
+            if log[-1]["loss"] < best_loss:
+                best_loss = log[-1]["loss"]
+                best = {name: x.clone() for name, x in net.state_dict().items()}
+            else:
+                net.load_state_dict(best)
+        return done, log, opt.jacobian
+
+    # ---------------------------------------------------------------- inference
+
+    @torch.no_grad()
+    def policy_fn(
+        self, k: int, w: Any, a: Any, v: Any = None, r: Any = None, mu: Any = None,
+        n_gamma: int = 41, refine_steps: int = 0,
+    ) -> tuple[Any, Any]:
+        """Optionally refine the best grid withdrawal by a local golden-section search."""
+        if not isinstance(refine_steps, int) or refine_steps < 0:
+            raise ValueError("refine_steps must be a nonnegative integer")
+        k, c = int(k), self.contract
+        if not refine_steps or not 1 <= k < c.n_periods:
+            return super().policy_fn(k, w, a, v, r, mu, n_gamma)
+        x, restore = self._ingest(w=w, a=a, v=v, r=r, mu=mu)
+        w, a = x.pop("w").clamp_min(0), x.pop("a").clamp_min(0)
+
+        _, gamma, take = self._impulse_with_refinement(k, w, a, x, n_gamma, refine_steps)
+        return restore(gamma), restore(take)
+
+    def _impulse_with_refinement(
+        self, k: int, w: Tensor, a: Tensor, x: dict[str, Tensor], n_gamma: int, refine_steps: int,
+    ) -> tuple[Tensor, Tensor, Tensor]:
+        """Return the Bellman value, withdrawal and surrender flag on flat states."""
+        c = self.contract
+
+        def objective(g: Tensor) -> Tensor:
+            # Both the initial grid and each subsequent trial have shape (batch, count).
+            post = {key: val[:, None].expand_as(g).reshape(-1) for key, val in x.items()}
+            post["tau"] = torch.full_like(g.reshape(-1), c.dt)
+            post["w"] = (w[:, None] - g).clamp_min(0).reshape(-1)
+            post["a"] = (a[:, None] - g).clamp_min(0).reshape(-1)
+            return withdrawal_cashflow(g, c.g_step, c.surrender_penalty) + self._value(
+                k + 1, post
+            ).view_as(g)
+
+        grid = build_candidate_withdrawals(w, a, c.g_step, n_grid=n_gamma)
+        best, index = objective(grid).max(dim=1, keepdim=True)
+        gamma = grid.gather(1, index)
+        # Skip duplicate kink points, including repeated endpoints.
+        lo = torch.where(grid < gamma, grid, 0.0).amax(dim=1, keepdim=True)
+        hi = torch.where(grid > gamma, grid, a[:, None]).amin(dim=1, keepdim=True)
+        ratio = (math.sqrt(5.0) - 1.0) / 2.0
+        left, right = hi - ratio * (hi - lo), lo + ratio * (hi - lo)
+        flt, frt = objective(torch.cat([left, right], 1)).chunk(2, dim=1)
+        for step in range(refine_steps):
+            go_right = frt > flt
+            score = torch.maximum(flt, frt)
+            gamma = torch.where(score > best, torch.where(go_right, right, left), gamma)
+            best = torch.maximum(best, score)
+            if step + 1 == refine_steps:
+                break
+            lo, hi = torch.where(go_right, left, lo), torch.where(go_right, hi, right)
+            trial = torch.where(go_right, lo + ratio * (hi - lo), hi - ratio * (hi - lo))
+            value = objective(trial)
+            left, right = torch.where(go_right, right, trial), torch.where(go_right, trial, left)
+            flt, frt = torch.where(go_right, frt, value), torch.where(go_right, value, flt)
+
+        surrender = surrender_payoff(w, a, c.g_step, c.surrender_penalty)
+        take = (surrender > best[:, 0] + _TIE_TOL) & (w > 1e-6)
+        return torch.maximum(best[:, 0], surrender), gamma[:, 0].masked_fill(take, 0.0), take
+
+    def _split_time(self, t: Tensor, side: str = "plus") -> tuple[Tensor, Tensor]:
+        """Period index and ``tau``; ``side`` decides to which period an anniversary belongs."""
+        if side not in ("minus", "plus"):
+            raise ValueError(f"side must be 'minus' or 'plus', got {side!r}")
+        k, tau = super()._split_time(t)
+        if side == "minus":
+            c = self.contract
+            at_start = (t - (k - 1) * c.dt).abs() <= 1e-6 * c.maturity
+            before = at_start & (k > 1) & (k <= c.n_periods)
+            k, tau = torch.where(before, k - 1, k), tau.masked_fill(before, 0.0)
+        return k, tau
+
+    @staticmethod
+    def _exhausted(x: dict[str, Tensor]) -> Tensor:
+        return (x["w"] <= _EXHAUSTED_TOL) & (x["a"] <= _EXHAUSTED_TOL)
+
+    def _value(self, k: int, x: dict[str, Tensor], chunk_size: int = 262144) -> Tensor:
+        """``V`` of period ``k`` at flat states; exactly zero for an exhausted contract."""
+        return super()._value(k, x, chunk_size).masked_fill(self._exhausted(x), 0.0)
+
+    def eval_value(
+        self,
+        t: Any,
+        w: Any,
+        a: Any,
+        v: Any = None,
+        r: Any = None,
+        mu: Any = None,
+        side: str = "minus",
+    ) -> Any:
+        """Normalized value at calendar time ``t`` (terminal payoff at ``t = T``).
+
+        ``side`` matters only at interior anniversaries, see the class docstring. Inputs
+        broadcast and the output has their type. Missing ``v, r, mu`` default to their time-0
+        values. Above ``w_max`` the value continues linearly with the asymptotic slope.
+        """
+        x, restore = self._ingest(t=t, w=w, a=a, v=v, r=r, mu=mu)
+        k, x["tau"] = self._split_time(x.pop("t"), side)
+        c = self.contract
+        out = terminal_payoff(x["w"], x["a"], c.g_step, c.surrender_penalty)
+        for period in torch.unique(k).tolist():
+            if period <= c.n_periods:
+                rows = (k == period).nonzero()[:, 0]
+                out[rows] = self._value(period, {name: col[rows] for name, col in x.items()})
+        return restore(out)
+
+    @torch.no_grad()
+    def eval_value_and_greeks(  # type: ignore[override]
+        self,
+        t: Any,
+        w: Any,
+        a: Any,
+        v: Any = None,
+        r: Any = None,
+        mu: Any = None,
+        side: str = "plus",
+        chunk_size: int = 65536,
+    ) -> dict[str, Any]:
+        """Value and Greeks from one forward pass per chunk, without backpropagation.
+
+        Returns ``{"V", "delta", "gamma", "vega_v", "rho", "mort_sens"}`` in normalized units
+        (``vega_v`` with respect to the variance); entries that do not exist for ``dim`` are
+        ``None``. At ``t = T`` they are the derivatives of the terminal payoff.
+        """
+        x, restore = self._ingest(t=t, w=w, a=a, v=v, r=r, mu=mu)
+        k, x["tau"] = self._split_time(x.pop("t"), side)
+        c = self.contract
+        names = GREEK_NAMES[: self.dim + 1]
+        out = {name: torch.zeros_like(x["w"]) for name in names}
+        for period in torch.unique(k).tolist():
+            for rows in (k == period).nonzero()[:, 0].split(chunk_size):
+                part = {name: col[rows] for name, col in x.items()}
+                if period > c.n_periods:
+                    payoff = terminal_payoff(part["w"], part["a"], c.g_step, c.surrender_penalty)
+                    out["V"][rows] = payoff
+                    out["delta"][rows] = (part["w"] >= payoff).to(payoff.dtype)
+                    continue
+                net = self.period_nets[str(period)]
+                coords = [col.to(net.dtype) for col in self._project(part)]
+                d = self._w_operator(period, torch.stack(coords, dim=1), 2.0, grad=True)
+                partials = (d.value[:, 0], d.grad[:, 0, 1], d.lap[:, 0], *d.grad[:, 0, 3:].unbind(1))
+                base = net.baseline_greeks(*coords)
+                slope, excess = self._tail(period, part)
+                beyond = excess > 0.0
+                for name, partial in zip(names, partials):
+                    col = (base[name][:, 0] + partial).to(slope.dtype)
+                    if name == "V":
+                        col = (col + slope * excess).masked_fill(self._exhausted(part), 0.0)
+                    elif name == "delta":
+                        col = torch.where(beyond, slope, col)
+                    elif name == "gamma":
+                        col = col.masked_fill(beyond, 0.0)
+                    out[name][rows] = col
+        return {name: restore(out[name]) if name in out else None for name in GREEK_NAMES}
+
+    # -------------------------------------------------------------- persistence
+
+    def save(self, path: str | Path) -> None:
+        """Write a self-contained checkpoint (parameters, weights, training history)."""
+        path = Path(path)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        mortality = self.mortality_params
+        checkpoint = {
+            "kind": _CHECKPOINT_KIND,
+            "dim": self.dim,
+            "hidden_dim": self.hidden_dim,
+            "num_layers": self.num_layers,
+            "activation": self.activation,
+            "arch": self.arch,
+            "dtype": str(self.dtype).removeprefix("torch."),
+            "contract": self.contract.to_dict(),
+            "market_params": self.market_params.to_dict(),
+            "mortality_params": None if mortality is None else mortality.to_dict(),
+            "bounds": self.bounds.to_dict(),
+            "state_dict": self.period_nets.state_dict(),
+            "history": self.history,
+        }
+        torch.save(checkpoint, path)
+
+    @classmethod
+    def load(cls, path: str | Path, device: torch.device | str | None = None) -> FLBackwardQVIPINN:
+        """Rebuild a model written by :meth:`save` (tensors and plain containers only)."""
+        device = get_device() if device is None else torch.device(device)
+        ckpt = torch.load(path, map_location=device, weights_only=True)
+        if ckpt.get("kind") != _CHECKPOINT_KIND:
+            raise ValueError(f"{path} is not a {_CHECKPOINT_KIND} checkpoint")
+        market_type = BlackScholesParams if ckpt["dim"] == 2 else HestonHWParams
+        mortality = ckpt["mortality_params"]
+        model = cls(
+            ckpt["dim"],
+            contract=GMWBContract(**ckpt["contract"]),
+            market_params=market_type(**ckpt["market_params"]),
+            mortality_params=None if mortality is None else MortalityParams(**mortality),
+            bounds=DomainBounds(**ckpt["bounds"]),
+            hidden_dim=ckpt["hidden_dim"],
+            num_layers=ckpt["num_layers"],
+            activation=ckpt["activation"],
+            arch=ckpt.get("arch", "modified_mlp"),
+            dtype=getattr(torch, ckpt["dtype"]),
+            device=device,
+        )
+        model.period_nets.load_state_dict(ckpt["state_dict"])
+        model.period_nets.requires_grad_(False)
+        model.history = ckpt["history"]
+        return model
+
+
+__all__ = [
+    "REGIME_EXCESS",
+    "REGIME_GUARANTEED",
+    "REGIME_HOLD",
+    "REGIME_SURRENDER",
+    "FLBackwardQVIPINN",
+    "FLPeriodNet",
+    "apply_impulse_operator",
+]

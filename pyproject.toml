@@ -1,0 +1,24 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "pinnsurance"
+version = "0.1.0"
+description = "HJB-QVI PINN and parameter-conditioned PINO framework for high-dimensional Variable Annuities with GMWB"
+readme = "README.md"
+requires-python = ">=3.11"
+dependencies = [
+    "numpy",
+    "scipy",
+    "torch",
+    "forward-laplacian-torch>=0.4.1",
+    "matplotlib",
+    "pandas",
+    "scikit-learn",
+    "pyyaml",
+    "tqdm",
+]
+
+[tool.setuptools.packages.find]
+where = ["src"]
