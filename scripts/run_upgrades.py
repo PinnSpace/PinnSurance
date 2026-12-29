@@ -357,23 +357,27 @@ def run_stage_dual(
     ).solve()
     fd_price = float(fd_solver.price_at_inception())
 
-    def _get_oos(stage_key: str, model: Any, dim: int, m_params: Any, mort_p: Any) -> dict[str, float]:
-        oos_blk = (base_metrics.get(stage_key) or {}).get("oos", {}).get("pinn")
-        if isinstance(oos_blk, Mapping) and "price" in oos_blk:
-            return {"price": float(oos_blk["price"]), "std_err": float(oos_blk.get("std_err", 0.0))}
-        oos_n = 1_000 if mode == "quick" else 20_000
+    def _simulate_oos(model: Any, dim: int, m_params: Any, mort_p: Any, oos_seed: int) -> dict[str, float]:
         res = evaluate_policy_oos(
             model.policy_fn,
             dim=dim,
             contract=contract,
             params=m_params,
             mortality_params=mort_p,
-            n_paths=oos_n,
+            n_paths=1_000 if mode == "quick" else 20_000,
             substeps_per_year=cfg["substeps_per_year"],
-            seed=seed + dim * 10,
+            seed=oos_seed,
             device=device,
         )
         return {"price": float(res["price"]), "std_err": float(res["std_err"])}
+
+    def _get_oos(stage_key: str, model: Any, dim: int, m_params: Any, mort_p: Any) -> dict[str, Any]:
+        oos_blk = (base_metrics.get(stage_key) or {}).get("oos", {}).get("pinn")
+        if isinstance(oos_blk, Mapping) and "price" in oos_blk:
+            return {
+                "price": float(oos_blk["price"]), "std_err": float(oos_blk.get("std_err", 0.0)), "policy": "own PINN",
+            }
+        return {**_simulate_oos(model, dim, m_params, mort_p, seed + dim * 10), "policy": "own PINN"}
 
     def _run_one(
         label: str,
@@ -381,37 +385,31 @@ def run_stage_dual(
         solver_obj: Any,
         market_p: Any,
         mort_p: Any,
-        oos_info: dict[str, float],
+        oos_info: dict[str, Any],
         point_est: float,
         fd_oracle: float | None = None,
         seed_offset: int = 0,
     ) -> dict[str, Any]:
-        ub_raw = _call_adapted(
-            compute_dual_upper_bound,
-            {
-                "dim": dim,
-                "model": solver_obj,
-                "pinn_model": solver_obj,
-                "value_model": solver_obj,
-                "solver": solver_obj,
-                "contract": contract,
-                "market_params": market_p,
-                "params": market_p,
-                "mortality_params": mort_p,
-                "bounds": bounds,
-                "n_outer": cfg["n_outer"],
-                "n_inner": cfg["n_inner"],
-                "n_w": cfg["n_w"],
-                "n_a": cfg["n_a"],
-                "substeps_per_year": cfg["substeps_per_year"],
-                "seed": seed + seed_offset,
-                "device": device,
-            },
+        # The published comparators use nested simulation. The solver's "auto" mode would switch models
+        # with analytic Greeks to the Ito method and silently change what these rows measure.
+        ub_raw = compute_dual_upper_bound(
+            value_model=solver_obj,
+            dim=dim,
+            contract=contract,
+            params=market_p,
+            mortality_params=mort_p,
+            bounds=bounds,
+            n_outer=cfg["n_outer"],
+            n_inner=cfg["n_inner"],
+            n_w=cfg["n_w"],
+            n_a=cfg["n_a"],
+            substeps_per_year=cfg["substeps_per_year"],
+            seed=seed + seed_offset,
+            device=device,
+            method="nested_mc",
         )
-        ub_mean = float(
-            (ub_raw.get("ub_mean", ub_raw.get("upper_bound", ub_raw.get("price"))) if isinstance(ub_raw, Mapping) else ub_raw)
-        )
-        ub_se = float(ub_raw.get("ub_se", ub_raw.get("std_err", 0.0)) if isinstance(ub_raw, Mapping) else 0.0)
+        ub_mean = float(ub_raw["upper_bound"])
+        ub_se = float(ub_raw["std_err"])
         lb_mean = float(oos_info["price"])
         lb_se = float(oos_info["std_err"])
         lb_95 = lb_mean - 1.96 * lb_se
@@ -427,6 +425,9 @@ def run_stage_dual(
         out.update(
             {
                 "label": label,
+                "method_used": ub_raw["method_used"],
+                "n_inner": ub_raw["n_inner"],
+                "lb_policy": oos_info["policy"],
                 "lb_mean": lb_mean,
                 "lb_se": lb_se,
                 "lb_95": float(out.get("lb_95", lb_95)),
@@ -444,11 +445,13 @@ def run_stage_dual(
         return out
 
     oos_2d = _get_oos("stage1", pinn_2d, 2, bs, None)
+    # The FD row is bracketed by the FD oracle's own policy, not by that of the PINN.
+    oos_2d_fd = {**_simulate_oos(fd_solver, 2, bs, None, seed + 22), "policy": "own FD oracle"}
     oos_4d = _get_oos("stage2a", pinn_4d, 4, hhw, None)
     oos_5d = _get_oos("stage2b", pinn_5d, 5, hhw, mort)
 
     res_2d = _run_one("2D BS", 2, pinn_2d, bs, None, oos_2d, float(pinn_2d.price_at_inception()), fd_oracle=fd_price, seed_offset=11)
-    res_2d_fd = _run_one("2D FD Oracle", 2, fd_solver, bs, None, oos_2d, fd_price, fd_oracle=fd_price, seed_offset=12)
+    res_2d_fd = _run_one("2D FD Oracle", 2, fd_solver, bs, None, oos_2d_fd, fd_price, fd_oracle=fd_price, seed_offset=12)
     res_4d = _run_one("4D Heston+HW", 4, pinn_4d, hhw, None, oos_4d, float(pinn_4d.price_at_inception()), seed_offset=21)
     res_5d = _run_one("5D Mortality", 5, pinn_5d, hhw, mort, oos_5d, float(pinn_5d.price_at_inception()), seed_offset=31)
 

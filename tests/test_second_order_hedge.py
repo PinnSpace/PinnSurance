@@ -171,6 +171,95 @@ class SecondOrderTests(unittest.TestCase):
         self.assertAlmostEqual(hedge["mean_abs_residual_gamma"], 0)
         self.assertNotEqual(hedge["mean_abs_residual_volga"], 4)
 
+    def test_four_leg_costs(self):
+        opts = dict(n_paths=64, substeps_per_year=52, device="cpu")
+        legs = ("equity", "bond", "varswap", "option")
+        free = run_second_order_hedging_backtest(ConvexProxy(), **opts)
+        single = run_second_order_hedging_backtest(ConvexProxy(), tc_bps=10, **opts)
+        full = run_second_order_hedging_backtest(ConvexProxy(), tc_bps=10, multi_leg_tc=True, **opts)
+        self.assertEqual((single["tc_scope"], full["tc_scope"]), ("equity_only", "four_leg"))
+        self.assertEqual(full["option_pricing_mode"], "synthetic_centered_quadratic")
+        self.assertEqual(full["tc_rates_bps"], dict(equity=10, bond=2, varswap=5, option=20))
+        self.assertEqual(single["tc_rates_bps"], dict(equity=10, bond=0, varswap=0, option=0))
+        for name, row in full["strategies"].items():
+            s, eq = row["summary"], single["strategies"][name]["summary"]
+            self.assertLess(s["max_conservation_err_bps"], 1e-8)
+            self.assertEqual(sum(s[f"tc_{leg}_bps"] for leg in legs), s["tc_total_bps"])
+            self.assertEqual(s["mean_tc_bps"], s["tc_total_bps"])
+            self.assertAlmostEqual(1e4 * row["discounted_tc"].mean(), s["tc_total_bps"], places=9)
+            self.assertAlmostEqual(s["tc_equity_bps"], eq["mean_tc_bps"], places=9)
+            self.assertEqual(eq["tc_total_bps"], eq["tc_equity_bps"])
+            self.assertGreater(min(s["tc_bond_bps"], s["tc_varswap_bps"]), 0)
+            # Without a band the positions do not depend on costs, which are a pure cash drain.
+            drain = free["strategies"][name]["pnl"] - row["pnl"]
+            np.testing.assert_allclose(drain, row["discounted_tc"], atol=1e-12)
+        dvr, hedge = (row["summary"] for row in full["strategies"].values())
+        self.assertEqual(dvr["tc_option_bps"], 0)
+        self.assertGreater(hedge["tc_option_bps"], 0)
+
+        banded = run_second_order_hedging_backtest(
+            ConvexProxy(), tc_bps=10, band_scale=0.1, multi_leg_tc=True, tc_bond_bps=0, tc_varswap_bps=0,
+            tc_option_bps=0, **opts)
+        reference = run_second_order_hedging_backtest(ConvexProxy(), tc_bps=10, band_scale=0.1, **opts)
+        for name, row in banded["strategies"].items():
+            np.testing.assert_array_equal(row["pnl"], reference["strategies"][name]["pnl"])
+        with self.assertRaisesRegex(ValueError, "multi_leg_tc"):
+            run_second_order_hedging_backtest(ConvexProxy(), tc_option_bps=1, **opts)
+        for rate in (-1, float("nan")):
+            with self.assertRaisesRegex(ValueError, "nonnegative"):
+                run_second_order_hedging_backtest(ConvexProxy(), multi_leg_tc=True, tc_bond_bps=rate, **opts)
+
+    def test_leg_costs_from_first_principles(self):
+        # Rebuild two steps of trades: straddles are closed and reopened gross, other legs net.
+        model, n, seed = ConvexProxy(), 16, 3
+        c, p, h = model.contract, model.market_params, 0.5
+        rates = dict(tc_bps=1, tc_bond_bps=10, tc_varswap_bps=100, tc_option_bps=1000)
+        res = run_second_order_hedging_backtest(
+            model, n_paths=n, substeps_per_year=2, seed=seed, device="cpu", multi_leg_tc=True, **rates)
+        sim = simulate_paths(dim=4, n_paths=n, contract=c, params=p, substeps_per_year=2, antithetic=True,
+                             seed=seed, device="cpu", dtype=torch.float64, return_full_paths=True)
+        s, vs, rs = (sim[key].numpy() for key in ("s_index", "v", "r"))
+        kv = -np.expm1(-p.kappa_v) / p.kappa_v
+        w, disc = np.full(n, c.w0), np.ones(n)
+        held = np.zeros((4, n))  # equity, bond, swap exposure and straddle value before trading
+        cost = np.zeros((4, n))
+        for j in range(2):
+            v, r = vs[j], rs[j]
+            g = model.eval_value_and_greeks(j * h, w, np.full(n, c.a0_norm), v, r)
+            o = _straddle(w, v, r, 0.25, p)
+            pos = np.clip(g["gamma"] / o["gamma"], -10, 10)
+            stock, cash = s[j + 1] / s[j], np.exp(r * h)
+            bond, dur = hw_bond_return_ratio(r, rs[j + 1], h, p)
+            target = np.array([
+                w * (g["delta"] - pos * o["delta"]), -(g["rho"] - pos * o["rho"]) / dur,
+                (g["vega_v"] - pos * o["vega_v"]) / kv * kv, pos * o["price"],
+            ])
+            trades = np.abs(target - held)
+            trades[3] = np.abs(held[3]) + np.abs(target[3])
+            cost += disc * trades
+            gain = _option_gain(o, w, v, h, stock, cash, (cash - bond) / dur,
+                                _variance_terms(v, vs[j + 1], h, p))
+            held = np.array([target[0] * stock, target[1] * bond, target[2], pos * (o["price"] * cash + gain)])
+            w, disc = w * stock * np.exp(-c.fee_rate * h), disc / cash
+        summary = res["strategies"]["pinn_dvr_gamma"]["summary"]
+        for leg, rate, dollars in zip(("equity", "bond", "varswap", "option"), rates.values(), cost):
+            self.assertAlmostEqual(summary[f"tc_{leg}_bps"], rate * dollars.mean(), places=9)
+
+    def test_nonfinite_greeks(self):
+        class Broken(ConvexProxy):
+            def eval_value_and_greeks(self, t, w, a, v, r):
+                out = super().eval_value_and_greeks(t, w, a, v, r)
+                if t > 0:
+                    out["vega_v"][:2] = np.nan
+                return out
+
+        opts = dict(n_paths=8, substeps_per_year=4, device="cpu")
+        self.assertEqual(run_second_order_hedging_backtest(ConvexProxy(), **opts)["nonfinite_greek_count"], 0)
+        result = run_second_order_hedging_backtest(Broken(), **opts)
+        self.assertEqual(result["nonfinite_greek_count"], 6)
+        with self.assertRaisesRegex(FloatingPointError, "vega_v"):
+            run_second_order_hedging_backtest(Broken(), strict_finite=True, **opts)
+
     def test_zero_limit_recovers_dvr(self):
         result = run_second_order_hedging_backtest(
             ConvexProxy(), n_paths=16, substeps_per_year=8, h_max=0, device="cpu",

@@ -1,9 +1,10 @@
-"""CPU unit tests for certified Brown-Smith-Sun (2010) dual upper bounds."""
+"""CPU unit tests for the Brown-Smith-Sun (2010) dual upper estimates."""
 
 from __future__ import annotations
 
 import math
 import unittest
+import warnings
 
 import numpy as np
 import torch
@@ -13,6 +14,7 @@ from pinnsurance.sim.paths import simulate_paths
 from pinnsurance.solvers.dual_bounds import (
     _compute_step_penalty,
     _ito_penalty,
+    _lognormal_max_mean,
     _outer_increments,
     compute_dual_upper_bound,
     summarize_primal_dual_gap,
@@ -23,7 +25,37 @@ from pinnsurance.specs import (
     GMWBContract,
     HestonHWParams,
     MortalityParams,
+    terminal_payoff,
 )
+
+
+class _SmoothOracle:
+    """Bounded, wealth-dependent Greeks for every factor; not the Greeks of any value."""
+
+    def eval_value_and_greeks(self, t, w, a, v=None, r=None, mu=None, side="plus"):
+        z = torch.zeros_like(w)
+        out = dict(delta=1 - 0.4 * torch.exp(-w), gamma=0.4 * torch.exp(-w))
+        if v is not None:
+            out.update(vega_v=torch.sin(2 * w) + a, rho=-w * torch.exp(-w) * (1 + r))
+        if mu is not None:
+            out["mort_sens"] = torch.cos(3 * w) * (1 + mu)
+        return {name: x + z for name, x in out.items()}
+
+
+def _penalty_case(dim, n, steps, *, periods=1, seed=11, r0=None, age=None, **contract):
+    """Outer paths and the leading arguments of ``_ito_penalty`` for a one-year period."""
+    c = GMWBContract(maturity=float(periods), n_periods=periods, **contract)
+    if dim == 2:
+        p = BlackScholesParams()
+    else:
+        p = HestonHWParams() if r0 is None else HestonHWParams(r0=r0)
+    mp = MortalityParams() if dim == 5 else None
+    outer = simulate_paths(
+        dim, n, c, p, mp, substeps_per_year=steps, seed=seed, antithetic=False,
+        mortality_age_x0=age, device="cpu", dtype=torch.float64, return_full_paths=True,
+    )
+    dw = _outer_increments(dim, p, steps, n, periods, seed, False, torch.device("cpu"), 1 / steps)
+    return c, p, mp, outer, dw
 
 
 class _ZeroValueStub:
@@ -88,6 +120,14 @@ class TestDualBounds(unittest.TestCase):
             "n_inner",
             "n_w",
             "n_a",
+            "n_gamma",
+            "substeps_per_year",
+            "use_mixed_innovations",
+            "use_exact_terminal_hedge",
+            "nonfinite_greek_count",
+            "mean_gap_bps",
+            "ci95_gap_bps",
+            "gap_bps",
             "elapsed_sec",
             "pathwise_bounds",
         }
@@ -97,6 +137,10 @@ class TestDualBounds(unittest.TestCase):
         self.assertEqual(res["n_inner"], 64)
         self.assertEqual(res["n_w"], 41)
         self.assertEqual(res["n_a"], 21)
+        self.assertEqual((res["n_gamma"], res["substeps_per_year"]), (41, 12))
+        self.assertFalse(res["use_mixed_innovations"] or res["use_exact_terminal_hedge"])  # nested
+        self.assertEqual(res["nonfinite_greek_count"], 0)
+        self.assertIsNone(res["gap_bps"])  # a dual value alone has no gap
         self.assertIsInstance(res["pathwise_bounds"], np.ndarray)
         self.assertEqual(res["pathwise_bounds"].shape, (32,))
         self.assertEqual(res["pathwise_bounds"].dtype, np.float64)
@@ -277,6 +321,162 @@ class TestDualBounds(unittest.TestCase):
                 if not isinstance(oracle, Curvature):
                     torch.testing.assert_close(pv - hedge, torch.ones_like(pv), atol=3e-15, rtol=0.)
 
+    def test_mixed_and_terminal_innovations_are_centered(self):
+        """Each term alone, and the full penalty, has zero mean at every (w, a) within 3 SE."""
+        n, steps = 60000, 4  # the maximum over 9 cells and 13 blocks needs small errors
+        w = torch.tensor([0.4, 1.0, 1.5], dtype=torch.float64)
+        a = torch.tensor([0.05, 0.5, 1.0], dtype=torch.float64)
+        for dim, age, seed in ((2, None, 41), (2, 75.0, 42), (4, None, 43), (4, 70.0, 44), (5, None, 45)):
+            c, p, mp, outer, dw = _penalty_case(dim, n, steps, seed=seed, age=age)
+
+            def penalty(mixed, terminal):
+                return _ito_penalty(
+                    _SmoothOracle(), c, p, mp, age, outer, dw, 1, slice(None), w, a, 1 << 20,
+                    use_mixed_innovations=mixed, use_exact_terminal_hedge=terminal,
+                )
+
+            plain, mixed, terminal, full = (
+                penalty(*flags) for flags in ((False, False), (True, False), (False, True), (True, True))
+            )
+            blocks = {"terminal": terminal - plain, "full": full}
+            if dim == 2:
+                self.assertTrue(torch.equal(mixed, plain))
+            else:
+                blocks["mixed"] = mixed - plain
+            for name, x in blocks.items():
+                self.assertGreater(float(x.std(0).min()), 0.0)
+                z = float((x.mean(0) * math.sqrt(n) / x.std(0)).abs().max())
+                print(f"\n[centering {dim}D age={age} {name}] max |z|={z:.2f}", end="")
+                self.assertLess(z, 3.0)
+
+    def test_mixed_innovation_mean_is_exact(self):
+        """``E[m1 dB_i] = rho sqrt(v) h`` by Gauss-Hermite quadrature, for large steps too."""
+        x, weight = np.polynomial.hermite_e.hermegauss(80)
+        weight = weight / weight.sum()
+        for rho, v, h in ((-0.7, 0.04, 1 / 24), (0.2, 0.25, 1.0), (-0.85, 0.09, 0.5)):
+            shock = math.sqrt(h) * x  # the independent part of dB_i integrates to zero
+            m1 = np.expm1(math.sqrt(v) * shock - v * h / 2)
+            self.assertAlmostEqual(float(weight @ (m1 * rho * shock)), rho * math.sqrt(v) * h, places=13)
+
+    def test_mixed_terms_replicate_a_bilinear_payoff(self):
+        """For ``w (v + r + mu)`` and zero carry the mixed terms complete the exact hedge."""
+
+        class Bilinear:
+            """Left-endpoint Greeks, with the delta taken at the conditional factor means."""
+
+            def __init__(self, mean):
+                self.mean = mean
+
+            def eval_value_and_greeks(self, t, w, a, v, r, mu=None, side="plus"):
+                g = dict(delta=torch.full_like(w, self.mean), gamma=0 * w, vega_v=w, rho=w)
+                return g if mu is None else dict(g, mort_sens=w)
+
+        fee = 0.015
+        for dim in (4, 5):
+            c, p, mp, outer, dw = _penalty_case(dim, 512, 1, periods=2, r0=fee, fee_rate=fee)
+            h = 1.0  # one step per period, so that conditioning is on time 0
+            decay = math.exp(-p.kappa_r * h)
+            mean = p.v0 + p.kappa_v * (p.theta_v - p.v0) * h + p.theta_r + (p.r0 - p.theta_r) * decay
+            total = outer["v"][1] + outer["r"][1]
+            mu0 = 0.0
+            if mp is not None:
+                mu0 = mp.mu0
+                mean += mu0 + mp.kappa_mu * (mp.theta_mu(0.0) - mu0) * h
+                total = total + outer["mu"][1]
+            # Paths whose factors were clipped at zero do not follow the linear Euler step.
+            keep = (outer["v"][1] > 0) & (total > 0)
+            if mp is not None:
+                keep &= outer["mu"][1] > 0
+            self.assertGreater(int(keep.sum()), 256)
+            scale_r = p.sigma_r * math.sqrt(-math.expm1(-2 * p.kappa_r * h) / (2 * p.kappa_r * h))
+            covariance = math.sqrt(p.v0) * h * (
+                p.rho_sv * p.xi * math.sqrt(p.v0) + p.rho_sr * scale_r
+            )
+            discount = math.exp(-(p.r0 + mu0) * h)
+            for grid in ([1.0], [0.3, 0.7, 1.0, 1.9]):  # one wealth uses the local stencil
+                w = torch.tensor(grid, dtype=torch.float64)
+                ratio = outer["w_ratio"][0][:, None]
+                got = _ito_penalty(
+                    Bilinear(mean), c, p, mp, None, outer, dw, 1, slice(None), w, w[:1], 4096,
+                    use_mixed_innovations=True,
+                )[:, :, 0]
+                want = discount * w * (ratio * total[:, None] - mean - covariance)
+                want = want + 0.5 * w * -math.expm1(-mu0 * h) * math.exp(-fee * h) * (ratio - 1)
+                torch.testing.assert_close(got[keep], want[keep], atol=1e-13, rtol=0.0)
+
+    def test_lognormal_max_mean(self):
+        got = _lognormal_max_mean(*torch.tensor(
+            [[1.0, 0.9, 0.0], [0.0, 0.5, 0.1], [1.0, 0.0, 0.1], [0.4, 0.9, 0.0], [1.0, 0.8, 0.09]],
+            dtype=torch.float64,
+        ).T)
+        torch.testing.assert_close(got[:4], got.new_tensor([1.0, 0.5, 1.0, 0.9]))
+        grid = np.linspace(-10, 10, 400001)
+        density = np.exp(-grid**2 / 2) / math.sqrt(2 * math.pi) * (grid[1] - grid[0])
+        want = float(density @ np.maximum(np.exp(0.3 * grid - 0.045), 0.8))
+        self.assertAlmostEqual(float(got[4]), want, places=9)
+
+    def test_exact_terminal_hedge_removes_last_substep(self):
+        """With one substep, survivors' payoff minus its hedge is constant on every path."""
+        w = torch.tensor([0.0, 0.5, 0.93, 1.4], dtype=torch.float64)
+        a = torch.tensor([0.0, 0.08, 1.0], dtype=torch.float64)
+        for dim, age in ((2, None), (2, 75.0), (4, None), (4, 70.0), (5, None)):
+            c, p, mp, outer, dw = _penalty_case(dim, 256, 1, age=age, seed=5)
+            got = _ito_penalty(  # the oracle is never called on the last substep
+                _SmoothOracle(), c, p, mp, age, outer, dw, 1, slice(None), w, a, 512,
+                use_mixed_innovations=True, use_exact_terminal_hedge=True,
+            )
+            end = outer["w_ratio"][0][:, None, None] * w[None, :, None]
+            pv = (outer["discount_survival"][0][:, None, None]
+                  * terminal_payoff(end, a, c.g_step, c.surrender_penalty)
+                  + outer["unit_death_pv"][0][:, None, None] * w[None, :, None])
+            self.assertLess(float((pv - got).std(0).max()), 1e-14)
+
+    def test_new_hedges_reduce_dispersion_and_flags_restore_the_old_estimator(self):
+        fd = FD2DSolver(contract=GMWBContract(maturity=1, n_periods=1), n_w=161, n_a=11, n_tau=48).solve()
+        args = dict(value_model=fd, dim=2, n_outer=1024, outer_chunk=1024, n_w=9, n_a=5, n_gamma=9,
+                    substeps_per_year=12, device="cpu", seed=9)
+        old = compute_dual_upper_bound(**args, use_exact_terminal_hedge=False)
+        new = compute_dual_upper_bound(**args)
+        print(f"\n[terminal hedge 2D] SE {1e4*old['std_err']:.3f} -> {1e4*new['std_err']:.3f} bps")
+        self.assertTrue(new["use_exact_terminal_hedge"])
+        self.assertFalse(old["use_exact_terminal_hedge"])
+        self.assertLess(new["std_err"], old["std_err"])
+        self.assertLess(abs(new["upper_bound"] - old["upper_bound"]),
+                        3 * math.hypot(new["std_err"], old["std_err"]))
+
+    def test_nonfinite_greeks(self):
+        class Bad(_SmoothOracle):
+            def eval_value_and_greeks(self, t, w, a, **kwargs):
+                g = super().eval_value_and_greeks(t, w, a, **kwargs)
+                g["gamma"] = torch.where(w < 0.5, math.nan, g["gamma"])
+                g["vega_v"] = torch.where(w > 3.0, math.inf, g["vega_v"])
+                return g
+
+        args = dict(dim=4, contract=GMWBContract(maturity=2.0, n_periods=2), n_outer=4, n_w=9, n_a=5,
+                    n_gamma=9, substeps_per_year=3, device="cpu")
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")
+            clean = compute_dual_upper_bound(_SmoothOracle(), **args, strict_finite=True)
+        self.assertEqual(clean["nonfinite_greek_count"], 0)
+        with self.assertWarns(RuntimeWarning):
+            res = compute_dual_upper_bound(Bad(), **args)
+        self.assertGreater(res["nonfinite_greek_count"], 0)
+        self.assertTrue(np.isfinite(res["pathwise_bounds"]).all())
+        with self.assertRaisesRegex(ValueError, "non-finite"):
+            compute_dual_upper_bound(Bad(), **args, strict_finite=True)
+
+    def test_unified_gap_schema(self):
+        args = dict(value_model=_SmoothOracle(), dim=4, contract=GMWBContract(maturity=1.0, n_periods=1),
+                    n_outer=8, n_w=9, n_a=5, n_gamma=9, substeps_per_year=3, device="cpu")
+        res = compute_dual_upper_bound(**args, lower_bound=0.9, lower_se=1e-3)
+        summary = summarize_primal_dual_gap(0.9, 1e-3, res["upper_bound"], res["std_err"])
+        for name in ("mean_gap_bps", "ci95_gap_bps", "gap_bps"):
+            self.assertEqual(res[name], summary[name])
+        self.assertAlmostEqual(res["mean_gap_bps"], 1e4 * (res["upper_bound"] - 0.9), places=9)
+        width = 1e4 * (res["ci95_high"] - (0.9 - 1.96e-3))
+        self.assertAlmostEqual(res["ci95_gap_bps"], width, places=8)
+        self.assertEqual(res["gap_bps"], res["ci95_gap_bps"])
+
     def test_replay_correlated_shocks(self):
         p, mp = HestonHWParams(), MortalityParams()
         c = GMWBContract(maturity=2, n_periods=2)
@@ -334,6 +534,8 @@ class TestDualBounds(unittest.TestCase):
 
     def test_summarize_primal_dual_gap(self) -> None:
         """Hand-checked primal-dual gap summary with and without point estimate."""
+        crossed = summarize_primal_dual_gap(1.0, 0.0, 0.99, 0.0)
+        self.assertAlmostEqual(crossed["ci95_gap_bps"], -100.0)  # crossing limits stay visible
         lb, lse = 1.0200, 0.0003
         ub, use = 1.0230, 0.0004
 

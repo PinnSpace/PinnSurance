@@ -24,10 +24,11 @@ Instruments in 4D Heston + Hull-White Delta-Vega-Rho (``pinn_dvr``):
     3. Zero-cost rolling variance swap of tenor ``tau_v`` (default 1y):
        sensitivity ``K_v = (1 - exp(-kappa_v * tau_v)) / (kappa_v * tau_v)``,
        notional ``N_j = vega_v_j / K_v``,
-       mark-to-market increment ``N_j * K_v * (v_{j+1} - mu_v)``,
-       where ``mu_v = v_j + kappa_v * (theta_v - max(v_j, 0)) * dt_sub`` matches
-       the exact discrete conditional mean of the full-truncation Euler step in
-       :mod:`pinnsurance.sim.paths`.
+       mark-to-market increment ``N_j * K_v * (v_{j+1} - E[v_{j+1} | F_j])``.
+       :mod:`pinnsurance.sim.paths` exposes ``v_{j+1} = max(Y, 0)`` for a Gaussian Euler
+       draw ``Y ~ N(m, s^2)``, so the conditional mean is ``m Phi(m/s) + s phi(m/s)``.
+       It exceeds the Euler drift ``m``; centering on ``m`` would give the swap a
+       positive drift whenever truncation has nonnegligible probability.
 """
 
 from __future__ import annotations
@@ -37,6 +38,7 @@ from typing import Any, Callable
 
 import numpy as np
 import torch
+from scipy.special import ndtr
 
 from pinnsurance.sim.paths import simulate_paths
 from pinnsurance.specs import (
@@ -110,20 +112,57 @@ def varswap_sensitivity(kappa_v: float, tau_v: float = 1.0) -> float:
     return 1.0
 
 
+def _normal_pdf(x: np.ndarray) -> np.ndarray:
+    # The square can overflow for tiny standard deviations, where the density is zero.
+    with np.errstate(over="ignore"):
+        return np.exp(-0.5 * x * x) / math.sqrt(2 * math.pi)
+
+
+def _censored_normal_mean(m: np.ndarray, sd: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """Return ``E[max(Y, 0)]`` and ``Phi(m / sd)`` for ``Y ~ N(m, sd^2)``, with ``max(m, 0)`` at sd=0."""
+    d = np.divide(m, sd, out=np.zeros_like(m), where=sd > 0)
+    prob = ndtr(d)
+    return np.where(sd > 0, m * prob + sd * _normal_pdf(d), np.maximum(m, 0)), prob
+
+
 def varswap_innovation(
     v_cur: np.ndarray,
     v_next: np.ndarray,
     dt_sub: float,
     hhw_params: HestonHWParams,
 ) -> np.ndarray:
-    """Conditional variance innovation ``v_{j+1} - mu_v`` matching paths.py Euler drift."""
+    """Conditionally centered variance innovation ``v_{j+1} - E[v_{j+1} | F_j]``.
+
+    Matches the full-truncation Euler step of paths.py, whose exposed variance is ``max(Y, 0)``
+    for Gaussian ``Y``. At ``v_cur = 0`` the hidden raw variance may be negative, so the exposed
+    state does not give the mean. The next variance is then deterministic given the full history,
+    and its innovation is zero.
+    """
+    v_cur = np.asarray(v_cur, dtype=np.float64)
+    h = float(dt_sub)
     v_pos = np.maximum(v_cur, 0.0)
-    mu_v = v_cur + float(hhw_params.kappa_v) * (float(hhw_params.theta_v) - v_pos) * float(dt_sub)
-    return v_next - mu_v
+    m = v_cur + float(hhw_params.kappa_v) * (float(hhw_params.theta_v) - v_pos) * h
+    sd = float(hhw_params.xi) * np.sqrt(v_pos * h)
+    return np.where(sd > 0, v_next - _censored_normal_mean(m, sd)[0], 0.0)
 
 
-def _sanitize_nonfinite(arr: Any, expected_len: int) -> np.ndarray:
-    """Convert array-like Greek to float64 and replace ONLY non-finite values with 0.0."""
+class _GreekAudit:
+    """Count non-finite model outputs that are replaced with zero, or raise on the first one."""
+
+    def __init__(self, strict: bool = False) -> None:
+        self.strict = bool(strict)
+        self.count = 0
+
+    def record(self, n_bad: int, size: int, name: str) -> None:
+        self.count += int(n_bad)
+        if self.strict:
+            raise FloatingPointError(f"{n_bad} of {size} values of '{name}' are non-finite")
+
+
+def _sanitize_nonfinite(
+    arr: Any, expected_len: int, audit: _GreekAudit | None = None, name: str = "greek"
+) -> np.ndarray:
+    """Convert to a float64 vector, replacing only non-finite values with 0.0 and reporting them."""
     if isinstance(arr, torch.Tensor):
         out = arr.detach().cpu().numpy().astype(np.float64, copy=False)
     else:
@@ -131,8 +170,11 @@ def _sanitize_nonfinite(arr: Any, expected_len: int) -> np.ndarray:
     out = out.reshape(-1)
     if out.shape[0] != expected_len:
         out = np.broadcast_to(out, (expected_len,)).copy()
-    if not np.all(np.isfinite(out)):
-        out = np.where(np.isfinite(out), out, 0.0)
+    finite = np.isfinite(out)
+    if not finite.all():
+        if audit is not None:
+            audit.record(out.size - np.count_nonzero(finite), out.size, name)
+        out = np.where(finite, out, 0.0)
     return out
 
 
@@ -145,15 +187,16 @@ def _eval_model_greeks(
     r: np.ndarray | None = None,
     *,
     is_fd: bool = False,
+    audit: _GreekAudit | None = None,
 ) -> dict[str, np.ndarray]:
     """Uniform duck-typed wrapper around FD2DSolver and BackwardQVIPINN Greek evaluators."""
     n = w.shape[0]
     if is_fd:
         val, delta, gamma = model.eval_value_and_greeks(t, w, a, side="plus")
         return {
-            "V": _sanitize_nonfinite(val, n),
-            "delta": _sanitize_nonfinite(delta, n),
-            "gamma": _sanitize_nonfinite(gamma, n),
+            "V": _sanitize_nonfinite(val, n, audit, "V"),
+            "delta": _sanitize_nonfinite(delta, n, audit, "delta"),
+            "gamma": _sanitize_nonfinite(gamma, n, audit, "gamma"),
         }
 
     if v is None and r is None:
@@ -165,15 +208,15 @@ def _eval_model_greeks(
         res: dict[str, np.ndarray] = {}
         for key in ("V", "delta", "gamma", "vega_v", "rho", "mort_sens"):
             if key in raw and raw[key] is not None:
-                res[key] = _sanitize_nonfinite(raw[key], n)
+                res[key] = _sanitize_nonfinite(raw[key], n, audit, key)
         return res
 
     # Fallback for tuple-returning models (V, delta, gamma)
     val, delta, gamma = raw
     return {
-        "V": _sanitize_nonfinite(val, n),
-        "delta": _sanitize_nonfinite(delta, n),
-        "gamma": _sanitize_nonfinite(gamma, n),
+        "V": _sanitize_nonfinite(val, n, audit, "V"),
+        "delta": _sanitize_nonfinite(delta, n, audit, "delta"),
+        "gamma": _sanitize_nonfinite(gamma, n, audit, "gamma"),
     }
 
 
@@ -184,6 +227,7 @@ def _eval_initial_price(
     r0: float | None = None,
     *,
     is_fd: bool = False,
+    audit: _GreekAudit | None = None,
 ) -> float:
     """Resolve normalized inception price V(0, w0, a0, ...) from a solver or PINN."""
     if hasattr(model, "price_at_inception"):
@@ -192,7 +236,7 @@ def _eval_initial_price(
     a_arr = np.array([contract.a0_norm], dtype=np.float64)
     v_arr = None if v0 is None else np.array([v0], dtype=np.float64)
     r_arr = None if r0 is None else np.array([r0], dtype=np.float64)
-    out = _eval_model_greeks(model, 0.0, w_arr, a_arr, v=v_arr, r=r_arr, is_fd=is_fd)
+    out = _eval_model_greeks(model, 0.0, w_arr, a_arr, v=v_arr, r=r_arr, is_fd=is_fd, audit=audit)
     return float(out["V"][0])
 
 
@@ -356,6 +400,7 @@ def run_2d_hedging_backtest(
     *,
     tc_bps: float = 0.0,
     band_scale: float | None = None,
+    strict_finite: bool = False,
 ) -> dict[str, Any]:
     """Run strictly self-financing 2D Black-Scholes dynamic hedging backtest.
 
@@ -363,14 +408,18 @@ def run_2d_hedging_backtest(
     ``pinn_delta`` in lockstep on identical gross equity index paths and optimal
     policyholder actions from ``fd_solver.policy_fn``. Costs apply to FD hedges
     only. A non-None scale adds ``fd_delta_band`` alongside fixed ``fd_delta``.
+
+    Non-finite model values and Greeks are set to zero and counted in
+    ``nonfinite_greek_count``. ``strict_finite=True`` raises ``FloatingPointError`` instead.
     """
+    audit = _GreekAudit(strict_finite)
     c = contract if contract is not None else getattr(fd_solver, "contract", GMWBContract())
     bs = bs_params if bs_params is not None else getattr(fd_solver, "bs_params", BlackScholesParams())
 
     v0 = (
         float(initial_price)
         if initial_price is not None
-        else _eval_initial_price(fd_solver, c, is_fd=True)
+        else _eval_initial_price(fd_solver, c, is_fd=True, audit=audit)
     )
 
     sim = simulate_paths(
@@ -443,7 +492,7 @@ def run_2d_hedging_backtest(
             pi_port["separate_account"][idx] = (pi_sa - w_a) * cash_acc + w_a * s_ratio
 
             # 3) FD Delta hedge: E_j = w_j * delta_fd in gross equity S_t
-            fd_g = _eval_model_greeks(fd_solver, t_j, w_a, a_a, is_fd=True)
+            fd_g = _eval_model_greeks(fd_solver, t_j, w_a, a_a, is_fd=True, audit=audit)
             for name in fd_names:
                 prev = drifted[name][idx]
                 e_fd = w_a * fd_g["delta"]
@@ -460,7 +509,7 @@ def run_2d_hedging_backtest(
 
             # 3) PINN Delta hedge (optional)
             if pinn_model is not None:
-                pinn_g = _eval_model_greeks(pinn_model, t_j, w_a, a_a, is_fd=False)
+                pinn_g = _eval_model_greeks(pinn_model, t_j, w_a, a_a, audit=audit)
                 e_pinn = w_a * pinn_g["delta"]
                 pi_pinn = pi_port["pinn_delta"][idx]
                 pi_port["pinn_delta"][idx] = (pi_pinn - e_pinn) * cash_acc + e_pinn * s_ratio
@@ -530,6 +579,7 @@ def run_2d_hedging_backtest(
         "n_paths": int(n_p),
         "substeps_per_year": int(substeps_per_year),
         "seed": int(seed),
+        "nonfinite_greek_count": audit.count,
     }
 
 
@@ -545,13 +595,18 @@ def run_4d_hedging_backtest(
     varswap_tenor: float = 1.0,
     device: torch.device | str | None = None,
     initial_price: float | None = None,
+    strict_finite: bool = False,
 ) -> dict[str, Any]:
     """Run strictly self-financing 4D Heston + Hull-White dynamic hedging backtest.
 
     Evaluates ``unhedged``, ``pinn_delta`` (equity-only), and ``pinn_dvr``
     (Delta + rolling variance swap Vega + Hull-White zero-coupon bond Rho)
     in lockstep on identical 4D trajectories.
+
+    Non-finite model values and Greeks are set to zero and counted in
+    ``nonfinite_greek_count``. ``strict_finite=True`` raises ``FloatingPointError`` instead.
     """
+    audit = _GreekAudit(strict_finite)
     c = contract if contract is not None else getattr(pinn_model, "contract", GMWBContract())
     if hhw_params is not None:
         hhw = hhw_params
@@ -563,7 +618,7 @@ def run_4d_hedging_backtest(
     v0 = (
         float(initial_price)
         if initial_price is not None
-        else _eval_initial_price(pinn_model, c, v0=hhw.v0, r0=hhw.r0, is_fd=False)
+        else _eval_initial_price(pinn_model, c, v0=hhw.v0, r0=hhw.r0, audit=audit)
     )
 
     sim = simulate_paths(
@@ -626,7 +681,7 @@ def run_4d_hedging_backtest(
             disc_sub = np.exp(-r_j * dt_sub)
 
             # Query PINN Greeks once per substep for both pinn_delta and pinn_dvr
-            greeks = _eval_model_greeks(pinn_model, t_j, w_a, a_a, v=v_j, r=r_j, is_fd=False)
+            greeks = _eval_model_greeks(pinn_model, t_j, w_a, a_a, v=v_j, r=r_j, audit=audit)
             delta_j = greeks["delta"]
             vega_v_j = greeks.get("vega_v", np.zeros_like(delta_j))
             rho_j = greeks.get("rho", np.zeros_like(delta_j))
@@ -723,6 +778,7 @@ def run_4d_hedging_backtest(
         "n_paths": int(n_p),
         "substeps_per_year": int(substeps_per_year),
         "seed": int(seed),
+        "nonfinite_greek_count": audit.count,
         "bond_maturity": float(bond_maturity),
         "varswap_tenor": float(varswap_tenor),
     }

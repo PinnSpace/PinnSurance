@@ -46,6 +46,17 @@ class TestCertificate(unittest.TestCase):
         self.assertAlmostEqual(row["lb_95"], row["lb_mean"] - 1.96 * row["lb_se"])
         self.assertAlmostEqual(row["ub_95"], row["ub_mean"] + 1.96 * row["ub_se"])
         self.assertEqual(row["point_in_interval"], row["lb_95"] <= row["pino_point"] <= row["ub_95"])
+        for key in ("psi", "lb_mean", "lb_se", "lb_95", "ub_mean", "ub_se", "ub_95",
+                    "mean_gap_bps", "ci95_gap_bps", "gap_bps", "pinn_price", "price_inside_ci95"):
+            self.assertIsNotNone(row[key], key)
+        self.assertAlmostEqual(row["mean_gap_bps"], 1e4 * (row["ub_mean"] - row["lb_mean"]), places=8)
+        self.assertAlmostEqual(row["ci95_gap_bps"], 1e4 * (row["ub_95"] - row["lb_95"]), places=8)
+        self.assertEqual(row["gap_bps"], row["mean_gap_bps"])  # legacy meaning in this module
+        self.assertEqual((row["pinn_price"], row["price_inside_ci95"]),
+                         (row["pino_point"], row["point_in_interval"]))
+        self.assertTrue(row["use_mixed_innovations"] and row["use_exact_terminal_hedge"])
+        self.assertEqual((row["n_outer"], row["n_w"], row["n_a"]), (32, 13, 7))
+        self.assertEqual((row["substeps_per_year"], row["nonfinite_greek_count"]), (3, 0))
 
     def test_native(self):
         with torch.random.fork_rng(devices=[]):
@@ -104,8 +115,11 @@ class TestCertificate(unittest.TestCase):
         torch.testing.assert_close(minus, plus["V"] + PSI[1])
         self.assertEqual(set(plus), {"V", "delta", "gamma", "vega_v", "rho"})
         report = certify_pino_lhs_suite(model, [PSI, [.02, .08, .12, 70., -.5]],
-                                        run_lsm=False, **SMALL)
+                                        run_lsm=False, checkpoint_sha256="ab" * 32, **SMALL)
         self.assertEqual(report["n_contracts"], 2)
+        self.assertEqual({row["checkpoint_sha256"] for row in report["rows"]}, {"ab" * 32})
+        for key in ("mean_gap_bps", "ci95_gap_bps"):
+            self.assertAlmostEqual(report[key], sum(row[key] for row in report["rows"]) / 2)
         for row in report["rows"]:
             self.check_certificate(row)
             self.assertAlmostEqual(row["pino_point"], math.exp(-2 * row["psi"][0]) - .002)
@@ -113,4 +127,9 @@ class TestCertificate(unittest.TestCase):
         md = format_pino_certificate_markdown(report)
         self.assertEqual(md.count("| ito |"), 2)
         self.assertNotIn("None", md)
-        self.assertEqual({line.count("|") for line in md.splitlines() if line.startswith("|")}, {11})
+        self.assertEqual({line.count("|") for line in md.splitlines() if line.startswith("|")}, {12})
+        for text in ("Mean gap (bps)", "95% gap (bps)", "sampling-only numerical primal–dual"):
+            self.assertIn(text, md)
+        for row in report["rows"]:
+            self.assertIn(f"| {row['mean_gap_bps']:.2f} | {row['ci95_gap_bps']:.2f} |", md)
+

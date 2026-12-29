@@ -19,6 +19,11 @@ without modifying it, adding five institutional risk-management diagnostics:
 5. :func:`decompose_hedging_pnl`: Exact telescoping Ito/Taylor attribution of
    discounted ``pinn_dvr`` hedging P&L into discrete gamma-theta, higher-order
    vanna/volga/residual, anniversary policy/valuation jump, and transaction costs.
+
+Variance-swap gains use the exact conditional mean of the truncated Euler variance step
+(see :func:`pinnsurance.hedging.backtest.varswap_innovation`). Every function counts non-finite
+model values and Greeks that it sets to zero in ``nonfinite_greek_count``, and raises
+``FloatingPointError`` on the first one when called with ``strict_finite=True``.
 """
 
 from __future__ import annotations
@@ -34,6 +39,8 @@ import torch
 
 from pinnsurance.benchmarks.solvency2 import generate_portfolio
 from pinnsurance.hedging.backtest import (
+    _GreekAudit,
+    _sanitize_nonfinite,
     hw_bond_return_ratio,
     no_trade_band_equity,
     run_4d_hedging_backtest,
@@ -53,20 +60,6 @@ from pinnsurance.specs import (
     terminal_payoff,
     withdrawal_cashflow,
 )
-
-
-def _sanitize_1d(arr: Any, expected_len: int) -> np.ndarray:
-    """Convert array-like Greek/value to float64 1D array, zeroing only non-finite entries."""
-    if isinstance(arr, torch.Tensor):
-        out = arr.detach().cpu().numpy().astype(np.float64, copy=False)
-    else:
-        out = np.asarray(arr, dtype=np.float64)
-    out = out.reshape(-1)
-    if out.shape[0] != expected_len:
-        out = np.broadcast_to(out, (expected_len,)).copy()
-    if not np.all(np.isfinite(out)):
-        out = np.where(np.isfinite(out), out, 0.0)
-    return out
 
 
 def _resolve_4d_params(
@@ -93,6 +86,7 @@ def _eval_4d_or_5d_greeks(
     v: np.ndarray,
     r: np.ndarray,
     mu: np.ndarray | None = None,
+    audit: _GreekAudit | None = None,
 ) -> dict[str, np.ndarray]:
     """Duck-typed wrapper around 4D/5D BackwardQVIPINN or analytical stub evaluators."""
     n = w.shape[0]
@@ -108,14 +102,14 @@ def _eval_4d_or_5d_greeks(
         res: dict[str, np.ndarray] = {}
         for key in ("V", "delta", "gamma", "vega_v", "rho", "mort_sens"):
             if key in raw and raw[key] is not None:
-                res[key] = _sanitize_1d(raw[key], n)
+                res[key] = _sanitize_nonfinite(raw[key], n, audit, key)
         return res
 
     val, delta, gamma = raw
     return {
-        "V": _sanitize_1d(val, n),
-        "delta": _sanitize_1d(delta, n),
-        "gamma": _sanitize_1d(gamma, n),
+        "V": _sanitize_nonfinite(val, n, audit, "V"),
+        "delta": _sanitize_nonfinite(delta, n, audit, "delta"),
+        "gamma": _sanitize_nonfinite(gamma, n, audit, "gamma"),
     }
 
 
@@ -129,6 +123,7 @@ def _eval_pre_anniversary_value(
     a: np.ndarray,
     v: np.ndarray,
     r: np.ndarray,
+    audit: _GreekAudit | None = None,
 ) -> np.ndarray:
     """Evaluate pre-withdrawal value ``V(t_k^-, w, a, v, r)`` at anniversary ``t_k < T``.
 
@@ -146,11 +141,11 @@ def _eval_pre_anniversary_value(
         x, restore = model._ingest(w=w, a=a, v=v, r=r)
         x["tau"] = torch.zeros_like(x["w"])
         val = restore(model._value(k, x))
-        return _sanitize_1d(val, n)
+        return _sanitize_nonfinite(val, n, audit, "V")
 
     eps = min(max(2e-6 * float(contract.maturity), 1e-8), 0.1 * float(dt_sub))
     t_minus = max(float(t_k) - eps, 0.0)
-    out = _eval_4d_or_5d_greeks(model, t_minus, w, a, v=v, r=r)
+    out = _eval_4d_or_5d_greeks(model, t_minus, w, a, v=v, r=r, audit=audit)
     return out["V"]
 
 
@@ -160,6 +155,7 @@ def _eval_initial_value(
     v0: float,
     r0: float,
     mu0: float | None = None,
+    audit: _GreekAudit | None = None,
 ) -> float:
     """Evaluate normalized model value at ``(t=0, w0, a0, v0, r0[, mu0])``."""
     w_arr = np.array([float(contract.w0)], dtype=np.float64)
@@ -167,7 +163,7 @@ def _eval_initial_value(
     v_arr = np.array([float(v0)], dtype=np.float64)
     r_arr = np.array([float(r0)], dtype=np.float64)
     mu_arr = None if mu0 is None else np.array([float(mu0)], dtype=np.float64)
-    out = _eval_4d_or_5d_greeks(model, 0.0, w_arr, a_arr, v=v_arr, r=r_arr, mu=mu_arr)
+    out = _eval_4d_or_5d_greeks(model, 0.0, w_arr, a_arr, v=v_arr, r=r_arr, mu=mu_arr, audit=audit)
     return float(out["V"][0])
 
 
@@ -210,6 +206,7 @@ def _eval_pino_greeks(
     v: np.ndarray,
     r: np.ndarray,
     psi: np.ndarray,
+    audit: _GreekAudit | None = None,
 ) -> dict[str, np.ndarray]:
     """Duck-typed wrapper around ``GMWBPINO.eval_value_and_greeks`` and test stubs.
 
@@ -227,14 +224,14 @@ def _eval_pino_greeks(
         res: dict[str, np.ndarray] = {}
         for key in ("V", "delta", "gamma", "vega_v", "rho"):
             if key in raw and raw[key] is not None:
-                res[key] = _sanitize_1d(raw[key], n)
+                res[key] = _sanitize_nonfinite(raw[key], n, audit, key)
         return res
 
     val, delta, gamma = raw
     return {
-        "V": _sanitize_1d(val, n),
-        "delta": _sanitize_1d(delta, n),
-        "gamma": _sanitize_1d(gamma, n),
+        "V": _sanitize_nonfinite(val, n, audit, "V"),
+        "delta": _sanitize_nonfinite(delta, n, audit, "delta"),
+        "gamma": _sanitize_nonfinite(gamma, n, audit, "gamma"),
     }
 
 
@@ -317,6 +314,7 @@ def run_hedging_efficiency_frontier(
     device: torch.device | str | None = None,
     initial_price: float | None = None,
     band_scales: Sequence[float] = (),
+    strict_finite: bool = False,
 ) -> dict[str, Any]:
     """Evaluate 4D ``pinn_delta`` and ``pinn_dvr`` across rebalancing frequencies and TC tiers.
 
@@ -335,12 +333,13 @@ def run_hedging_efficiency_frontier(
         ``tc_vswap = 2.0 * tc_eq``,
         ``tc_j = tc_eq * |E_new - E_old_drifted| + tc_bond * |Q_new - Q_old_drifted| + tc_vswap * |N_new - N_old| * K_v``.
     """
+    audit = _GreekAudit(strict_finite)
     c, hhw = _resolve_4d_params(pinn_model, contract, hhw_params)
     pol = pinn_model.policy_fn
     v0 = (
         float(initial_price)
         if initial_price is not None
-        else _eval_initial_value(pinn_model, c, v0=hhw.v0, r0=hhw.r0)
+        else _eval_initial_value(pinn_model, c, v0=hhw.v0, r0=hhw.r0, audit=audit)
     )
 
     sub_list = [int(s) for s in substeps_list]
@@ -439,7 +438,7 @@ def run_hedging_efficiency_frontier(
                 disc_j = disc[idx]
 
                 # Evaluate PINN Greeks ONCE per substep for all TC tiers
-                greeks = _eval_4d_or_5d_greeks(pinn_model, t_j, w_a, a_a, v=v_j, r=r_j)
+                greeks = _eval_4d_or_5d_greeks(pinn_model, t_j, w_a, a_a, v=v_j, r=r_j, audit=audit)
                 delta_j = greeks["delta"]
                 vega_v_j = greeks.get("vega_v", np.zeros_like(delta_j))
                 rho_j = greeks.get("rho", np.zeros_like(delta_j))
@@ -623,6 +622,7 @@ def run_hedging_efficiency_frontier(
         "n_paths": int(n_paths),
         "initial_price": float(v0),
         "seed": int(seed),
+        "nonfinite_greek_count": audit.count,
         "bond_maturity": float(bond_maturity),
         "varswap_tenor": float(varswap_tenor),
         "grid": {
@@ -644,6 +644,7 @@ def run_misspecification_stress(
     seed: int = 5200,
     device: torch.device | str | None = None,
     initial_price: float | None = None,
+    strict_finite: bool = False,
 ) -> dict[str, Any]:
     """Stress-test a PINN trained under ``base_hhw`` across 4 realized market regimes.
 
@@ -666,11 +667,13 @@ def run_misspecification_stress(
     }
 
     regimes_out: dict[str, dict[str, Any]] = {}
+    nonfinite = 0
     for name, realized_hhw in regime_defs.items():
+        audit = _GreekAudit(strict_finite)
         v0_regime = (
             float(initial_price)
             if initial_price is not None
-            else _eval_initial_value(pinn_model, c, v0=realized_hhw.v0, r0=realized_hhw.r0)
+            else _eval_initial_value(pinn_model, c, v0=realized_hhw.v0, r0=realized_hhw.r0, audit=audit)
         )
         res = run_4d_hedging_backtest(
             pinn_model=pinn_model,
@@ -683,7 +686,10 @@ def run_misspecification_stress(
             varswap_tenor=float(varswap_tenor),
             device=device,
             initial_price=v0_regime,
+            strict_finite=strict_finite,
         )
+        regime_count = audit.count + res["nonfinite_greek_count"]
+        nonfinite += regime_count
         regimes_out[name] = {
             "params": realized_hhw.to_dict(),
             "strategies": {
@@ -691,10 +697,12 @@ def run_misspecification_stress(
                 for strat, payload in res["strategies"].items()
             },
             "initial_price": float(v0_regime),
+            "nonfinite_greek_count": regime_count,
         }
 
     return {
         "regimes": regimes_out,
+        "nonfinite_greek_count": nonfinite,
         "n_paths": int(n_paths),
         "substeps_per_year": int(substeps_per_year),
         "seed": int(seed),
@@ -716,6 +724,7 @@ def run_5d_hedging_backtest(
     seed: int = 5300,
     device: torch.device | str | None = None,
     initial_price: float | None = None,
+    strict_finite: bool = False,
 ) -> dict[str, Any]:
     """Run cohort-level 5D Heston + Hull-White + CIR stochastic mortality hedging backtest.
 
@@ -731,6 +740,7 @@ def run_5d_hedging_backtest(
           an exact pathwise zero-leak identity on linear ``V = w`` when ``alpha = 0``
           (``surv * w_j * s_ratio - surv * (1 - p_surv) * w_j * s_ratio = surv_next * w_next``).
     """
+    audit = _GreekAudit(strict_finite)
     c, hhw = _resolve_4d_params(pinn_5d_model, contract, hhw_params)
     if mortality_params is not None:
         mort = mortality_params
@@ -742,7 +752,7 @@ def run_5d_hedging_backtest(
     v0 = (
         float(initial_price)
         if initial_price is not None
-        else _eval_initial_value(pinn_5d_model, c, v0=hhw.v0, r0=hhw.r0, mu0=mort.mu0)
+        else _eval_initial_value(pinn_5d_model, c, v0=hhw.v0, r0=hhw.r0, mu0=mort.mu0, audit=audit)
     )
 
     sim = simulate_paths(
@@ -816,7 +826,7 @@ def run_5d_hedging_backtest(
             d_frac = -np.expm1(-mu_j * dt_sub)
 
             greeks = _eval_4d_or_5d_greeks(
-                pinn_5d_model, t_j, w_a, a_a, v=v_j, r=r_j, mu=mu_j
+                pinn_5d_model, t_j, w_a, a_a, v=v_j, r=r_j, mu=mu_j, audit=audit
             )
             delta_j = greeks["delta"]
             vega_v_j = greeks.get("vega_v", np.zeros_like(delta_j))
@@ -941,6 +951,7 @@ def run_5d_hedging_backtest(
         "n_paths": int(n_p),
         "substeps_per_year": int(substeps_per_year),
         "seed": int(seed),
+        "nonfinite_greek_count": audit.count,
         "bond_maturity": float(bond_maturity),
         "varswap_tenor": float(varswap_tenor),
     }
@@ -957,6 +968,7 @@ def run_pino_portfolio_hedging(
     device: torch.device | str | None = None,
     hhw_params: HestonHWParams | None = None,
     ranges: PINOParamRanges | None = None,
+    strict_finite: bool = False,
 ) -> dict[str, Any]:
     """Dynamic portfolio hedging of ``n_policies`` heterogeneous VAs using a single FiLM-PINO.
 
@@ -970,6 +982,7 @@ def run_pino_portfolio_hedging(
     exposures ``(E_book, Q_book, N_book)``. Final P&L is normalized by total initial
     premium ``sum_p notional_p`` so summary metrics are in bps of initial book premium.
     """
+    audit = _GreekAudit(strict_finite)
     c = getattr(pino_model, "contract", GMWBContract())
     hhw = hhw_params if hhw_params is not None else getattr(pino_model, "hhw_params", HestonHWParams())
     r_spec = ranges if ranges is not None else getattr(pino_model, "param_ranges", PINOParamRanges())
@@ -999,7 +1012,7 @@ def run_pino_portfolio_hedging(
     # Initial book valuation V0_book = sum_p notional_p * V0_p in one batched PINO call
     v0_vec = np.full(n_pol, float(hhw.v0), dtype=np.float64)
     r0_vec = np.full(n_pol, float(hhw.r0), dtype=np.float64)
-    g0 = _eval_pino_greeks(pino_model, 0.0, w0, a0, v0_vec, r0_vec, psi)
+    g0 = _eval_pino_greeks(pino_model, 0.0, w0, a0, v0_vec, r0_vec, psi, audit=audit)
     v0_per_policy = g0["V"]
     v0_book_dollars = float(np.sum(notional * v0_per_policy))
     v0_book_norm = v0_book_dollars / total_notional
@@ -1080,7 +1093,7 @@ def run_pino_portfolio_hedging(
 
                 # Single batched FiLM-PINO call across all alive (policy, path) pairs
                 greeks = _eval_pino_greeks(
-                    pino_model, t_j, w_flat, a_flat, v_flat, r_flat, psi_flat
+                    pino_model, t_j, w_flat, a_flat, v_flat, r_flat, psi_flat, audit=audit
                 )
                 delta_flat = greeks["delta"]
                 vega_flat = greeks.get("vega_v", np.zeros_like(delta_flat))
@@ -1218,6 +1231,7 @@ def run_pino_portfolio_hedging(
         "initial_book_value": float(v0_book_dollars),
         "initial_price": float(v0_book_norm),
         "seed": int(seed),
+        "nonfinite_greek_count": audit.count,
         "bond_maturity": float(bond_maturity),
         "varswap_tenor": float(varswap_tenor),
         "policy_summary": {
@@ -1256,6 +1270,7 @@ def decompose_hedging_pnl(
     device: torch.device | str | None = None,
     initial_price: float | None = None,
     band_scale: float | None = None,
+    strict_finite: bool = False,
 ) -> dict[str, Any]:
     """Step-by-step Ito/Taylor attribution of discounted 4D ``pinn_dvr`` hedging P&L.
 
@@ -1271,6 +1286,7 @@ def decompose_hedging_pnl(
         Hence ``gamma_theta + vanna_volga + anniv_jump + transaction_cost + (Pi_0 - V_0) == total_pnl``
         identically (where ``Pi_0 - V_0 == 0`` when funded at model value ``V_0``).
     """
+    audit = _GreekAudit(strict_finite)
     c, hhw = _resolve_4d_params(pinn_model, contract, hhw_params)
     pol = pinn_model.policy_fn
 
@@ -1314,7 +1330,7 @@ def decompose_hedging_pnl(
 
     # Initial state evaluation at t = 0
     greeks_cur = _eval_4d_or_5d_greeks(
-        pinn_model, float(times[0]), w, a, v=v_path[0], r=r_path[0]
+        pinn_model, float(times[0]), w, a, v=v_path[0], r=r_path[0], audit=audit
     )
     v_model_0 = greeks_cur["V"].copy()
     v0 = float(initial_price) if initial_price is not None else float(v_model_0[0])
@@ -1361,7 +1377,7 @@ def decompose_hedging_pnl(
             # Reuse cached Greeks if active index matches; otherwise evaluate fresh
             if cur_idx.shape != idx.shape or not np.array_equal(cur_idx, idx):
                 greeks_cur = _eval_4d_or_5d_greeks(
-                    pinn_model, float(times[j]), w_a, a_a, v=v_j, r=r_j
+                    pinn_model, float(times[j]), w_a, a_a, v=v_j, r=r_j, audit=audit
                 )
                 cur_idx = idx
 
@@ -1410,7 +1426,7 @@ def decompose_hedging_pnl(
             # Evaluate V_{j+1} on the same period-k side (exact terminal payoff at T)
             if j + 1 < step_end:
                 greeks_next = _eval_4d_or_5d_greeks(
-                    pinn_model, float(times[j + 1]), w_next, a_a, v=v_next, r=r_next
+                    pinn_model, float(times[j + 1]), w_next, a_a, v=v_next, r=r_next, audit=audit
                 )
                 v_val_next = greeks_next["V"]
             elif k == n_periods:
@@ -1428,6 +1444,7 @@ def decompose_hedging_pnl(
                     a=a_a,
                     v=v_next,
                     r=r_next,
+                    audit=audit,
                 )
                 v_minus_anniv[idx] = v_val_next
 
@@ -1493,6 +1510,7 @@ def decompose_hedging_pnl(
                     a[cont_idx],
                     v=v_path[step_end, cont_idx],
                     r=r_path[step_end, cont_idx],
+                    audit=audit,
                 )
                 v_plus = greeks_post["V"]
                 comp_anniv_jump[cont_idx] += disc[cont_idx] * (
@@ -1537,6 +1555,7 @@ def decompose_hedging_pnl(
         "substeps_per_year": int(substeps_per_year),
         "tc_bps": float(tc_bps),
         "seed": int(seed),
+        "nonfinite_greek_count": audit.count,
         "bond_maturity": float(bond_maturity),
         "varswap_tenor": float(varswap_tenor),
     }

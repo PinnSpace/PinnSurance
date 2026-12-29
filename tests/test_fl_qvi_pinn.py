@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import inspect
+import itertools
 import math
 import tempfile
 import time
@@ -17,7 +18,13 @@ import torch
 from fltorch.jacobian import StructureError
 from torch import nn
 
-from pinnsurance.models.fl_qvi_pinn import FLBackwardQVIPINN, FLPeriodNet, _lm_solver
+from pinnsurance.models.fl_qvi_pinn import (
+    _TAU_WEIGHT,
+    FLBackwardQVIPINN,
+    FLPeriodNet,
+    _balanced_worst,
+    _lm_solver,
+)
 from pinnsurance.models.fl_ratchet_pinn import FLRatchetQVIPINN
 from pinnsurance.models.pino_policy_polish import polish_pino_on_policy_trajectories
 from pinnsurance.models.pino_v4 import FLParametricPINO
@@ -137,8 +144,185 @@ class TestOperators(TestCase):
             value = model.period_nets[str(k)](tau, w, a, *z)
             delta, va = torch.autograd.grad(value.sum(), (w, a), create_graph=True)
             (gamma,) = torch.autograd.grad(delta.sum(), w)
-            violations = nn.functional.softplus(-torch.stack([delta, gamma, va]), beta=1000.)
-            self.assertAllClose(model._no_arb(k, x), violations.norm(dim=0), 2e-11)
+            gaps = 5e-4 - torch.stack([delta, gamma, va])
+            for beta in (None, 100.0):
+                got = model._no_arb(k, x, margin=5e-4, beta=beta)
+                self.assertEqual(list(got), ["no_arb_delta", "no_arb_gamma", "no_arb_va"])
+                want = gaps.relu() if beta is None else nn.functional.softplus(gaps, beta=beta)
+                self.assertAllClose(torch.stack(list(got.values())), want, 2e-11)
+
+    def test_mortality_source_and_calendar_time(self):
+        model = small_model("5d", GMWBContract(maturity=3., n_periods=2))
+        q = model.mortality_params
+        for k in (1, 2):
+            x = model._sample_states(128, seed=74)
+            tau, w, _, _, r, mu = x.unbind(1)
+            net = model.period_nets[str(k)]
+            rows = model._pde_rows(k, x)
+            self.assertAllClose(rows.kill, r + mu, 1e-14)
+            self.assertAllClose(rows.drift[:, -1], q.kappa_mu * (q.theta_mu(k * 1.5 - tau) - mu), 1e-14)
+            self.assertAllClose(rows.A[:, -1, -1], q.sigma_mu**2 * mu, 1e-14)
+            if k == 1:
+                base = net.baseline(*x.unbind(1))[:, 0]
+                self.assertAllClose(rows.source, mu * (base - w), 1e-14)
+            want = model._residual(k, net, x, False)[0]
+            self.assertAllClose(model._pde_residual(k, rows), want, 9e-14)
+
+    def test_reserved_states_across_rad_passes(self):
+        model = small_model("5d")
+        for fraction in (0.25, 1.0):
+            pool = model._make_pool(1, 19, 13, 4, 7, 21, inception_fraction=fraction, n_no_arb=64)
+            ni, nt = round(19 * fraction), round(13 * fraction)
+            self.assertEqual(pool.reserved, (ni, nt))
+            x = torch.cat((pool.interior.x[:ni], pool.term[:nt]))
+            center = x.new_tensor([1., 1., model.market_params.v0, model.market_params.r0,
+                                   model.mortality_params.mu0])
+            radius = x.new_tensor([.15, .15, .015, .015, .015])
+            self.assertTrue(((x[:, 1:] - center).abs() <= radius + 1e-15).all())
+            self.assertTrue((pool.shape_x[:, 1] > 3.).any())
+            refreshed = pool
+            for seed in (31, 41):
+                refreshed = model._adapt_pool(1, refreshed, seed, 7)
+                self.assertTrue(torch.equal(refreshed.interior.x[:ni], pool.interior.x[:ni]))
+                self.assertTrue(torch.equal(refreshed.term[:nt], pool.term[:nt]))
+                self.assertTrue(torch.equal(refreshed.term_target[:nt], pool.term_target[:nt]))
+                self.assertFalse(torch.equal(refreshed.shape_x, pool.shape_x))
+                self.assertEqual(len(refreshed.shape_x), 64)
+                if ni < 19:
+                    self.assertFalse(torch.equal(refreshed.interior.x[ni:], pool.interior.x[ni:]))
+
+    def test_shape_time_weight_only_applies_to_gamma(self):
+        model = small_model("2d", GMWBContract(maturity=3., n_periods=2))
+        dt = model.contract.dt
+        for n in (None, 64):
+            pool = model._make_pool(1, 19, 13, 4, 7, 21, n_no_arb=n)
+            tau = pool.interior.x[:, 0] if n is None else pool.shape_x[:, 0]
+            root = (tau / (tau + _TAU_WEIGHT * dt)).sqrt()
+            if n is not None:
+                self.assertTrue(((tau >= .005 * dt) & (tau <= dt)).all())
+                self.assertAllClose(pool.shape_root_weight, root, 1e-15)
+            ones = torch.ones_like(tau)
+            errors = dict(no_arb_delta=ones, no_arb_gamma=ones, no_arb_va=ones)
+            weighted = model._weighted(errors, pool, dict.fromkeys(errors, 1.0))
+            self.assertAllClose(weighted["no_arb_gamma"], root, 1e-15)
+            self.assertTrue(torch.equal(weighted["no_arb_delta"], ones))
+            self.assertTrue(torch.equal(weighted["no_arb_va"], ones))
+
+    def test_shape_sampling_strata(self):
+        n = 400
+        for case in ("2d", "5d"):
+            m = small_model(case, GMWBContract(maturity=6., n_periods=4))
+            c, dt = m.contract, m.contract.dt
+            for k in (1, 3, 4):
+                net = m.period_nets[str(k)]
+                x = m._sample_shape_states(k, n, 5)
+                self.assertEqual((len(x), x.dtype), (n, torch.float64))
+                self.assertTrue(((x >= net.x_low) & (x <= net.x_high)).all())
+                self.assertTrue(torch.equal(x, m._sample_shape_states(k, n, 5)))
+                layer, full, corner, kink, reach = x.split([100, 100, 80, 60, 60])
+                self.assertGreaterEqual(float(x[:, 0].min()), .005 * dt)
+                self.assertTrue((layer[:, 0] <= .05 * dt).all())
+                for block in (layer, full):  # both cover the whole state box
+                    for col in range(1, x.shape[1]):
+                        u = (block[:, col] - net.x_low[col]) / (net.x_high[col] - net.x_low[col])
+                        self.assertLess(abs(float(u.mean()) - .5), .02)
+                self.assertTrue(((corner[:, 1] <= .3) & (corner[:, 2] <= .25)).all())
+                a = kink[:, 2]
+                strike = a - c.surrender_penalty * (a - c.g_step).relu()
+                centers = torch.stack([a, strike, torch.full_like(a, c.g_step)])
+                self.assertLess(float((kink[:, 1] - centers).abs().amin(0).median()), .15)
+                self.assertGreaterEqual(float(reach[:, 2].min()), 1 - (k - 1) * c.g_step - 1e-12)
+                # Truncation instead of clamping: no two draws share an edge.
+                for block in (kink, reach):
+                    for col in range(1, x.shape[1]):
+                        if block is reach and col == 2 and k == 1:
+                            continue  # a = a_0 until the first withdrawal
+                        self.assertEqual(len(block[:, col].unique()), 60)
+
+    def test_inception_sampling_has_no_edge_atoms(self):
+        m = small_model("5d")
+        x = m._sample_states(256, 3, reserved=256)
+        net = m.period_nets["1"]
+        low = torch.maximum(x.new_tensor([.85, .85, .025, .015, -.007]), net.x_low[1:])
+        high = torch.minimum(x.new_tensor([1.15, 1.15, .055, .045, .023]), net.x_high[1:])
+        u = (x[:, 1:] - low) / (high - low)
+        self.assertTrue(((u >= 0) & (u <= 1)).all())
+        self.assertAllClose(u.mean(0), torch.full((5,), .5), .01)
+        at_edge = (x[:, 1:] == net.x_low[1:]) | (x[:, 1:] == net.x_high[1:])
+        self.assertLessEqual(int(at_edge.sum()), 1)
+
+    def test_balanced_worst(self):
+        """An extreme criterion takes its share and no more; idle criteria pass theirs on."""
+        n = 90
+        scores = torch.zeros(3, n, dtype=torch.float64)
+        scores[0, :30] = torch.arange(1., 31.) * 1e-6
+        scores[1, 30:60] = torch.arange(1., 31.) * 1e3
+        scores[2, 60:] = torch.arange(1., 31.)
+        ids = _balanced_worst(scores, 12)
+        self.assertEqual(sorted(ids.tolist()), [*range(26, 30), *range(56, 60), *range(86, 90)])
+        scores[0] = 0.
+        self.assertEqual(sorted(_balanced_worst(scores, 6).tolist()), [57, 58, 59, 87, 88, 89])
+        self.assertEqual(len(_balanced_worst(scores, 0)), 0)
+
+    def test_shape_rad_active_and_fresh_rows(self):
+        model = small_model("2d")
+        n = 40
+        pool = model._make_pool(2, 16, 8, 4, 7, 21, n_no_arb=n, no_arb_margin=.01, no_arb_beta=100.)
+        cand = model._sample_shape_states(2, 4 * n, 50)
+        names = ("no_arb_delta", "no_arb_gamma", "no_arb_va")
+        outlier = {name: pool.shape_x.new_zeros(5 * n) for name in names}
+        outlier["no_arb_gamma"][:100] = 1e3 + torch.arange(100.)  # swamps a common ranking
+        outlier["no_arb_delta"][100:105] = 1e-3
+        outlier["no_arb_va"][105:110] = 1e-3
+        outlier["no_arb_va"][4 * n + 7] = 1.  # a violating row of the present pool
+        for violations, n_new, kept in (
+            ({name: x * 0 for name, x in outlier.items()}, 0, []), (outlier, 19, [7]),
+        ):
+            with patch.object(model, "_no_arb", return_value=violations) as score:
+                new = model._adapt_pool(2, pool, 31, 7)
+            score.assert_called_once()
+            self.assertTrue(torch.equal(score.call_args.args[1], torch.cat((cand, pool.shape_x))))
+            self.assertEqual(score.call_args.kwargs, dict(margin=.01, beta=None))
+            active = len(kept) + n_new
+            self.assertEqual((len(new.shape_x), new.shape_active), (n, active))
+            self.assertTrue(torch.equal(new.shape_x[:len(kept)], pool.shape_x[kept]))
+            fresh = model._sample_shape_states(2, n - active, 60)
+            self.assertTrue(torch.equal(new.shape_x[active:], fresh))
+            tau = new.shape_x[:, 0]
+            root = (tau / (tau + _TAU_WEIGHT * model.contract.dt)).sqrt()
+            self.assertAllClose(new.shape_root_weight, root, 1e-15)
+        chosen = new.shape_x[1:20]
+
+        def picked(rows):
+            return int((chosen[:, None] == cand[rows]).all(2).any(1).sum())
+
+        self.assertEqual((picked(slice(100, 105)), picked(slice(105, 110))), (5, 5))
+        self.assertEqual(picked(slice(0, 100)), 9)
+        # Satisfied rows of the last active set are retained too: ceil(20 / 4) of them.
+        with patch.object(model, "_no_arb", return_value={k: v * 0 for k, v in outlier.items()}):
+            again = model._adapt_pool(2, new, 41, 7)
+        self.assertEqual(again.shape_active, 5)
+        self.assertTrue(torch.equal(again.shape_x[:5], new.shape_x[:5]))
+
+    def test_three_pass_budget_and_solver_rows(self):
+        m = small_model("2d")
+        with patch.object(m, "_adapt_pool", wraps=m._adapt_pool) as adapt, patch(
+            "pinnsurance.models.fl_qvi_pinn._lm_solver", wraps=_lm_solver
+        ) as solver:
+            h = m.fit(3, 3, 19, 13, 4, n_gamma=7, inception_fraction=.25, n_rad_passes=3,
+                      w_no_arb=.1, n_no_arb=11, no_arb_weights=(.5, 2., 1.), log_every=0)
+        self.assertEqual(adapt.call_count, 2)
+        self.assertEqual(adapt.call_args.args[1].reserved, (5, 3))
+        self.assertEqual(solver.call_args.args[1], 19 + 13 + 4 * 4 + 3 * 11)
+        self.assertEqual(h["periods"][1]["steps"], 3)
+
+    def test_invalid_sampling_and_shape_options(self):
+        m = small_model("2d")
+        for kwargs in (dict(inception_fraction=1.1), dict(n_rad_passes=4), dict(n_no_arb=0),
+                       dict(no_arb_weights=(1., -1., 1.)), dict(no_arb_margin=float("nan")),
+                       dict(no_arb_beta=0.)):
+            with self.subTest(kwargs=kwargs), self.assertRaises(ValueError):
+                m.fit(**kwargs)
 
     def test_pde_residual_matches_pde_ops(self):
         """Both ansatz types, all generators; fails if the source omits ``-lam w``."""
@@ -151,7 +335,7 @@ class TestOperators(TestCase):
                     want, _, _ = model._residual(k, net, x, False)
                     got = model._pde_residual(k, model._pde_rows(k, x))
                     self.assertEqual(got.shape, (200,))
-                    self.assertAllClose(got, want, 1e-11)
+                    self.assertAllClose(got, want, 9e-14)
                     self.assertGreater(float(want.abs().max()), 1e-3)  # not trivially zero
 
     def test_boundary_blocks_match_autograd(self):
@@ -163,13 +347,14 @@ class TestOperators(TestCase):
                     pool = model._make_pool(k, 64, 48, 32, 9, seed=3)
                     got = model._errors(k, pool)
                     greeks = compute_greeks(net, model.dim, *pool.wmax.unbind(1))
-                    self.assertAllClose(got["wmax"], greeks["gamma"], 1e-10)
+                    self.assertAllClose(got["wmax"], greeks["gamma"], 9e-14)
+                    self.assertAllClose(got["w0"], model._residual(k, net, pool.w0.x, False)[0], 9e-14)
                     c = compute_greeks(net.correction, model.dim, *pool.a0.unbind(1))
                     want = c["V"][:, 0]
                     if model.has_mortality:
                         want = want - pool.a0[:, 1] * c["delta"][:, 0]
-                    self.assertAllClose(got["a0"], want, 1e-12)
-                    self.assertAllClose(got["zero"], net(*pool.zero.unbind(1)), 1e-12)
+                    self.assertAllClose(got["a0"], want, 9e-14)
+                    self.assertAllClose(got["zero"], net(*pool.zero.unbind(1)), 9e-14)
                     self.assertAllClose(
                         got["terminal"] + pool.term_target, net.correction(*pool.term.unbind(1)), 1e-12
                     )
@@ -223,24 +408,30 @@ class TestLayerwiseJacobian(TestCase):
                     self.assertEqual(opt.jacobian, "layerwise")
 
     def test_architectures_with_shape_penalty(self):
-        for arch in ("modified_mlp", "mlp", "rwf_mlp"):
+        for dim, arch in itertools.product((2, 4, 5), ("modified_mlp", "mlp", "rwf_mlp")):
             torch.manual_seed(42)
-            model = FLBackwardQVIPINN(5, TWO_PERIODS, hidden_dim=6, num_layers=2,
+            model = FLBackwardQVIPINN(dim, TWO_PERIODS, hidden_dim=6, num_layers=2,
                                       arch=arch, device="cpu")
             for k in (1, 2):
-                net = model.period_nets[str(k)]
-                pool = model._make_pool(k, 16, 8, 4, 5, seed=5)
-                coef = dict(COEF, no_arb=0.1)
+                with self.subTest(dim=dim, arch=arch, k=k):
+                    net = model.period_nets[str(k)]
+                    pool = model._make_pool(k, 16, 8, 4, 5, seed=5, n_no_arb=11,
+                                            no_arb_margin=.01, no_arb_beta=None if k == 1 else 100.)
+                    self.assertIsNotNone(pool.shape_root_weight)
+                    coef = dict(COEF, no_arb_delta=.1, no_arb_gamma=.2, no_arb_va=.3)
 
-                def residuals():
-                    return model._weighted(model._errors(k, pool, True), pool, coef)
+                    def residuals():
+                        return model._weighted(model._errors(k, pool, True), pool, coef)
 
-                opt = model._optimizer(net)
-                r, J = opt.linearize(residuals)
-                self.assertEqual(opt.jacobian, "layerwise")
-                slow = fl.LevenbergMarquardt(net, jacobian="autograd").linearize(residuals)
-                self.assertAllClose(r, slow[0], 1e-14)
-                self.assertLess((J - slow[1]).abs().max().item(), 1e-11)
+                    opt = model._optimizer(net)
+                    with patch.object(model, "_w_operator", wraps=model._w_operator) as op:
+                        r, J = opt.linearize(residuals)
+                        self.assertEqual(sum(c.args[1] is pool.shape_x for c in op.call_args_list), 1)
+                    self.assertEqual(opt.jacobian, "layerwise")
+                    self.assertEqual(J.shape[0], 16 + 8 + 4 * 4 + 3 * 11)
+                    slow = fl.LevenbergMarquardt(net, jacobian="autograd").linearize(residuals)
+                    self.assertAllClose(r, slow[0], 1e-14)
+                    self.assertLess((J - slow[1]).abs().max().item(), 1e-12)
 
     def test_refined_terminal_rad_and_geodesic_woodbury(self):
         model = small_model("5d")
@@ -332,6 +523,39 @@ class TestEvaluation(TestCase):
             m.eval_value(1.0, W, A, side="left")
         with self.assertRaises(ValueError):
             m.eval_value(2.1, W, A)
+
+    def test_greeks_outside_the_box_match_bumps_of_the_value(self):
+        m = small_model("5d")
+        b, h = m.bounds, 1e-5
+        base = dict(w=1.1, a=.7, v=.06, r=.03, mu=.01)
+        greek = dict(w="delta", v="vega_v", r="rho", mu="mort_sens")
+        for t in (.4, 1.3):
+            for name, x in (("v", b.v_min / 2), ("v", b.v_max + .1), ("r", b.r_min - .01),
+                            ("r", b.r_max + .05), ("mu", b.mu_min / 2), ("mu", b.mu_max + .1),
+                            ("w", -.2), ("w", b.w_max + 1), ("a", 1.3), ("w", 1.2)):
+                state = dict(base, **{name: x})
+                g = m.eval_value_and_greeks(t, **state)
+                for coord, key in greek.items():
+                    up, down = (m.eval_value(t, **dict(state, **{coord: state[coord] + s * h})) for s in (1, -1))
+                    self.assertAlmostEqual(g[key], (up - down) / (2 * h), delta=1e-6, msg=f"{name}={x} {key}")
+                if name in ("v", "r", "mu"):
+                    self.assertEqual(g[greek[name]], 0.)
+                if name == "w" and not b.w_min <= x <= b.w_max:
+                    self.assertEqual(g["gamma"], 0.)
+        edge = m.eval_value_and_greeks(.4, **dict(base, v=b.v_max))  # not strictly outside
+        self.assertNotEqual(edge["vega_v"], 0.)
+
+    def test_nonfinite_greeks_are_reported(self):
+        m = small_model("4d")
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")
+            m.eval_value_and_greeks(.4, W, A, strict_finite=True)
+        with torch.no_grad():
+            m.period_nets["1"].net.out.bias.fill_(math.nan)
+        with self.assertWarns(RuntimeWarning):
+            self.assertTrue(math.isnan(m.eval_value_and_greeks(.4, 1., 1.)["V"]))
+        with self.assertRaises(ValueError):
+            m.eval_value_and_greeks(.4, 1., 1., strict_finite=True)
 
     def test_types_tail_and_exhausted_contract(self):
         m = small_model("4d")
@@ -479,7 +703,11 @@ class TestTraining2D(TestCase):
         for k in (1, 2):
             self.assertEqual(periods[k]["jacobian"], "layerwise")
             self.assertLess(periods[k]["val_loss_final"], 0.1 * periods[k]["val_loss_initial"])
-            self.assertEqual(periods[k]["log"][-1]["step"], periods[k]["steps"])
+            log = periods[k]["log"]
+            self.assertEqual(log[-1]["step"], periods[k]["steps"])
+            best = min(log, key=lambda row: row["loss"])
+            self.assertEqual(periods[k]["best_step"], best["step"])
+            self.assertEqual(periods[k]["val_loss_final"], best["loss"])
         self.assertEqual(h["price_at_inception"], model.price_at_inception())
         self.assertEqual(h["max_pde_rmse"], max(p["pde_rmse"] for p in periods.values()))
 
@@ -552,6 +780,63 @@ class TestTrainingSmoke(TestCase):
         m._run_lm(1, held_out, 0.0, 4, (32, 32, 8, 9), COEF, True, False, 0, 7, "marquardt")
         for name, x in net.state_dict().items():
             self.assertTrue(torch.equal(x, before[name]))
+
+    def test_intermediate_checkpoint_and_optimizer_state(self):
+        """The best validated step wins, with its damping, and seeds the next pool."""
+        coef = dict(COEF, no_arb_delta=.1, no_arb_gamma=.1, no_arb_va=.1)
+        for stateful in (True, False):
+            m = small_model("2d_mortality")
+            net = m.period_nets["1"]
+            held_out = m._make_pool(1, 32, 32, 8, 9, seed=1, n_no_arb=16)
+            # Scripted held-out losses. Steps 1, 5, 10, 12 are validated in pass one (60% of
+            # 20 steps) and 15, 20 in pass two; step 5 is the best.
+            losses = iter([5., 1., 3., 4., 2., 1.])
+            metrics, make, adapt = m._metrics, m._optimizer, m._adapt_pool
+            seen, opts, at_refresh = {}, [], []
+
+            def scripted(k, pool, c):
+                out = dict(metrics(k, pool, c), loss=next(losses))
+                state = opts[0].damping, opts[0]._growth
+                seen[len(seen)] = {n: x.clone() for n, x in net.state_dict().items()}, state
+                return out
+
+            def optimizer(*args, **kwargs):
+                opt = make(*args, **kwargs)
+                opts.append(opt)
+                if not stateful:
+                    opt.state_dict = None
+                return opt
+
+            def refresh(*args, **kwargs):
+                at_refresh.append(({n: x.clone() for n, x in net.state_dict().items()}, opts[0].damping))
+                return adapt(*args, **kwargs)
+
+            m._metrics, m._optimizer, m._adapt_pool = scripted, optimizer, refresh
+            done, log, _, best_step = m._run_lm(
+                1, held_out, 10., 20, (32, 32, 8, 9), coef, True, False, 0, 7, "identity")
+            self.assertEqual((done, best_step), (20, 5))
+            self.assertEqual([row["step"] for row in log], [1, 5, 10, 12, 15, 20])
+            weights, (damping, _) = seen[1]
+            for state in (at_refresh[0][0], net.state_dict()):  # an equal later loss does not win
+                for name, x in state.items():
+                    self.assertTrue(torch.equal(x, weights[name]))
+            self.assertFalse(torch.equal(seen[3][0]["net.out.weight"], weights["net.out.weight"]))
+            self.assertNotEqual(seen[3][1][0], damping)
+            self.assertEqual(at_refresh[0][1], damping if stateful else seen[3][1][0])
+            self.assertEqual(opts[0].damping, damping if stateful else seen[5][1][0])
+            for key in ("pde_rmse", "term_rmse", "bc_rmse", "w0_rmse", "wmax_rmse", "a0_rmse", "zero_rmse",
+                        "no_arb_delta_rmse", "no_arb_gamma_rmse", "no_arb_va_rmse"):
+                self.assertTrue(all(math.isfinite(row[key]) for row in log), key)
+
+    def test_history_has_validation_components(self):
+        m = small_model("2d")
+        h = m.fit(6, 3, 32, 32, 8, n_gamma=9, w_no_arb=.1, n_no_arb=16, log_every=0)
+        self.assertEqual((h["periods"][2]["best_step"], h["periods"][2]["log"]), (0, []))
+        p = h["periods"][1]
+        row = next(x for x in p["log"] if x["step"] == p["best_step"])
+        for name, x in p["validation"].items():
+            self.assertAlmostEqual(row[name], x, places=14)
+        self.assertEqual(p["validation"]["pde_rmse"], p["pde_rmse"])
 
     def test_bad_arguments(self):
         with self.assertRaises(ValueError):

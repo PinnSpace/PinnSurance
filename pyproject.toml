@@ -12,7 +12,9 @@ dependencies = [
     "numpy",
     "scipy",
     "torch",
-    "forward-laplacian-torch>=0.4.1",
+    # Tested stack: Python 3.13.5, torch 2.11.0+cu128, forward-laplacian-torch 0.4.1, numpy 2.3.2.
+    # The upper bound excludes untested minor releases of the pre-1.0 fltorch API.
+    "forward-laplacian-torch>=0.4.1,<0.5",
     "matplotlib",
     "pandas",
     "scikit-learn",

@@ -1,7 +1,7 @@
-"""Self-contained offline HTML5 executive dashboard generator for PinnSurance.
+"""Self-contained offline HTML5 research dashboard generator for PinnSurance.
 
 Generates a single zero-CDN HTML5 + CSS + vanilla JS file embedding all
-available publication PNG figures (fig1..fig8) as base64 data URIs, dynamic
+available PNG figures (fig1..fig8) as base64 data URIs, dynamic
 KPI cards, 6 tabbed views (including fltorch 2nd-Order LM), sortable tables,
 dark/light theme toggle, and an interactive client-side Fair-Fee & Risk
 Explorer interpolated from measured JSON arrays.
@@ -16,7 +16,6 @@ from pathlib import Path
 from typing import Any, Mapping
 
 from pinnsurance.viz.plots_extended import (
-    _as_float,
     _extract_behavioral_entries,
     _extract_convergence_curve,
     _extract_dual_entries,
@@ -28,21 +27,33 @@ from pinnsurance.viz.plots_extended import (
     _first_present,
 )
 from pinnsurance.viz.plots_fltorch import (
-    enrich_pino_v3_metrics, format_dual_method, format_pino_v3_verdict, format_pino_v4_verdict,
-    pino_comparison_blocks, primal_dual_interval, ratchet_dual_interval,
+    FD_REFERENCE_NOTE, _as_float, dual_inclusion_status, enrich_pino_v3_metrics, format_dual_method,
+    format_pino_v3_verdict, format_pino_v4_verdict, pino_certificate_provenance, pino_comparison_blocks,
+    primal_dual_interval, ratchet_dual_by_seed, ratchet_dual_interval,
 )
 
 
 _FIGURE_SPECS: list[tuple[str, str, str]] = [
-    ("fig1_2d_verification.png", "Fig 1: 2D Black-Scholes Exact FD Verification", "pricing"),
+    ("fig1_2d_verification.png", "Fig 1: Fine-grid 2D FD Verification (Black-Scholes)", "pricing"),
     ("fig2_4d_5d_scaling.png", "Fig 2: 4D Heston+HW & 5D Stochastic Mortality", "pricing"),
     ("fig3_hedging_pnl.png", "Fig 3: Self-Financing Dynamic Hedging P&L", "hedging"),
-    ("fig4_pino_portfolio_solvency2.png", "Fig 4: FiLM-PINO Generalization & Solvency II Stress", "solvency2"),
+    ("fig4_pino_portfolio_solvency2.png", "Fig 4: 10D PINO Generalization & Solvency II Stress", "solvency2"),
     ("fig5_primal_dual_and_behavior.png", "Fig 5: Certified Primal-Dual Bounds & Behavioral Extensions", "extensions"),
     ("fig6_hedging_frontier_and_attribution.png", "Fig 6: Hedging Frontier, Misspecification & Ito Attribution", "hedging"),
     ("fig7_solvency2_deep_dive.png", "Fig 7: Solvency II 500M-Valuation Deep Dive", "solvency2"),
-    ("fig8_fltorch_breakthrough.png", "Fig 8: fltorch Second-Order LM & 4D Ratchet Breakthrough", "fltorch"),
+    ("fig8_fltorch_breakthrough.png", "Fig 8: fltorch Second-Order LM, 10D PINO & 4D Ratchet", "fltorch"),
 ]
+
+_SCOPE_NOTE = (
+    "Scope: a focused research prototype and quantitative benchmark, not a validated system for "
+    "reserving, capital or trading decisions. Contracts, portfolios and market parameters are "
+    "illustrative. The repository's IFRS 17 and market calibration modules are synthetic "
+    "demonstrations and are not reported here."
+)
+_PINO_NOTE = (
+    "10D PINO = 4 states (3 stochastic: W, v, r + piecewise-constant A) + time τ + "
+    "4 contract/holder parameters (α, g, κ, x0) + correlation ρ_sv."
+)
 
 
 def _encode_png_b64(path: Path) -> str | None:
@@ -69,9 +80,108 @@ def _fmt(val: Any, spec: str = ".2f", suffix: str = "", default: str = "N/A") ->
         return default
 
 
+def _v2_train_sec(metrics: Mapping[str, Any], fltorch_metrics: Mapping[str, Any]) -> float | None:
+    """Training time of PINO v2, which also prices the 500M streaming run."""
+    s3 = metrics.get("stage3") or {}
+    for val in (
+        (s3.get("pino_history") or {}).get("total_elapsed_sec"),
+        (s3.get("solvency2") or {}).get("pino_train_elapsed_sec"),
+        (fltorch_metrics.get("pino_v3") or {}).get("v2_train_elapsed_sec"),
+    ):
+        if val is not None:
+            return _as_float(val)
+    return None
+
+
+def _build_speed_section(
+    metrics: Mapping[str, Any],
+    upgrades_metrics: Mapping[str, Any],
+    fltorch_metrics: Mapping[str, Any],
+) -> str:
+    """Solvency II run times with training included, plus the Nested MC comparison caveat."""
+    s3 = metrics.get("stage3") or {}
+    base_s2 = s3.get("solvency2") or {}
+    v2_sec = _v2_train_sec(metrics, fltorch_metrics)
+    v3 = fltorch_metrics.get("pino_v3") or {}
+    v4 = fltorch_metrics.get("pino_v4") or {}
+
+    rows: list[list[str]] = []
+    for label, run, train in (
+        ("10D PINO v2", base_s2, v2_sec),
+        ("10D PINO v2 (streaming)", (upgrades_metrics.get("solvency2") or {}).get("streaming"), v2_sec),
+        ("10D PINO v3", v3.get("solvency2"), (v3.get("pino_history") or {}).get("total_elapsed_sec")),
+        ("10D PINO v4", v4.get("solvency2"), (v4.get("pino_history") or {}).get("total_elapsed_sec")),
+    ):
+        if not isinstance(run, Mapping):
+            continue
+        timing = {**run, **(run.get("pino_price_only") or {})}
+        rate = _as_float(_first_present(timing, ("throughput_val_per_sec", "throughput")))
+        n_vals = _as_float(timing.get("total_valuations"))
+        eval_sec = _as_float(timing.get("elapsed_sec"))
+        if rate is None and eval_sec is None:
+            continue
+        train = _as_float(train)
+        total = train + eval_sec if train is not None and eval_sec is not None else None
+        rows.append([
+            label,
+            _fmt(n_vals, ",.0f"),
+            _fmt(train, ",.1f"),
+            _fmt(eval_sec, ",.2f"),
+            _fmt(total, ",.1f"),
+            _fmt(rate, ",.0f"),
+            _fmt(n_vals / total if n_vals is not None and total else None, ",.0f"),
+            "Measured",
+        ])
+
+    nmc = base_s2.get("nmc_benchmark") or {}
+    nmc_sec = _as_float(nmc.get("extrapolated_target_sec"))
+    if nmc_sec is not None:
+        rows.append([
+            "Nested MC",
+            _fmt(nmc.get("target_valuations"), ",.0f"),
+            "N/A",
+            _fmt(nmc_sec, ",.0f"),
+            "N/A",
+            _fmt(nmc.get("throughput_val_per_sec"), ",.1f"),
+            "N/A",
+            f"Extrapolated from {_fmt(nmc.get('measured_valuations'), ',.0f')} valuations "
+            f"({_fmt(nmc.get('inner_paths'), ',.0f')} inner paths); LSM policy fit not timed",
+        ])
+
+    table = _render_sortable_table(
+        "tbl-s2-speed",
+        [
+            ("Method", "str"),
+            ("Valuations", "num"),
+            ("Training (s)", "num"),
+            ("Evaluation (s)", "num"),
+            ("Training + Evaluation (s)", "num"),
+            ("Raw Inference (val/s)", "num"),
+            ("Incl. Training (val/s)", "num"),
+            ("Basis", "str"),
+        ],
+        rows,
+    )
+    caveat = (
+        "Any speedup over extrapolated Nested MC depends on the accuracy budget and on amortization. "
+        "The two methods were not run at equal accuracy, and a Nested MC time falls with fewer inner paths. "
+        "Training is a one-off cost for the trained parameter ranges, so its share shrinks only as more "
+        "valuations reuse the same network."
+    )
+    raw_x = _as_float(base_s2.get("speedup_price_only"))
+    full_x = _as_float(base_s2.get("speedup_end_to_end_incl_training"))
+    if raw_x is not None and full_x is not None:
+        caveat += (
+            f" For the {_fmt(base_s2.get('total_valuations'), ',.0f')}-valuation v2 run, the ratio to extrapolated "
+            f"Nested MC is {full_x:,.0f}x with training and {raw_x:,.0f}x for inference alone."
+        )
+    return table + f'<div class="note-pill">{html.escape(caveat)}</div>'
+
+
 def _build_kpi_cards(
     metrics: Mapping[str, Any],
     upgrades_metrics: Mapping[str, Any],
+    fltorch_metrics: Mapping[str, Any],
 ) -> list[dict[str, str]]:
     s1 = metrics.get("stage1") or {}
     s2a = metrics.get("stage2a") or {}
@@ -82,7 +192,7 @@ def _build_kpi_cards(
     fd_bps = s1.get("pinn_vs_fd_bps")
     surf_med = s1.get("surface_err_median_bps")
     kpi1 = {
-        "label": "2D FD Verification Error",
+        "label": "Error vs Fine-grid 2D FD",
         "value": _fmt(fd_bps, ".1f", " bps"),
         "sub": f"Surface median: {_fmt(surf_med, '.1f', ' bps')} | FD: {_fmt(s1.get('fd_price'), '.4f')}",
         "tone": "blue",
@@ -111,10 +221,11 @@ def _build_kpi_cards(
         "tone": "sky",
     }
 
-    # 4. FiLM-PINO Unseen Median Error
+    # 4. 10D PINO Unseen Median Error
     unseen = s3.get("unseen_summary") or {}
+    repriced = bool((fltorch_metrics.get("pino_v4") or {}).get("v2_ref"))
     kpi4 = {
-        "label": "FiLM-PINO Unseen Med. Err",
+        "label": "10D PINO v2 Unseen Med. Err" + (" (historical run)" if repriced else ""),
         "value": _fmt(unseen.get("median_err_bps"), ".1f", " bps"),
         "sub": f"N={unseen.get('n_unseen', 'N/A')} LHS contracts | Max: {_fmt(unseen.get('max_err_bps'), '.1f', ' bps')}",
         "tone": "purple",
@@ -149,8 +260,10 @@ def _build_kpi_cards(
         streaming if isinstance(streaming, Mapping) else {},
         ("throughput_val_per_sec", "throughput"),
     )
+    eval_sec = streaming.get("elapsed_sec") if isinstance(streaming, Mapping) else None
     if thru is None:
-        thru = (base_s2.get("pino_price_only") or {}).get("throughput_val_per_sec")
+        base_run = base_s2.get("pino_price_only") or {}
+        thru, eval_sec = base_run.get("throughput_val_per_sec"), base_run.get("elapsed_sec")
     total_vals = _first_present(
         streaming if isinstance(streaming, Mapping) else {},
         ("total_valuations",),
@@ -166,9 +279,12 @@ def _build_kpi_cards(
     scr_k = float(scr_1yr) / 1e3 if scr_1yr is not None else None
     val_label = f"{float(total_vals)/1e6:.0f}M vals" if total_vals is not None else "Solvency II"
     kpi6 = {
-        "label": f"Solvency II ({val_label})",
+        "label": f"Solvency II ({val_label}): Raw Inference | SCR",
         "value": f"{_fmt(thru_m, '.2f', 'M val/s')} | {_fmt(scr_k, ',.1f', 'k')}",
-        "sub": f"1-Yr/Stress 99.5% VaR SCR (USD thousands)",
+        "sub": (
+            f"Training {_fmt(_v2_train_sec(metrics, fltorch_metrics), '.1f', ' s')} + "
+            f"evaluation {_fmt(eval_sec, '.1f', ' s')} | 1-Yr/Stress 99.5% VaR SCR (USD thousands)"
+        ),
         "tone": "vermillion",
     }
 
@@ -335,6 +451,73 @@ def _render_pino_certificate_note(report: Any) -> str:
     return f'<div class="note-pill">{html.escape(text)}</div>'
 
 
+def _render_pino_certificate_cohort(v4: Mapping[str, Any]) -> str:
+    """Say which contracts the certificates cover, and list them by evaluation index."""
+    cohort = pino_certificate_provenance(v4)
+    if not cohort:
+        return ""
+    gaps = (
+        f" Mean UB - LB {_fmt(cohort['mean_gap_bps'], '+.1f', ' bps')}, "
+        f"mean 95% gap {_fmt(cohort['mean_ci95_gap_bps'], '.1f', ' bps')}."
+    )
+    text = ("" if cohort["is_current"] else "Warning: ") + cohort["text"] + gaps
+    rows = [
+        [
+            str(row.get("eval_index", "N/A")) if row.get("eval_index") is not None else "N/A (historical)",
+            ", ".join(f"{float(x):.4g}" for x in row.get("psi") or []) or "N/A",
+            _fmt(row.get("pino_point"), ".5f"),
+            _fmt(row.get("lb_95"), ".5f"),
+            _fmt(row.get("ub_95"), ".5f"),
+            _fmt(primal_dual_interval(row).get("gap_bps"), ".1f"),
+            {None: "N/A", True: "Yes", False: "No"}[row.get("point_in_interval")],
+        ]
+        for row in v4["dual_certificates"]["rows"] if isinstance(row, Mapping)
+    ]
+    table = _render_sortable_table(
+        "tbl-fl-pino-certs",
+        [
+            ("Eval Index", "num"), ("ψ (α, g, κ, x0, ρ_sv)", "str"), ("PINO v4", "num"),
+            ("LB 95%", "num"), ("UB 95%", "num"), ("95% Gap (bps)", "num"), ("Inside", "str"),
+        ],
+        rows,
+    )
+    return f'<div class="note-pill">{html.escape(text)}</div>' + table
+
+
+def _render_pino_own_oos(v4: Mapping[str, Any]) -> str:
+    """Every PINO version against the v4 own-policy OOS value of the same contracts."""
+    common = v4.get("common_reference")
+    versions = common.get("versions") if isinstance(common, Mapping) else None
+    if not versions:
+        return ""
+    rows = [
+        [
+            f"PINO {version}", str(s["n"]), _fmt(s["rmse_bps"], ".1f"), _fmt(s["mae_bps"], ".1f"),
+            _fmt(s["mean_bps"], "+.1f"), str(s["n_below_own_2se"]), str(s["n_below_own_bonferroni"]),
+            f"{s['worst_policy_idx']} ({_fmt(s['worst_diff_bps'], '+.1f', ' bps')}, "
+            f"z = {_fmt(s['worst_z_score'], '.1f')})",
+        ]
+        for version, s in ((v, versions[v]) for v in sorted(versions))
+    ]
+    note = (
+        f"Reference: {common['reference']}. {common.get('caveat', '')} A price below a policy's own value by "
+        "more than sampling error is a pricing error, whatever the quality of the policy."
+    )
+    return (
+        "<h3>Same contracts vs PINO v4 own-policy OOS value</h3>"
+        + _render_sortable_table(
+            "tbl-fl-pino-own",
+            [
+                ("Model", "str"), ("N", "num"), ("RMSE (bps)", "num"), ("MAE (bps)", "num"),
+                ("Mean (bps)", "num"), ("Below by > 2 SE", "num"), ("Below, Bonferroni", "num"),
+                ("Most Underpriced Contract", "str"),
+            ],
+            rows,
+        )
+        + f'<div class="note-pill">{html.escape(note)}</div>'
+    )
+
+
 def _build_fltorch_tables(
     metrics: Mapping[str, Any],
     fltorch_metrics: Mapping[str, Any],
@@ -483,7 +666,18 @@ def _build_fltorch_tables(
         pino_cmp_table_html += (
             f'<div class="note-pill">{html.escape(format_pino_v4_verdict(v4.get("paired_vs_v2")))}</div>'
         )
+        pino_cmp_table_html += _render_pino_own_oos(v4)
         pino_cmp_table_html += _render_pino_certificate_note(v4.get("dual_certificates"))
+        pino_cmp_table_html += _render_pino_certificate_cohort(v4)
+        historical = s3_base.get("unseen_summary") if v4.get("v2_ref") else None
+        if isinstance(historical, Mapping) and historical:
+            text = (
+                f"The table above reprices every version on the same {v4['unseen_summary'].get('n_unseen', 'N/A')} "
+                f"contracts. The original v2 run used a different sample of n={historical.get('n_unseen', 'N/A')} "
+                f"contracts (median {_fmt(historical.get('median_err_bps'), '.1f', ' bps')}, "
+                f"max {_fmt(historical.get('max_err_bps'), '.1f', ' bps')}) and is not comparable with it."
+            )
+            pino_cmp_table_html += f'<div class="note-pill">{html.escape(text)}</div>'
 
     # 4. 4D Heston+HW Ratchet GMWB Summary Table
     r4d = fltorch_metrics.get("ratchet4d") if isinstance(fltorch_metrics.get("ratchet4d"), Mapping) else {}
@@ -548,6 +742,10 @@ def _build_fltorch_tables(
             if multi_seed and r_dual["seed"] is not None:
                 dual_note.append(f"seed {r_dual['seed']} only")
             dual_note.append("sampling error only")
+            statuses = {s: dual_inclusion_status(i) for s, i in ratchet_dual_by_seed(r4d).items()}
+            if not any(statuses.values()):
+                statuses = {r_dual["seed"]: dual_inclusion_status(r_dual)}
+            dual_note += [f"seed {s}: {text}" if s is not None else text for s, text in statuses.items() if text]
             ratchet_rows.append([
                 "4D Heston+HW Ratchet GMWB (Certified Dual UB" + (f", {r_dual['method']})" if r_dual["method"] else ")"),
                 _fmt_oos_pm({"price": r_dual["ub_mean"], "std_err": r_dual["ub_se"]}),
@@ -565,6 +763,22 @@ def _build_fltorch_tables(
         ],
         ratchet_rows,
     )
+
+    extra_notes = []
+    dominance = r4d.get("ratchet_dominance")
+    if isinstance(dominance, Mapping):
+        extra_notes.append(
+            f"Ratchet minus plain is negative at {dominance['n_violations']} of {dominance['n_grid']} grid points "
+            f"(worst {_fmt(dominance['worst_violation_bps'], '.1f', ' bps')}). The ratchet contract dominates, so "
+            "every negative point is a pricing error."
+        )
+    joint = r4d.get("ratchet_option_value_joint")
+    if isinstance(joint, Mapping) and joint.get("ci95_bps"):
+        lo, hi = joint["ci95_bps"]
+        extra_notes.append(
+            f"Option value bracket from both duals, seed {joint.get('seed', 'N/A')}: [{_fmt(lo, '+.1f')}, "
+            f"{_fmt(hi, '+.1f')}] bps ([L_R - U_P, U_R - L_P] at the 95% bounds)."
+        )
 
     opt_pinn_bps = r4d.get("ratchet_option_value_4d_pinn_bps") if r4d else None
     if opt_pinn_bps is None and r4d and r4d.get("fl_4d_ratchet_price") is not None and r4d.get("fl_4d_plain_price") is not None:
@@ -584,6 +798,7 @@ def _build_fltorch_tables(
         f'<div class="note-pill">4D Ratchet Option Value{basis}: '
         + " | ".join(f"<strong>{html.escape(val)}</strong> ({lbl})" for val, lbl in option_parts)
         + "</div>"
+        + "".join(f'<div class="note-pill">{html.escape(text)}</div>' for text in extra_notes)
     )
 
     return h2h_table_html, fl_dual_table_html, pino_cmp_table_html, ratchet_table_html, ratchet_note
@@ -596,7 +811,7 @@ def build_interactive_dashboard(
     out_html: str | Path,
     fltorch_metrics: Mapping[str, Any] | None = None,
 ) -> Path:
-    """Build a completely self-contained offline HTML5 + CSS + vanilla JS executive dashboard."""
+    """Build a completely self-contained offline HTML5 + CSS + vanilla JS research dashboard."""
     fig_dir = Path(figures_dir)
     out_path = Path(out_html)
     out_path.parent.mkdir(parents=True, exist_ok=True)
@@ -607,7 +822,7 @@ def build_interactive_dashboard(
     }
     embedded_count = sum(1 for v in encoded_figs.values() if v is not None)
 
-    kpis = _build_kpi_cards(metrics, upgrades_metrics)
+    kpis = _build_kpi_cards(metrics, upgrades_metrics, fl_metrics)
     explorer_data = _extract_explorer_payload(metrics, upgrades_metrics)
 
     # 1. Stage Summary Table
@@ -643,7 +858,7 @@ def build_interactive_dashboard(
             "Stage 3: FiLM-PINO v2 & S2" if v4 else "Stage 3: FiLM-PINO & S2",
             "Completed",
             f"Unseen Med={_fmt(((v4 and v3.get('v2_ref')) or s3.get('unseen_summary') or {}).get('median_err_bps'), '.1f', ' bps')}",
-            _fmt(s3.get("stage_elapsed_sec"), ".1f", " s"),
+            _fmt(s3.get("stage_elapsed_sec"), ".1f", " s") + (" (historical run)" if v4.get("eval_only") else ""),
         ])
     for up_key, up_label in [
         ("dual", "Upgrade: Primal-Dual Bounds"),
@@ -686,12 +901,21 @@ def build_interactive_dashboard(
                 headline = f"4D Ratchet={_fmt(blk.get('fl_4d_ratchet_price'), '.5f')} ({_fmt(blk.get('ratchet_option_value_4d_pinn_bps'), '+.1f', ' bps')})"
             else:
                 headline = f"2D/4D/5D certified gaps recorded"
+            # A refreshed evaluation reuses checkpoints, so its time is not the training stage's time.
+            refreshed = v4.get("eval_only") and (fl_key == "pino_v4" or (fl_key == "pino_v3" and v4.get("v3_ref")))
             stage_rows.append([
                 fl_label,
-                "Completed",
+                "Evaluation refreshed" if refreshed else "Completed",
                 headline,
-                _fmt(blk.get("stage_elapsed_sec"), ".1f", " s"),
+                _fmt(blk.get("stage_elapsed_sec"), ".1f", " s") + (" (historical run)" if refreshed else ""),
             ])
+    if v4.get("eval_only"):
+        stage_rows.append([
+            "fltorch LM: PINO v2/v3/v4 refreshed evaluation",
+            "Completed",
+            f"Current n={(v4.get('unseen_summary') or {}).get('n_unseen', 'N/A')} contracts, saved checkpoints, no training",
+            _fmt(v4.get("eval_elapsed_sec"), ".1f", " s"),
+        ])
 
     stage_table_html = _render_sortable_table(
         "tbl-stages",
@@ -730,6 +954,43 @@ def build_interactive_dashboard(
         ],
         unseen_rows,
     )
+
+    unseen_heading = "10D PINO Unseen LHS Generalization Contracts"
+    current_unseen_html = ""
+    if v4.get("unseen_policies"):
+        # The stage 3 rows come from another contract sample, so they get their own table.
+        if unseen_rows:
+            unseen_heading = f"Historical: PINO v2 Original Run on Its Own Contracts (n={len(unseen_rows)})"
+        by_version = {
+            v: {r.get("policy_idx", i): r for i, r in enumerate(v4.get(f"{v}_unseen_policies") or [])}
+            for v in ("v2", "v3")
+        }
+        current_rows = [
+            [
+                str(r.get("policy_idx", i)),
+                *(_fmt(r.get(k), spec) for k, spec in
+                  (("alpha", ".4f"), ("g", ".4f"), ("kappa", ".4f"), ("x0", ".1f"), ("rho_sv", ".3f"))),
+                *(_fmt(by_version[v].get(r.get("policy_idx", i), {}).get("pino_norm"), ".5f") for v in ("v2", "v3")),
+                _fmt(r.get("pino_norm"), ".5f"),
+                _fmt_oos_pm({"price": r.get("lsm_norm"), "std_err": r.get("lsm_se_norm")}),
+                _fmt_oos_pm({"price": r.get("pino_oos_norm"), "std_err": r.get("pino_oos_se_norm")}),
+            ]
+            for i, r in enumerate(v4["unseen_policies"])
+        ]
+        current_unseen_html = (
+            '<div class="panel-card">'
+            f"<h2>Current: PINO v2 / v3 / v4 on the Same Unseen Contracts (n={len(current_rows)})</h2>"
+            + _render_sortable_table(
+                "tbl-unseen-current",
+                [
+                    ("#", "num"), ("alpha", "num"), ("g", "num"), ("kappa", "num"), ("x0", "num"),
+                    ("rho_sv", "num"), ("PINO v2", "num"), ("PINO v3", "num"), ("PINO v4", "num"),
+                    ("LSM OOS +/- SE", "num"), ("v4 Own-policy OOS +/- SE", "num"),
+                ],
+                current_rows,
+            )
+            + "</div>"
+        )
 
     # 3. Primal-Dual Table
     dual_entries = _extract_dual_entries(upgrades_metrics)
@@ -838,6 +1099,8 @@ def build_interactive_dashboard(
         attr_rows,
     )
 
+    speed_section_html = _build_speed_section(metrics, upgrades_metrics, fl_metrics)
+
     # 6. Behavioral & Product Ladder Tables
     beh_rows_raw, charge_bps = _extract_behavioral_entries(upgrades_metrics)
     beh_table_html = _render_sortable_table(
@@ -883,7 +1146,7 @@ def build_interactive_dashboard(
 <head>
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-<title>PinnSurance Executive Quant Dashboard</title>
+<title>PinnSurance Research Dashboard</title>
 <style>
   :root {{
     --bg: #f4f6f9;
@@ -1190,8 +1453,8 @@ def build_interactive_dashboard(
 <body>
 <header class="topbar">
   <div class="brand">
-    <h1>PinnSurance Executive Quant Research Dashboard</h1>
-    <div class="brand-sub">QVI-PINN &bull; FiLM-PINO Neural Operator &bull; Primal-Dual Bounds &bull; Dynamic Hedging &bull; Solvency II</div>
+    <h1>PinnSurance Research Dashboard</h1>
+    <div class="brand-sub">Focused research prototype and quantitative benchmark for GMWB pricing: QVI-PINN &bull; 10D PINO &bull; Primal-Dual Bounds &bull; Dynamic Hedging &bull; Solvency II</div>
   </div>
   <div class="top-actions">
     <span class="badge mono">{html.escape(meta_badge)}</span>
@@ -1200,9 +1463,10 @@ def build_interactive_dashboard(
 </header>
 
 <main class="container">
-  <section class="kpi-strip" aria-label="Key Performance Indicators">
+  <section class="kpi-strip" aria-label="Headline benchmark results">
     {kpi_cards_html}
   </section>
+  <div class="note-pill" id="scope-note">{html.escape(_SCOPE_NOTE)}</div>
 
   <nav class="tabs" role="tablist">
     <button class="tab-btn active" data-tab="overview" onclick="switchTab('overview', this)">Overview</button>
@@ -1264,7 +1528,7 @@ def build_interactive_dashboard(
     </div>
 
     <div class="panel-card">
-      <h2>All Publication Figures</h2>
+      <h2>All Figures</h2>
       {_render_figure_cards(encoded_figs, section=None)}
     </div>
   </section>
@@ -1274,12 +1538,15 @@ def build_interactive_dashboard(
       <h2>Certified Primal-Dual Price Intervals (2D / 4D / 5D)</h2>
       {dual_table_html}
     </div>
+    {current_unseen_html}
     <div class="panel-card">
-      <h2>FiLM-PINO Unseen LHS Generalization Contracts</h2>
+      <h2>{html.escape(unseen_heading)}</h2>
       {unseen_table_html}
+      <div class="note-pill">{html.escape(_PINO_NOTE)}</div>
     </div>
     <div class="panel-card">
       <h2>Pricing &amp; Verification Figures</h2>
+      <div class="note-pill">{html.escape(FD_REFERENCE_NOTE)}</div>
       {_render_figure_cards(encoded_figs, section="pricing")}
     </div>
   </section>
@@ -1310,6 +1577,10 @@ def build_interactive_dashboard(
       <div class="note-pill">Diversification Benefit: <strong>{_fmt(div_pct, '.1f', '%')}</strong></div>
     </div>
     <div class="panel-card">
+      <h2>Solvency II Compute Cost: Training + Evaluation</h2>
+      {speed_section_html}
+    </div>
+    <div class="panel-card">
       <h2>Solvency II Stress Figures</h2>
       {_render_figure_cards(encoded_figs, section="solvency2")}
     </div>
@@ -1336,14 +1607,16 @@ def build_interactive_dashboard(
     <div class="panel-card">
       <h2>Head-to-Head: Adam QVI-PINN vs fltorch FP64 LM QVI-PINN (2D / 4D / 5D)</h2>
       {fl_h2h_table_html}
+      <div class="note-pill">{html.escape(FD_REFERENCE_NOTE)}</div>
     </div>
     <div class="panel-card">
       <h2>fltorch Certified Primal-Dual Gaps (2D / 4D / 5D)</h2>
       {fl_dual_table_html}
     </div>
     <div class="panel-card">
-      <h2>FiLM-PINO v2 vs FiLM-PINO v3 (fltorch LM Polish){" vs FLParametricPINO v4" if v4 else ""} Unseen LHS Generalization</h2>
+      <h2>10D PINO: FiLM-PINO v2 vs FiLM-PINO v3 (fltorch LM Polish){" vs FLParametricPINO v4" if v4 else ""} Unseen LHS Generalization</h2>
       {fl_pino_cmp_table_html}
+      <div class="note-pill">{html.escape(_PINO_NOTE)}</div>
     </div>
     <div class="panel-card">
       <h2>4D Heston+HW High-Water-Mark Ratchet GMWB Summary</h2>
@@ -1351,7 +1624,7 @@ def build_interactive_dashboard(
       {fl_ratchet_note_html}
     </div>
     <div class="panel-card">
-      <h2>fltorch Second-Order LM &amp; 4D Ratchet Breakthrough Figure</h2>
+      <h2>fltorch Second-Order LM &amp; 4D Ratchet Figure</h2>
       {_render_figure_cards(encoded_figs, section="fltorch")}
     </div>
   </section>

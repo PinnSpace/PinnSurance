@@ -1,12 +1,18 @@
-"""Certified Brown-Smith-Sun (2010) Information-Relaxation Dual Upper Bounds for GMWB.
+"""Brown-Smith-Sun (2010) information-relaxation dual upper estimates for GMWB.
 
-Computes provably valid statistical upper bounds on the discrete-withdrawal GMWB price
-in 2D Black-Scholes, 4D Heston + Hull-White (with optional deterministic Gompertz
-mortality), and 5D Heston + Hull-White + CIR stochastic mortality.
+Estimates the dual side of a sampling-only numerical primal-dual bracket for the
+discrete-withdrawal GMWB price in 2D Black-Scholes, 4D Heston + Hull-White (with optional
+deterministic Gompertz mortality), and 5D Heston + Hull-White + CIR stochastic mortality.
 
-The default for Greek oracles is a discrete predictable Ito integral (see
-_ito_penalty). Conditional centering is exact for either method. The numerical
-DP still approximates the continuous state and control spaces.
+What the bracket covers. The penalties have exact zero conditional mean under the simulated
+(time-discretized) dynamics, so weak duality holds for the exact pathwise control problem.
+The implementation solves that problem numerically: PCHIP-in-w / linear-in-a interpolation
+and maximization over finitely many withdrawals have no general one-sided error guarantee
+(a finite maximum is biased low), and the SDE time step is not covered either. The
+reported standard errors and 95% limits therefore measure Monte Carlo sampling error only.
+They are not a rigorous certificate for the continuous-state, continuous-control price.
+
+The default for Greek oracles is a discrete predictable Ito integral (see _ito_penalty).
 
 Nested formulation (Brown, Smith, and Sun 2010):
     For any outer market trajectory ``omega = (xi_1, ..., xi_M)`` and any approximate
@@ -22,7 +28,7 @@ Nested formulation (Brown, Smith, and Sun 2010):
     independent (optionally antithetic-paired) transitions from ``z_{k-1}(omega)`` drawn
     independently of ``xi_k(omega)``. Because ``E[p_k(w, a; omega) | F_{k-1}] = 0`` holds
     identically for every adapted state ``(w, a)`` even for finite ``n_inner``, solving
-    the penalized perfect-information dynamic program backward along ``omega`` yields a
+    exactly the penalized perfect-information dynamic program backward along ``omega`` yields a
     random variable ``U_0(omega)`` satisfying ``E[U_0] >= V_0^*``. When ``V_hat`` equals
     the true value function ``V^*``, the optimal penalty cancels pathwise randomness and
     ``U_0(omega) -> V_0^*`` with near-zero variance.
@@ -33,6 +39,7 @@ from __future__ import annotations
 import inspect
 import math
 import time
+import warnings
 from typing import Any
 
 import numpy as np
@@ -955,12 +962,37 @@ def _outer_increments(
     return torch.cat(increments)
 
 
+def _lognormal_max_mean(
+    forward: torch.Tensor, strike: torch.Tensor, variance: torch.Tensor
+) -> torch.Tensor:
+    """``E[max(X, K)]`` for lognormal ``X`` with mean ``forward`` and log-variance ``variance``.
+
+    This is ``forward`` plus an undiscounted Black-Scholes put. Where the forward, the strike
+    or the variance vanishes, ``X`` is deterministic or the put is worthless, and the result
+    is ``max(forward, strike)``.
+    """
+    forward, strike, variance = torch.broadcast_tensors(forward, strike, variance)
+    regular = (forward > 0.0) & (strike > 0.0) & (variance > 0.0)
+    f, x, total = (torch.where(regular, z, 1.0) for z in (forward, strike, variance))
+    vol = total.sqrt()
+    d1 = (f.log() - x.log()) / vol + 0.5 * vol
+    value = x * torch.special.ndtr(vol - d1) + f * torch.special.ndtr(d1)
+    return torch.where(regular, value, torch.maximum(forward, strike))
+
+
+# Factor shock belonging to each factor Greek: (row of `increments`, correlation with equity).
+_FACTOR_SHOCKS = {"vega_v": (1, "rho_sv"), "rho": (2, "rho_sr"), "mort_sens": (3, None)}
+_MIXED_STENCIL = 0.01  # relative wealth bump when a period starts from a single wealth
+
+
 @torch.no_grad()
 def _ito_penalty(
     model: Any, contract: GMWBContract, params: BlackScholesParams | HestonHWParams,
     mortality: MortalityParams | None, age: float | None, outer: dict[str, Any],
     increments: torch.Tensor, k: int, paths: slice, w_grid: torch.Tensor,
-    a_grid: torch.Tensor, batch_size: int,
+    a_grid: torch.Tensor, batch_size: int, *,
+    use_mixed_innovations: bool = False, use_exact_terminal_hedge: bool = False,
+    strict_finite: bool = False, diagnostics: dict[str, int] | None = None,
 ) -> torch.Tensor:
     """Period-local discounted integral on each post-action (w,a) grid point.
 
@@ -969,7 +1001,28 @@ def _ito_penalty(
     mean zero for any mesh, as do the Gaussian factor shocks. The trapezoid
     death benefit shares half the equity innovation at the right endpoint.
     This does not remove SDE, interpolation or control-grid approximation error.
+
+    Mixed innovations. One substep takes ``w`` to ``w G (1 + m1)`` with
+    ``G = exp((r - alpha) h)`` and ``m1 = exp(sqrt(v) dB_S - v h / 2) - 1``, and factor ``i``
+    away from its conditional mean by ``s_i dB_i``. The cross term of the Taylor expansion is
+    ``V_wi w G s_i m1 dB_i``. By Girsanov ``E[m1 dB_i | F_j] = rho_Si sqrt(v) h`` holds
+    exactly, not just to leading order, so ``m1 dB_i - rho_Si sqrt(v) h`` is centered for any
+    ``h``. Mortality is independent of equity. ``w V_wi`` is the wealth-grid derivative
+    of the factor Greek; it is predictable, so its error costs variance but adds no bias.
+
+    Exact terminal hedge. Over the last substep of period ``M`` the rate, variance and hazard
+    are frozen and the payoff ``max(W_T, K(A))`` depends on equity alone. Its exact centered
+    innovation then replaces every Greek term of that substep. The death benefit innovation
+    is kept. Only valid for the plain payoff strike ``K(A) = A - kappa (A - G)^+``.
+
+    Non-finite Greeks are counted in ``diagnostics["nonfinite_greek_count"]`` and replaced by
+    zero (with a warning if ``diagnostics`` is None). That choice is predictable, so the
+    penalty stays centered but hedges less. With ``strict_finite`` they raise ``ValueError``.
     """
+    single = use_mixed_innovations and not isinstance(params, BlackScholesParams) \
+        and w_grid.numel() == 1
+    if single:  # e.g. period 1, which starts from w0 alone: add neighbours to difference
+        w_grid = w_grid * w_grid.new_tensor([1 - _MIXED_STENCIL, 1.0, 1 + _MIXED_STENCIL])
     h = outer["dt_sub"]
     end = outer["anniversary_step_indices"][k - 1]
     start = 0 if k == 1 else outer["anniversary_step_indices"][k - 2]
@@ -1002,8 +1055,9 @@ def _ito_penalty(
         ratio = index[j] / index[start] * math.exp(-contract.fee_rate * elapsed)
         w = (ratio[:, None, None] * w_grid[None, :, None]).expand(shape).reshape(-1)
         dw = increments[j, :, paths]
+        terminal = use_exact_terminal_hedge and k == contract.n_periods and j == end - 1
         factors = {}
-        shocks = {}
+        factor_scale = {}
         if isinstance(params, BlackScholesParams):
             rate = params.r
             vol = params.sigma
@@ -1014,12 +1068,12 @@ def _ito_penalty(
             rate = factors["r"] = outer["r"][j, paths]
             variance = factors["v"]
             vol = variance.sqrt()
-            shocks["vega_v"] = params.xi * vol * dw[1]
-            shocks["rho"] = params.sigma_r * ou_scale * dw[2]
+            factor_scale["vega_v"] = params.xi * vol
+            factor_scale["rho"] = params.sigma_r * ou_scale
             hazard = 0.0
         if mortality is not None:
             hazard = factors["mu"] = outer["mu"][j, paths]
-            shocks["mort_sens"] = mortality.sigma_mu * hazard.sqrt() * dw[3]
+            factor_scale["mort_sens"] = mortality.sigma_mu * hazard.sqrt()
         elif age is not None:
             hazard = float(gompertz_mortality(t + 0.5 * h, age))
 
@@ -1030,13 +1084,23 @@ def _ito_penalty(
         p_death = -torch.expm1(-hazard * h)
         m1 = torch.expm1(vol * dw[0] - 0.5 * vh)
         m2 = m1.square() - torch.expm1(vh)
+        shocks = {name: x * dw[_FACTOR_SHOCKS[name][0]] for name, x in factor_scale.items()}
+        penalty.view(-1).add_(w * broadcast(0.5 * discount * p_death * fee * m1))
+        growth = torch.exp((rate - contract.fee_rate) * h)
+        if terminal:
+            strike = a - contract.surrender_penalty * (a - contract.g_step).clamp(min=0.0)
+            forward = w * broadcast(growth.expand_as(discount))
+            payoff = torch.maximum(forward * broadcast(1.0 + m1), strike)
+            mean = _lognormal_max_mean(forward, strike, broadcast(vh.expand_as(discount)))
+            penalty.view(-1).add_(broadcast(d_next) * (payoff - mean))
+            break  # nothing else of period M depends on the last substep
         inputs = {name: broadcast(x) for name, x in factors.items()}
         weights = {name: broadcast(d_next * x) for name, x in shocks.items()}
         weights["delta"] = w * broadcast(discount * fee * torch.exp(-hazard * h) * m1)
         weights["gamma"] = w.square() * broadcast(
             0.5 * d_next * torch.exp(2 * (rate - contract.fee_rate) * h) * m2
         )
-        penalty.view(-1).add_(w * broadcast(0.5 * discount * p_death * fee * m1))
+        cross = {name: torch.zeros_like(w) for name in shocks} if use_mixed_innovations else {}
         for offset in range(0, w.numel(), batch_size):
             rows = slice(offset, offset + batch_size)
             kwargs = {name: x[rows] for name, x in inputs.items()}
@@ -1049,12 +1113,32 @@ def _ito_penalty(
             for name, weight in weights.items():
                 if greeks.get(name) is None:
                     continue
-                greek = torch.as_tensor(greeks[name], device=w.device, dtype=w.dtype)
-                if name == "gamma":
-                    greek = torch.where(torch.isfinite(greek), greek, 0.0)
-                penalty.view(-1)[rows].add_(weight[rows] * greek.detach().reshape(-1))
+                greek = torch.as_tensor(greeks[name], device=w.device, dtype=w.dtype).detach()
+                greek = greek.reshape(-1).expand(weight[rows].numel())
+                bad = ~torch.isfinite(greek)
+                n_bad = int(bad.sum())
+                if n_bad:
+                    if strict_finite:
+                        raise ValueError(f"{n_bad} non-finite {name} values at t={t:.6g}")
+                    if diagnostics is None:
+                        warnings.warn(f"{n_bad} non-finite {name} values set to zero", RuntimeWarning)
+                    else:
+                        diagnostics["nonfinite_greek_count"] = (
+                            diagnostics.get("nonfinite_greek_count", 0) + n_bad
+                        )
+                    greek = greek.masked_fill(bad, 0.0)
+                penalty.view(-1)[rows].add_(weight[rows] * greek)
+                if name in cross:
+                    cross[name][rows] = greek
+        for name, greek in cross.items():
+            # w dX/dw = w_grid dX/dw_grid: on each path wealth is a multiple of the grid.
+            (slope,) = torch.gradient(greek.view(shape), spacing=(w_grid,), dim=1)
+            row, corr = _FACTOR_SHOCKS[name]
+            mean = 0.0 if corr is None else getattr(params, corr) * vol * h
+            scale = d_next * growth * factor_scale[name] * (m1 * dw[row] - mean)
+            penalty.add_(scale[:, None, None] * w_grid[None, :, None] * slope)
         discount = d_next
-    return penalty
+    return penalty[:, 1:2] if single else penalty
 
 
 @torch.no_grad()
@@ -1078,8 +1162,17 @@ def compute_dual_upper_bound(
     val_batch_size: int = 65536,
     method: str = "auto",
     antithetic: bool = True,
+    use_mixed_innovations: bool = True,
+    use_exact_terminal_hedge: bool = True,
+    strict_finite: bool = False,
+    lower_bound: float | None = None,
+    lower_se: float = 0.0,
 ) -> dict[str, Any]:
-    """Compute certified Brown-Smith-Sun (2010) Information-Relaxation Dual Upper Bound.
+    """Estimate the Brown-Smith-Sun (2010) information-relaxation dual upper bound.
+
+    Together with a primal estimate this gives a sampling-only numerical primal-dual bracket.
+    PCHIP interpolation and finite action maximization have no general one-sided guarantee,
+    so neither endpoint is a certificate beyond Monte Carlo error (see the module docstring).
 
     Parameters
     ----------
@@ -1118,13 +1211,32 @@ def compute_dual_upper_bound(
     antithetic : bool
         Pair even outer samples of size at least four. SE uses independent pair averages.
         Nested inner stratification is independent of this option.
+    use_mixed_innovations : bool
+        Hedge the centered wealth-factor cross terms (ito only; no effect in 2D).
+    use_exact_terminal_hedge : bool
+        Replace the Greek hedge of the last substep before maturity by the exact centered
+        innovation of the terminal payoff (ito only).
+        With this and ``use_mixed_innovations`` both False the earlier estimator is recovered.
+    strict_finite : bool
+        Raise ``ValueError`` on a non-finite Greek or pathwise bound. Otherwise non-finite
+        Greeks are zeroed (which keeps the penalty centered), counted and warned about.
+    lower_bound, lower_se : float
+        Optional primal estimate and its standard error, used only for the gap entries.
 
     Returns
     -------
     dict[str, Any]
-        Dictionary with keys ``method_used``, ``dim``, ``upper_bound``, ``std_err``, ``ci95_high``,
-        ``n_outer``, ``n_inner``, ``n_w``, ``n_a``, ``elapsed_sec``, and
-        ``pathwise_bounds`` (1D float64 NumPy array of shape ``(n_outer,)``).
+        ``method_used``, ``dim``, ``upper_bound``, ``std_err``, ``ci95_high``, ``elapsed_sec``,
+        ``pathwise_bounds`` (float64 NumPy array of shape ``(n_outer,)``), the settings
+        ``n_outer``, ``n_inner``, ``n_w``, ``n_a``, ``n_gamma``, ``substeps_per_year``,
+        ``use_mixed_innovations``, ``use_exact_terminal_hedge`` (the last two False if the
+        method did not use them), ``nonfinite_greek_count``, and the gaps
+
+        - ``mean_gap_bps``: mean upper minus mean lower estimate,
+        - ``ci95_gap_bps``: width between the outer 95% limits,
+        - ``gap_bps``: here always equal to ``ci95_gap_bps``.
+
+        The gaps are ``None`` without ``lower_bound``, since a dual value alone has no gap.
     """
     t0 = time.perf_counter()
 
@@ -1151,6 +1263,10 @@ def compute_dual_upper_bound(
         raise ValueError(f"outer_chunk must be >= 1, got {outer_chunk}.")
     if val_batch_size < 1:
         raise ValueError(f"val_batch_size must be >= 1, got {val_batch_size}.")
+
+    use_mixed_innovations = bool(use_mixed_innovations) and method == "ito"
+    use_exact_terminal_hedge = bool(use_exact_terminal_hedge) and method == "ito"
+    diagnostics = {"nonfinite_greek_count": 0}
 
     dev = _resolve_device(device, value_model=value_model)
     dtype = torch.float64
@@ -1265,6 +1381,9 @@ def compute_dual_upper_bound(
                 p_k = _ito_penalty(
                     value_model, c, p, mp, age_x0, outer, increments, k,
                     slice(c0, c1), wg, ag, val_batch_size,
+                    use_mixed_innovations=use_mixed_innovations,
+                    use_exact_terminal_hedge=use_exact_terminal_hedge,
+                    strict_finite=strict_finite, diagnostics=diagnostics,
                 )
             else:
                 inner_seed = int(seed) + 1_000_003 * k + 100_003 * (c0 + 1) + 7919
@@ -1320,11 +1439,24 @@ def compute_dual_upper_bound(
             # Apply exact vectorized anniversary impulse control M at t_{k-1}
             u_next = _apply_grid_impulse_control(w_grid, u_plus, impulse_tables, n_gamma=n_gamma)
 
+    n_bad = diagnostics["nonfinite_greek_count"]
+    if n_bad:
+        warnings.warn(
+            f"{n_bad} non-finite Greeks were replaced by zero in the dual penalty",
+            RuntimeWarning, stacklevel=2,
+        )
+    if strict_finite and not np.isfinite(pathwise_bounds).all():
+        raise ValueError("non-finite pathwise dual bounds")
+
     upper_bound = float(np.mean(pathwise_bounds))
     samples = pathwise_bounds.reshape(2, -1).mean(axis=0) if paired else pathwise_bounds
     std_err = float(samples.std(ddof=1) / math.sqrt(samples.size)) if samples.size > 1 else 0.0
     ci95_high = float(upper_bound + 1.96 * std_err)
     elapsed_sec = float(time.perf_counter() - t0)
+    if lower_bound is None:
+        gaps = dict.fromkeys(("mean_gap_bps", "ci95_gap_bps", "gap_bps"))
+    else:
+        gaps = _gap_entries(float(lower_bound), float(lower_se), upper_bound, std_err)
 
     return {
         "method_used": method,
@@ -1336,9 +1468,22 @@ def compute_dual_upper_bound(
         "n_inner": int(n_inner),
         "n_w": int(n_w),
         "n_a": int(n_a),
+        "n_gamma": int(n_gamma),
+        "substeps_per_year": int(substeps_per_year),
+        "use_mixed_innovations": use_mixed_innovations,
+        "use_exact_terminal_hedge": use_exact_terminal_hedge,
+        "nonfinite_greek_count": n_bad,
+        **gaps,
         "elapsed_sec": elapsed_sec,
         "pathwise_bounds": pathwise_bounds,
     }
+
+
+def _gap_entries(lb: float, lb_se: float, ub: float, ub_se: float) -> dict[str, float]:
+    """Mean gap and signed 95% width in bps; a negative width means that the limits cross."""
+    mean = 1e4 * (ub - lb)
+    ci95 = 1e4 * ((ub + 1.96 * ub_se) - (lb - 1.96 * lb_se))
+    return {"mean_gap_bps": mean, "ci95_gap_bps": ci95, "gap_bps": ci95}
 
 
 def summarize_primal_dual_gap(
@@ -1348,7 +1493,10 @@ def summarize_primal_dual_gap(
     upper_se: float,
     point_estimate: float | None = None,
 ) -> dict[str, Any]:
-    """Summarize certified primal-dual pricing bracket and optional point estimate check.
+    """Summarize a sampling-only numerical primal-dual bracket and check a point estimate.
+
+    The interval covers Monte Carlo error only, not time stepping, interpolation or the
+    finite action grid (see the module docstring).
 
     Parameters
     ----------
@@ -1358,13 +1506,14 @@ def summarize_primal_dual_gap(
         Dual information-relaxation upper bound and its standard error.
     point_estimate : float or None, optional
         Optional model point estimate (e.g., PINN or FD price) to check against the
-        certified 95% confidence interval ``[lower - 1.96*lower_se, upper + 1.96*upper_se]``.
+        95% sampling interval ``[lower - 1.96*lower_se, upper + 1.96*upper_se]``.
 
     Returns
     -------
     dict[str, Any]
-        Summary metrics including duality gap in bps, combined SE in bps, midpoint,
-        certified 95% interval, and point-estimate containment flag.
+        Summary metrics including combined SE in bps, midpoint, 95% sampling interval and
+        point-estimate containment flag. ``mean_gap_bps`` (also ``duality_gap_bps``) is the
+        difference of the means; ``ci95_gap_bps`` (also ``gap_bps``) the 95% interval width.
     """
     lb = float(lower_bound)
     lse = float(lower_se)
@@ -1381,6 +1530,7 @@ def summarize_primal_dual_gap(
         "upper_bound": ub,
         "upper_se": use,
         "duality_gap_bps": float(1e4 * (ub - lb)),
+        **_gap_entries(lb, lse, ub, use),
         "gap_se_bps": float(1e4 * math.hypot(lse, use)),
         "midpoint": float(0.5 * (lb + ub)),
         "point_estimate": pe,

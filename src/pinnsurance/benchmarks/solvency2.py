@@ -39,6 +39,7 @@ from __future__ import annotations
 
 import inspect
 from copy import deepcopy
+from dataclasses import replace
 import math
 import time
 from typing import Any
@@ -53,7 +54,7 @@ from pinnsurance.models.pino import (
     REGIME_SURRENDER,
     apply_impulse_operator_pino,
 )
-from pinnsurance.sim.paths import simulate_one_period
+from pinnsurance.sim.paths import simulate_paths
 from pinnsurance.solvers.lsm import PolicyFn
 from pinnsurance.solvers.nested_mc import NestedMCPricer
 from pinnsurance.specs import (
@@ -295,12 +296,29 @@ def generate_solvency2_scenarios_qmc(
     return _scenarios_from_shocks(shocks, hhw, bounds or DomainBounds(), equity_vol)
 
 
+def _bootstrap_indices(
+    n_scenarios: int, n_bootstrap: int, seed: int, antithetic: bool = False
+) -> np.ndarray:
+    """Resampling indices of shape ``(n_bootstrap, n_scenarios)``.
+
+    With ``antithetic=True`` and even ``n_scenarios``, resample the independent units, which are
+    the pairs ``(i, i + n_scenarios // 2)`` of the simulator's ``[Z, -Z]`` layout.
+    """
+    rng = np.random.default_rng(int(seed))
+    if antithetic and n_scenarios % 2 == 0:
+        half = n_scenarios // 2
+        pairs = rng.integers(0, half, size=(int(n_bootstrap), half))
+        return np.concatenate([pairs, pairs + half], axis=1)
+    return rng.integers(0, n_scenarios, size=(int(n_bootstrap), n_scenarios))
+
+
 def compute_scr_metrics(
     scenario_nav: np.ndarray,
     base_nav: float,
     base_fund_aum: float | None = None,
     n_bootstrap: int = 500,
     seed: int = 2028,
+    antithetic: bool = False,
 ) -> dict[str, float | int]:
     """Compute Solvency II Solvency Capital Requirement (SCR) metrics from scenario liabilities.
 
@@ -311,6 +329,9 @@ def compute_scr_metrics(
         Solvency II SCR), ``cvar_995`` is the 99.5% Expected Shortfall (>= ``var_995``), and
         ``scr_pct_of_aum`` expresses SCR relative to ``base_fund_aum`` (since the net base
         rider liability can be close to zero or negative).
+
+    Set ``antithetic=True`` when scenarios ``i`` and ``i + n // 2`` share antithetic shocks. The
+    bootstrap standard error then resamples whole pairs (odd sample sizes use the iid bootstrap).
     """
     nav = np.asarray(scenario_nav, dtype=np.float64).reshape(-1)
     n_s = int(nav.size)
@@ -343,8 +364,7 @@ def compute_scr_metrics(
 
     bootstrap_se = 0.0
     if n_s >= 20 and n_bootstrap > 1:
-        rng = np.random.default_rng(int(seed))
-        idx = rng.integers(0, n_s, size=(int(n_bootstrap), n_s))
+        idx = _bootstrap_indices(n_s, int(n_bootstrap), seed, antithetic)
         boot_vars = np.quantile(loss[idx], 0.995, axis=1)
         bootstrap_se = float(np.std(boot_vars, ddof=1))
 
@@ -960,6 +980,24 @@ def _weighted_scr(losses: np.ndarray, weights: np.ndarray) -> dict[str, float]:
     }
 
 
+def _replicate_statistics(replicates: list[dict[str, float]]) -> dict[str, Any]:
+    """Mean, standard error and 95% Student-t interval over independent replicate estimates."""
+    from scipy.stats import t as student_t
+
+    n_rep = len(replicates)
+    df = n_rep - 1
+    crit = float(student_t.ppf(0.975, df))
+    out: dict[str, Any] = {"t_crit_df": df, "t_crit_975": crit}
+    for key in ("var_995", "es_995"):
+        values = np.array([row[key] for row in replicates], dtype=np.float64)
+        mean = float(values.mean())
+        se = float(values.std(ddof=1) / math.sqrt(n_rep))
+        out[key + "_rep_mean"] = mean
+        out[key + "_se"] = se
+        out[key + "_ci95"] = [mean - crit * se, mean + crit * se]
+    return out
+
+
 def run_solvency2_importance_sampling_scr(
     pino_model: Any,
     contract: GMWBContract | None = None,
@@ -979,6 +1017,7 @@ def run_solvency2_importance_sampling_scr(
     n_replicates: int = 8,
     fast_fp32: bool | None = None,
     use_amp: bool = False,
+    run_equal_budget_mc: bool = False,
 ) -> dict[str, Any]:
     """Estimate pooled 99.5% VaR and ES with shifted, scrambled Sobol points.
 
@@ -995,6 +1034,17 @@ def run_solvency2_importance_sampling_scr(
     use the quantile and excess-loss influence functions under the target
     law, without extra pricing. These approximations assume a smooth positive
     loss density near VaR. The model controls pricing device placement.
+
+    ``scr_metrics`` holds the pooled estimates (``var_995``, ``es_995``) and the replicate means
+    (``*_rep_mean``). The Student-t intervals (``*_ci95``, ``t_crit_df = n_replicates - 1``) are
+    centered on the replicate means. They cover sampling error only, not the finite-sample bias of
+    a tail quantile within one replicate or the error of the pricing model.
+
+    ``run_equal_budget_mc=True`` also prices ``n_scenarios`` iid scenarios from separate seeds,
+    split into the same number and size of replicates and passed to the same tail estimator.
+    ``equal_budget_mc["measured_se_reduction_*"]`` is the ratio of the two measured replicate SEs,
+    unlike ``se_reduction_*``, which uses the influence-function approximation. It doubles the
+    pricing cost and is excluded from ``elapsed_sec``.
     """
     device = device if device is not None else getattr(pino_model, "device", None)
     if n_replicates < 2 or n_scenarios < n_replicates or n_scenarios % n_replicates:
@@ -1040,6 +1090,7 @@ def run_solvency2_importance_sampling_scr(
     mass = np.cumsum(w[order])
     indexes = np.searchsorted(mass, np.array([0.004, 0.006]) * n_scenarios)
     dq = float(x[order[indexes[0]]] - x[order[indexes[1]]]) if indexes[1] < len(x) else math.nan
+    metrics.update(_replicate_statistics(replicates))
     excess = np.maximum(x - q, 0.0) / 0.005
     variance = float(w @ (excess**2)) / n_scenarios - (metrics["es_995"] - q) ** 2
     for name, naive_se in (
@@ -1047,18 +1098,178 @@ def run_solvency2_importance_sampling_scr(
         ("es", math.sqrt(max(variance, 0.0) / n_scenarios)),
     ):
         key = name + "_995"
-        se = float(np.std([rep[key] for rep in replicates], ddof=1) / math.sqrt(n_replicates))
-        metrics[key + "_se"] = se
+        se = metrics[key + "_se"]
         metrics["naive_" + key + "_se"] = naive_se
         metrics["se_reduction_" + name] = naive_se / se if se > 0 else math.nan
+
+    equal_budget_mc: dict[str, Any] | None = None
+    if run_equal_budget_mc:
+        mc_seed = int(seed) + 500_009  # disjoint from the portfolio and scramble seeds
+        _sync_if_cuda(device)
+        mc_started = time.perf_counter()
+        mc_losses = np.empty_like(losses)
+        unit = np.ones(size)
+        for i in range(n_replicates):
+            scenarios = generate_solvency2_scenarios(
+                size, hhw, seed=mc_seed + i, bounds=bounds, equity_vol=equity_vol, t_df=t_df,
+            )
+            mc_losses[i] = _stream_scenario_net_liability(
+                pino_model, policies, scenarios, scenario_chunk_size, batch_size,
+                fast_fp32=fast_fp32, use_amp=use_amp,
+            ) - base
+        _sync_if_cuda(device)
+        mc_elapsed = time.perf_counter() - mc_started
+        pooled = _weighted_scr(mc_losses.ravel(), np.ones(n_scenarios))
+        equal_budget_mc = {
+            "var_995": pooled["var_995"], "es_995": pooled["es_995"],
+            **_replicate_statistics([_weighted_scr(row, unit) for row in mc_losses]),
+            "n_policies": n_policies, "n_scenarios": n_scenarios, "n_replicates": n_replicates,
+            "total_valuations": n_policies * n_scenarios, "seed": mc_seed,
+            "elapsed_sec": mc_elapsed,
+        }
+        for name in ("var", "es"):
+            se = metrics[name + "_995_se"]
+            equal_budget_mc["measured_se_reduction_" + name] = (
+                equal_budget_mc[name + "_995_se"] / se if se > 0 else math.nan
+            )
+
     return {
         "scr_metrics": metrics, "replicate_metrics": replicates,
+        "equal_budget_mc": equal_budget_mc,
         "scenario_losses": x, "weights": w, "base_fund_aum": aum,
         "base_net_guarantee_liability": base, "n_policies": n_policies,
         "n_scenarios": n_scenarios, "n_replicates": n_replicates,
         "total_valuations": n_policies * n_scenarios, "elapsed_sec": elapsed,
         "throughput_val_per_sec": n_policies * n_scenarios / max(elapsed, 1e-12),
     }
+
+
+def measure_fp32_vs_fp64_parity(
+    pino_model: Any,
+    contract: GMWBContract | None = None,
+    hhw_params: HestonHWParams | None = None,
+    n_policies: int = 1_000,
+    n_scenarios: int = 1_000,
+    batch_size: int = 100_000,
+    scenario_chunk_size: int = 1_000,
+    seed: int = 2026,
+    device: torch.device | str | None = None,
+    ranges: PINOParamRanges | None = None,
+    bounds: DomainBounds | None = None,
+    fix_portfolio_rho_sv: bool = True,
+) -> dict[str, Any]:
+    """Price one portfolio and scenario set with ``fast_fp32`` on and off, and compare.
+
+    Price errors are in bps of the contract notional. VaR and ES use net liability losses, each
+    against its own base valuation, and relative differences are absolute percentages of the FP64
+    value. ``fast_fp32=False`` means the model's native precision, reported as ``reference_dtype``.
+
+    The model fixes the device, so a conflicting ``device`` raises ``ValueError``. If the pricer
+    has no ``fast_fp32`` argument there is nothing to compare: ``fast_fp32_supported`` is False
+    and every comparison field is NaN, rather than a zero error that was never measured.
+    """
+    model_device = getattr(pino_model, "device", None)
+    if device is None:
+        dev = torch.device(model_device) if model_device is not None else torch.device("cpu")
+    else:
+        dev = torch.device(device)
+        if model_device is not None:
+            actual = torch.device(model_device)
+            if actual.type != dev.type or (dev.index is not None and dev.index != (actual.index or 0)):
+                raise ValueError(f"Model is on {actual}, not the requested device {dev}")
+    if n_scenarios < 1 or scenario_chunk_size < 1:
+        raise ValueError("n_scenarios and scenario_chunk_size must be positive")
+
+    hhw = hhw_params or HestonHWParams()
+    policies = generate_portfolio(
+        n_policies=n_policies, seed=seed, ranges=ranges, bounds=bounds,
+        notional_per_policy=float((contract or GMWBContract()).a0),
+        fixed_rho_sv=float(hhw.rho_sv) if fix_portfolio_rho_sv else None,
+    )
+    scenarios = generate_solvency2_scenarios(n_scenarios, hhw, seed=seed + 1, bounds=bounds)
+    notional = policies["notional"]
+    supported = _supports_kwarg(pino_model.price_portfolio_scenarios, "fast_fp32")
+    modes = (False, True) if supported else (False,)
+    base = {
+        fast: _evaluate_base_portfolio(pino_model, policies, hhw, batch_size, fast_fp32=fast)[3]
+        for fast in modes
+    }
+    losses = {fast: np.empty(n_scenarios) for fast in modes}
+    max_err = sum_sq = 0.0
+    for start in range(0, n_scenarios, scenario_chunk_size):
+        rows = slice(start, min(start + scenario_chunk_size, n_scenarios))
+        part = {key: col[rows] for key, col in scenarios.items()}
+        count = len(part["s_mult"])
+        fund = part["s_mult"] * float(policies["w0"] @ notional)
+        prices = {}
+        for fast in modes:
+            raw = _call_price_portfolio(
+                pino_model, policies, part, batch_size=batch_size, fast_fp32=fast,
+            )
+            prices[fast] = _extract_pino_output(raw, count, n_policies)["prices"]
+            losses[fast][rows] = prices[fast] @ notional - fund - base[fast]
+        if supported:
+            err = prices[True] - prices[False]
+            max_err = max(max_err, float(np.abs(err).max()))
+            sum_sq += float((err * err).sum())
+
+    nan = math.nan
+    ref = compute_scr_metrics(losses[False], base_nav=0.0, n_bootstrap=0)
+    fast_m = compute_scr_metrics(losses[True], base_nav=0.0, n_bootstrap=0) if supported else None
+    out: dict[str, Any] = {
+        "fast_fp32_supported": supported,
+        "max_abs_price_err_bps": 1e4 * max_err if supported else nan,
+        "rmse_price_err_bps": (
+            1e4 * math.sqrt(sum_sq / (n_policies * n_scenarios)) if supported else nan
+        ),
+    }
+    for name, key in (("var_995", "var_995"), ("es_995", "cvar_995")):
+        exact = float(ref[key])
+        approx = nan if fast_m is None else float(fast_m[key])
+        out[name + "_fp64"] = exact
+        out[name + "_fp32"] = approx
+        out[name + "_rel_diff_pct"] = 100.0 * abs(approx - exact) / max(abs(exact), 1e-12)
+    params = pino_model.parameters() if isinstance(pino_model, torch.nn.Module) else (
+        pino_model.period_nets.parameters() if hasattr(pino_model, "period_nets") else iter(())
+    )
+    first = next(iter(params), None)
+    out.update(
+        n_policies=int(n_policies), n_scenarios=int(n_scenarios), device=str(dev),
+        reference_dtype=None if first is None else str(first.dtype).removeprefix("torch."),
+        seed=int(seed),
+    )
+    return out
+
+
+_FORWARD_SCOPE_DISCLAIMER = (
+    "Models one GMWB rider portfolio evolved for one year under the risk-neutral pricing dynamics. "
+    "It is not an undertaking-level Solvency II Article 101 calculation: it has no real-world "
+    "measure, no own-funds or asset balance sheet, and no other risk modules, expenses, taxes, "
+    "new business or risk margin."
+)
+
+
+def _first_year_decrements(
+    x0: np.ndarray, alpha: np.ndarray, dt: float, n_substeps: int
+) -> dict[str, np.ndarray]:
+    """Per-policy death weights on the substep grid, following ``simulate_one_period``.
+
+    In substep ``j`` the simulator pays ``D_j p_j q_j (w_j + exp(-r_j h) w_{j+1}) / 2``, with
+    discount factor ``D_j``, survival ``p_j`` and ``q_j = 1 - exp(-lam_mid h)``. Since
+    ``D_j w_j = w0 exp(-alpha t_j) M_j`` for the discounted gross index ``M_j``, the year's total
+    is ``w0 * sum_j M_j * death[j]``. ``fund`` holds the same weights without the fee drag, and
+    ``survival`` is ``p`` at the end of the year.
+    """
+    h = float(dt) / n_substeps
+    mid = (np.arange(n_substeps) + 0.5)[:, None] * h
+    hazard = np.asarray(gompertz_mortality(mid, np.asarray(x0)[None, :])) * h
+    start = np.exp(-np.vstack([np.zeros_like(hazard[:1]), np.cumsum(hazard, axis=0)]))
+    deaths = start[:-1] * -np.expm1(-hazard)
+    fund = np.zeros_like(start)
+    fund[:-1] += 0.5 * deaths
+    fund[1:] += 0.5 * deaths
+    fee = np.exp(-np.asarray(alpha)[None, :] * h * np.arange(n_substeps + 1)[:, None])
+    return {"death": fund * fee, "fund": fund, "survival": start[-1]}
 
 
 def run_solvency2_1yr_forward(
@@ -1079,7 +1290,26 @@ def run_solvency2_1yr_forward(
     n_bootstrap: int = 500,
     fast_fp32: bool | None = None,
 ) -> dict[str, Any]:
-    """Full 1-year forward-evolved Solvency II BOF (Article 101) with t=1 optimal control and mortality."""
+    """Forward-evolve one GMWB rider portfolio for a year, with t=1 optimal control and mortality.
+
+    Scope: a single rider portfolio under the pricing (risk-neutral) dynamics. This is not the
+    full real-world basic own funds calculation of an undertaking under Solvency II Article 101.
+    The result repeats this in ``scope_disclaimer``.
+
+    Mortality: ``psi[:, 3]`` is the *issue* age. The PINO PDE already evaluates the hazard at
+    calendar time, ``lambda(k dt - tau; x0)``, so Period 2 receives ``policies["psi"]`` unchanged.
+    Adding ``dt`` to the age would count the first year twice and scale the hazard by
+    ``exp(0.085 dt)``.
+
+    Cash flows: first-year death benefits are paid along the substeps with the discounting,
+    midpoint hazard and trapezoid rule of :func:`pinnsurance.sim.paths.simulate_one_period`. The
+    net liability per policy, discounted to t=0, is
+
+        death benefits + D(dt) S(dt) V(dt) - (discounted gross fund backing the policy),
+
+    where the fund units of a policyholder who dies are released at the time of death. A pure
+    fund claim (``V = w``, no fee) therefore has zero net liability on every path.
+    """
     if action_mode not in ("kinks", "grid"):
         raise ValueError(f"action_mode must be 'kinks' or 'grid', got {action_mode!r}.")
 
@@ -1107,49 +1337,52 @@ def run_solvency2_1yr_forward(
         pino_model, policies, hhw, batch_size=batch_size, fast_fp32=fast_fp32,
     )
 
-    # Simulate 1-year forward market paths from t=0 to t=dt with alpha=0 to obtain gross return ratio.
-    sim = simulate_one_period(
+    # Gross index, variance and rate on the substep grid. The draws equal those of
+    # simulate_one_period with the same seed; the full grid is needed for death benefit timing.
+    n_sub = int(substeps_per_year)
+    antithetic = n_s % 2 == 0
+    sim = simulate_paths(
         dim=4,
-        w=torch.ones(n_s, dtype=torch.float64, device=dev),
-        a=torch.ones(n_s, dtype=torch.float64, device=dev),
-        t_start=0.0,
-        dt=dt,
+        n_paths=n_s,
+        contract=replace(c, maturity=dt, n_periods=1, fee_rate=0.0),
         params=hhw,
-        n_substeps=int(substeps_per_year),
-        antithetic=(n_s % 2 == 0),
+        substeps_per_year=n_sub / dt,
+        antithetic=antithetic,
         seed=int(seed) + 10,
         device=dev,
         dtype=torch.float64,
-        alpha=0.0,
+        return_full_paths=True,
     )
-    s_ratio_1y_t = sim["w"]
-    v_1_t = sim["v"]
-    r_1_t = sim["r"]
-    int_r_t = sim["int_r"]
-    assert s_ratio_1y_t is not None and v_1_t is not None and r_1_t is not None and int_r_t is not None
-    df_1y_np = torch.exp(-int_r_t).cpu().numpy()
+    s_ratio_1y_t, v_1_t, r_1_t = (sim[key][-1] for key in ("s_index", "v", "r"))
     s_ratio_1y_np = s_ratio_1y_t.cpu().numpy()
+    int_r = torch.cumsum(sim["r"][:-1] * sim["dt_sub"], dim=0)
+    df_grid = torch.exp(-torch.cat([torch.zeros_like(int_r[:1]), int_r]))
+    disc_index_t = (df_grid * sim["s_index"]).T  # (n_s, n_sub + 1)
 
-    # Exact 1-year Gompertz survival probability per policy over [0, dt].
-    lam0 = gompertz_mortality(0.0, policies["x0"])
-    lam1 = gompertz_mortality(dt, policies["x0"])
-    p_surv_np = np.exp(-(lam1 - lam0) / 0.085)
-
-    # Aged parameter vector at t=dt, clamped to trained domain.
-    psi_aged_np = policies["psi"].copy()
-    psi_aged_np[:, 3] = np.clip(policies["x0"] + dt, float(r_spec.x0[0]), float(r_spec.x0[1]))
+    decrements = _first_year_decrements(policies["x0"], policies["alpha"], dt, n_sub)
 
     eval_dev = torch.device(pino_model.device) if hasattr(pino_model, "device") else dev
     w0_t = torch.as_tensor(policies["w0"], dtype=torch.float64, device=eval_dev)
     a0_t = torch.as_tensor(policies["a0"], dtype=torch.float64, device=eval_dev)
     fee_decay_t = torch.exp(-torch.as_tensor(policies["alpha"], dtype=torch.float64, device=eval_dev) * dt)
-    psi_aged_t = torch.as_tensor(psi_aged_np, dtype=torch.float64, device=eval_dev)
-    p_surv_t = torch.as_tensor(p_surv_np, dtype=torch.float64, device=eval_dev)
+    # psi[:, 3] is the issue age: the PINO hazard already runs on calendar time.
+    psi_t = torch.as_tensor(policies["psi"], dtype=torch.float64, device=eval_dev)
+    p_surv_t = torch.as_tensor(decrements["survival"], dtype=torch.float64, device=eval_dev)
+    # Death benefit net of the fund units it releases, and the gross benefit for reporting.
+    w0_notional = policies["w0"] * policies["notional"]
+    net_death_t = torch.as_tensor(
+        (decrements["death"] - decrements["fund"]) * policies["w0"], dtype=torch.float64, device=eval_dev
+    )
+    mean_death_pv = float(
+        disc_index_t.mean(dim=0).cpu().numpy() @ (decrements["death"] @ w0_notional)
+    )
     notional_t = torch.as_tensor(policies["notional"], dtype=torch.float64, device=eval_dev)
 
     s_ratio_eval = s_ratio_1y_t.to(device=eval_dev, dtype=torch.float64)
     v_1_eval = v_1_t.to(device=eval_dev, dtype=torch.float64)
     r_1_eval = r_1_t.to(device=eval_dev, dtype=torch.float64)
+    df_1y_eval = df_grid[-1].to(device=eval_dev, dtype=torch.float64)
+    disc_index_eval = disc_index_t.to(device=eval_dev, dtype=torch.float64)
 
     eval_next_fn = _make_period2_continuation_fn(
         pino_model, dt=dt, n_periods=c.n_periods, batch_size=batch_size, fast_fp32=fast_fp32
@@ -1175,8 +1408,8 @@ def run_solvency2_1yr_forward(
             w_minus = fund_gross * fee_decay_t[None, :]
 
             if c.n_periods <= 1:
-                g_step_t = psi_aged_t[None, :, 1] * dt
-                kappa_t = psi_aged_t[None, :, 2]
+                g_step_t = psi_t[None, :, 1] * dt
+                kappa_t = psi_t[None, :, 2]
                 v_opt = terminal_payoff(w_minus, a0_t[None, :], g_step_t, kappa_t)
                 gamma_star = torch.zeros_like(w_minus)
                 regime = torch.zeros(w_minus.shape, dtype=torch.long, device=eval_dev)
@@ -1184,7 +1417,7 @@ def run_solvency2_1yr_forward(
                 a_grid = a0_t[None, :].expand(ns_c, n_p)
                 v_grid = v_1_eval[s0:s1, None].expand(ns_c, n_p)
                 r_grid = r_1_eval[s0:s1, None].expand(ns_c, n_p)
-                psi_grid = psi_aged_t[None, :, :].expand(ns_c, n_p, 5)
+                psi_grid = psi_t[None, :, :].expand(ns_c, n_p, 5)
                 v_opt, gamma_star, regime = apply_impulse_operator_pino(
                     eval_next_fn,
                     w_minus,
@@ -1197,9 +1430,12 @@ def run_solvency2_1yr_forward(
                     chunk_size=max(n_cand, int(batch_size)),
                 )
 
-            net_policy = p_surv_t[None, :] * v_opt + (1.0 - p_surv_t[None, :]) * w_minus - fund_gross
-            undiscounted_net = (net_policy * notional_t[None, :]).sum(dim=1).cpu().numpy()
-            scn_net_1y[s0:s1] = df_1y_np[s0:s1] * undiscounted_net
+            # Discounted to t=0: survivors at dt plus first-year deaths, net of the backing fund.
+            net_policy = (
+                df_1y_eval[s0:s1, None] * p_surv_t[None, :] * (v_opt - fund_gross)
+                + disc_index_eval[s0:s1] @ net_death_t
+            )
+            scn_net_1y[s0:s1] = (net_policy * notional_t[None, :]).sum(dim=1).cpu().numpy()
 
             reg_flat = regime.reshape(-1)
             for code in range(4):
@@ -1227,6 +1463,7 @@ def run_solvency2_1yr_forward(
         base_fund_aum=base_fund_aum,
         n_bootstrap=n_bootstrap,
         seed=seed + 2,
+        antithetic=antithetic,
     )
 
     total_decisions = max(1, n_p * n_s)
@@ -1246,6 +1483,9 @@ def run_solvency2_1yr_forward(
         "elapsed_sec": float(elapsed_sec),
         "action_mode": str(action_mode),
         "stress_horizon_label": "Full 1-year forward-evolved BOF (t=0 -> t=1 with Period-2 optimal control & mortality)",
+        "scope_disclaimer": _FORWARD_SCOPE_DISCLAIMER,
+        "substeps_per_year": n_sub,
+        "mean_first_year_death_benefit_pv": mean_death_pv,
         "base_fund_aum": float(base_fund_aum),
         "base_contract_value": float(base_contract_value),
         "base_net_guarantee_liability": float(base_net),
@@ -1469,6 +1709,7 @@ __all__ = [
     "generate_solvency2_scenarios",
     "generate_solvency2_scenarios_qmc",
     "run_solvency2_importance_sampling_scr",
+    "measure_fp32_vs_fp64_parity",
     "compute_scr_metrics",
     "run_solvency2_benchmark",
     "run_solvency2_streaming",

@@ -3,17 +3,24 @@
 from __future__ import annotations
 
 import unittest
+from unittest import mock
 
 import numpy as np
 import torch
 from scipy.integrate import quad
 from scipy.stats import t
 
+from pinnsurance.benchmarks import solvency2
 from pinnsurance.benchmarks.solvency2 import (
+    _bootstrap_indices,
+    _first_year_decrements,
     _sobol_shocks,
     _weighted_scr,
+    compute_scr_metrics,
+    generate_portfolio,
     generate_solvency2_scenarios,
     generate_solvency2_scenarios_qmc,
+    measure_fp32_vs_fp64_parity,
     run_solvency2_importance_sampling_scr,
     run_solvency2_1yr_forward,
     run_solvency2_benchmark,
@@ -22,11 +29,13 @@ from pinnsurance.benchmarks.solvency2 import (
 )
 from pinnsurance.models.pino import GMWBPINO
 from pinnsurance.models.pino_v4 import FLParametricPINO
+from pinnsurance.sim.paths import simulate_one_period
 from pinnsurance.specs import (
     DomainBounds,
     GMWBContract,
     HestonHWParams,
     PINOParamRanges,
+    gompertz_mortality,
 )
 
 
@@ -490,6 +499,197 @@ class TestRareEventSCR(unittest.TestCase):
             self.assertLess(abs(error), 3 * se)
             self.assertGreater(gain, 5)
             self.assertGreater(m["se_reduction_" + name], 5)
+
+
+class TestForwardYearConventions(unittest.TestCase):
+    """Mortality clock, death benefit timing and resampling of the one-year forward engine."""
+
+    def test_period_two_receives_the_issue_age(self) -> None:
+        contract = GMWBContract(maturity=2.0, n_periods=2)
+        pino = GMWBPINO(contract=contract, hidden_dim=8, num_layers=2, branch_hidden=8, device="cpu")
+        calls = []
+        original = pino._value_period
+
+        def record(period, state, psi, **kwargs):
+            calls.append((period, state["tau"].double().clone(), psi.double().clone()))
+            return original(period, state, psi, **kwargs)
+
+        with mock.patch.object(pino, "_value_period", record):
+            run_solvency2_1yr_forward(
+                pino, contract=contract, n_policies=9, n_scenarios=4, substeps_per_year=3,
+                n_bootstrap=0, seed=5, device="cpu",
+            )
+        policies = generate_portfolio(9, seed=5, fixed_rho_sv=HestonHWParams().rho_sv)
+        self.assertTrue(calls)
+        for period, tau, psi in calls:
+            self.assertEqual(period, 2)
+            np.testing.assert_array_equal(tau.numpy(), contract.dt)
+            np.testing.assert_array_equal(
+                np.unique(psi.numpy(), axis=0), np.unique(policies["psi"], axis=0)
+            )
+
+        # The PDE's own hazard is continuous across the anniversary for the psi handed to Period 2.
+        psi_1 = torch.as_tensor(policies["psi"])
+        received = calls[0][2]
+        psi_2 = torch.stack([received[(received[:, 3] == age).nonzero()[0, 0]] for age in psi_1[:, 3]])
+        state = torch.tensor([[0.0, 1.0, 1.0, 0.04, 0.03]], dtype=torch.float64).repeat(9, 1)
+        end_1 = pino._build_4d_operator_coeffs(1, state, psi_1)[2]
+        state[:, 0] = contract.dt
+        start_2 = pino._build_4d_operator_coeffs(2, state, psi_2)[2]
+        self.assertLessEqual(float((start_2 / end_1 - 1).abs().max()), 1e-12)
+        np.testing.assert_allclose(end_1.numpy(), gompertz_mortality(1.0, policies["x0"]), rtol=1e-12)
+        # Ageing psi by dt, as before the fix, inflates the hazard by exp(0.085) - 1 = 8.87%.
+        psi_2[:, 3] += contract.dt
+        aged = pino._build_4d_operator_coeffs(2, state, psi_2)[2]
+        np.testing.assert_allclose((aged / end_1).numpy(), np.exp(0.085), rtol=1e-12)
+
+    def test_death_weights_match_simulator(self) -> None:
+        hhw, n_sub, dt = HestonHWParams(), 24, 1.0
+        ages, fees = np.array([55.0, 64.5, 75.0]), np.array([0.005, 0.03, 0.0])
+        dec = _first_year_decrements(ages, fees, dt, n_sub)
+        path = solvency2.simulate_paths(
+            dim=4, n_paths=64, contract=GMWBContract(maturity=dt, n_periods=1, fee_rate=0.0), params=hhw,
+            substeps_per_year=n_sub, seed=17, device="cpu", dtype=torch.float64, return_full_paths=True,
+        )
+        s, r = path["s_index"].numpy(), path["r"].numpy()
+        rates = np.vstack([np.zeros_like(r[:1]), np.cumsum(r[:-1] / n_sub, axis=0)])
+        disc_index = (np.exp(-rates) * s).T
+        unit = torch.ones(64, dtype=torch.float64)
+        for p, (age, fee) in enumerate(zip(ages, fees)):
+            for alpha, key in ((fee, "death"), (0.0, "fund")):
+                sim = simulate_one_period(
+                    dim=4, w=unit, a=unit, t_start=0.0, dt=dt, params=hhw, n_substeps=n_sub,
+                    antithetic=True, seed=17, device="cpu", dtype=torch.float64,
+                    mortality_age_x0=float(age), alpha=float(alpha),
+                )
+                err = disc_index @ dec[key][:, p] - sim["death_pv"].numpy()
+                self.assertLessEqual(np.abs(err).max(), 1e-10)
+                surv = sim["discount_survival"] * torch.exp(sim["int_r"])
+                np.testing.assert_allclose(surv.numpy(), dec["survival"][p], rtol=1e-12)
+
+    def test_forward_cash_flows_match_simulator(self) -> None:
+        """End to end: with V = w and no withdrawals, every cash flow comes from the simulator."""
+        ranges = PINOParamRanges(alpha=(0.03, 0.03), g=(0., 0.), kappa=(1., 1.), x0=(75., 75.),
+                                 rho_sv=(-0.7, -0.7))
+        hhw, seed = HestonHWParams(), 31
+        for n_s in (40, 41):  # antithetic and iid draws
+            res = run_solvency2_1yr_forward(
+                _LinearWPinoWithPeriodK(), hhw_params=hhw, n_policies=7, n_scenarios=n_s,
+                seed=seed, device="cpu", ranges=ranges, n_bootstrap=0,
+            )
+            unit = torch.ones(n_s, dtype=torch.float64)
+            net, fund = (
+                simulate_one_period(
+                    dim=4, w=unit, a=unit, t_start=0.0, dt=1.0, params=hhw, n_substeps=24,
+                    antithetic=n_s % 2 == 0, seed=seed + 10, device="cpu", dtype=torch.float64,
+                    mortality_age_x0=75.0, alpha=alpha,
+                ) for alpha in (0.03, 0.0)
+            )
+            value = [(x["death_pv"] + x["discount_survival"] * x["w"]).numpy() for x in (net, fund)]
+            aum = res["base_fund_aum"]
+            err = res["scenario_losses"] / aum - (value[0] - value[1])
+            self.assertLessEqual(np.abs(err).max(), 1e-10)
+            self.assertAlmostEqual(
+                res["mean_first_year_death_benefit_pv"] / aum, float(net["death_pv"].mean()), places=12
+            )
+            # Paying every death at year end, as before the fix, is visibly different.
+            surv = net["discount_survival"] * torch.exp(net["int_r"])
+            year_end = (torch.exp(-net["int_r"]) * (1 - surv) * net["w"]).numpy()
+            self.assertGreater(np.abs(year_end - net["death_pv"].numpy()).max(), 1e-4)
+        self.assertIn("not an undertaking-level", res["scope_disclaimer"])
+
+    def test_bootstrap_keeps_antithetic_pairs(self) -> None:
+        idx = _bootstrap_indices(50, 200, seed=3, antithetic=True)
+        self.assertEqual(idx.shape, (200, 50))
+        np.testing.assert_array_equal(idx[:, 25:], idx[:, :25] + 25)
+        self.assertEqual((idx.min(), idx.max()), (0, 49))
+        # Odd samples and the default keep the previous iid resampling.
+        iid = np.random.default_rng(3).integers(0, 51, size=(200, 51))
+        for flag in (True, False):
+            np.testing.assert_array_equal(_bootstrap_indices(51, 200, 3, flag), iid)
+
+        # Identical pairs halve the independent sample, so the SE must grow by about sqrt(2).
+        half = np.random.default_rng(4).standard_normal(4000)
+        nav = np.concatenate([half, half])
+        paired, naive = (
+            compute_scr_metrics(nav, 0.0, n_bootstrap=400, antithetic=flag)["bootstrap_var_995_se"]
+            for flag in (True, False)
+        )
+        self.assertGreater(paired / naive, 1.2)
+
+        for n_s in (20, 21):
+            with mock.patch.object(solvency2, "compute_scr_metrics", wraps=compute_scr_metrics) as spy:
+                run_solvency2_1yr_forward(
+                    _GuaranteeEvalPINO(), n_policies=3, n_scenarios=n_s, substeps_per_year=2, device="cpu",
+                )
+            self.assertIs(spy.call_args.kwargs["antithetic"], n_s % 2 == 0)
+
+
+class TestTailInference(unittest.TestCase):
+    def test_replicate_intervals_and_equal_budget_mc(self) -> None:
+        r, size = 32, 1024
+        opts = dict(n_policies=2, n_scenarios=r * size, n_replicates=r, device="cpu")
+        plain = run_solvency2_importance_sampling_scr(_FixedPayout(), **opts)
+        self.assertIsNone(plain["equal_budget_mc"])
+        res = run_solvency2_importance_sampling_scr(_FixedPayout(), run_equal_budget_mc=True, **opts)
+        self.assertEqual(plain["scr_metrics"], res["scr_metrics"])
+
+        m, mc = res["scr_metrics"], res["equal_budget_mc"]
+        self.assertEqual(mc["total_valuations"], res["total_valuations"])
+        for stats in (m, mc):
+            self.assertEqual(stats["t_crit_df"], r - 1)
+            for key in ("var_995", "es_995"):
+                lo, hi = stats[key + "_ci95"]
+                mean, half = stats[key + "_rep_mean"], t.ppf(0.975, r - 1) * stats[key + "_se"]
+                np.testing.assert_allclose([lo, hi], [mean - half, mean + half])
+        for key in ("var_995", "es_995"):
+            values = [row[key] for row in res["replicate_metrics"]]
+            self.assertAlmostEqual(m[key + "_rep_mean"], np.mean(values))
+            self.assertAlmostEqual(m[key + "_se"], np.std(values, ddof=1) / np.sqrt(r))
+            gain = mc["measured_se_reduction_" + key[:-4]]
+            self.assertAlmostEqual(gain, mc[key + "_se"] / m[key + "_se"])
+            self.assertGreater(gain, 3)
+            # Independent estimators of the same tail functional.
+            self.assertLess(abs(mc[key] - m[key]), 4 * np.hypot(mc[key + "_se"], m[key + "_se"]))
+
+        # The plain estimator is iid MC on the documented seeds.
+        s_mult = [generate_solvency2_scenarios(size, seed=mc["seed"] + i)["s_mult"] for i in range(r)]
+        loss = res["base_fund_aum"] * (1 - np.concatenate(s_mult))
+        self.assertAlmostEqual(mc["var_995"], _weighted_scr(loss, np.ones(r * size))["var_995"])
+
+    def test_fp32_parity(self) -> None:
+        contract = GMWBContract(maturity=2.0, n_periods=2)
+        with torch.random.fork_rng(devices=[]):
+            torch.random.default_generator.manual_seed(42)
+            model = FLParametricPINO(contract=contract, hidden_dim=8, num_layers=2, device="cpu")
+        opts = dict(contract=contract, n_policies=11, n_scenarios=70)
+        res = measure_fp32_vs_fp64_parity(model, scenario_chunk_size=17, **opts)
+        policies = generate_portfolio(11, seed=2026, fixed_rho_sv=HestonHWParams().rho_sv)
+        scenarios = generate_solvency2_scenarios(70, seed=2027)
+        full, fast = (model.price_portfolio_scenarios(policies, scenarios, fast_fp32=x)["prices"]
+                      for x in (False, True))
+        err = 1e4 * np.abs(fast - full)
+        self.assertGreater(res["max_abs_price_err_bps"], 0.0)
+        self.assertLess(res["max_abs_price_err_bps"], 0.1)
+        self.assertAlmostEqual(res["max_abs_price_err_bps"], err.max(), places=9)
+        self.assertAlmostEqual(res["rmse_price_err_bps"], np.sqrt((err**2).mean()), places=9)
+        ref = run_solvency2_streaming(model, seed=2026, device="cpu", fast_fp32=False, **opts)["scr_metrics"]
+        self.assertAlmostEqual(res["var_995_fp64"], ref["var_995"], places=8)
+        self.assertAlmostEqual(res["es_995_fp64"], ref["cvar_995"], places=8)
+        for key in ("var_995", "es_995"):
+            diff = 100 * abs(res[key + "_fp32"] / res[key + "_fp64"] - 1)
+            self.assertAlmostEqual(res[key + "_rel_diff_pct"], diff, places=9)
+            self.assertLess(diff, 0.01)
+        self.assertEqual((res["n_policies"], res["n_scenarios"], res["device"]), (11, 70, "cpu"))
+        self.assertEqual(res["reference_dtype"], "float64")
+
+        # A pricer without the option was not measured, so it must not report a zero error.
+        legacy = measure_fp32_vs_fp64_parity(_DummyPINO(), n_policies=5, n_scenarios=30)
+        self.assertFalse(legacy["fast_fp32_supported"])
+        self.assertTrue(np.isfinite(legacy["var_995_fp64"]))
+        self.assertTrue(np.isnan([legacy["max_abs_price_err_bps"], legacy["var_995_rel_diff_pct"]]).all())
+        with self.assertRaisesRegex(ValueError, "requested device"):
+            measure_fp32_vs_fp64_parity(model, device="cuda", **opts)
 
 
 if __name__ == "__main__":

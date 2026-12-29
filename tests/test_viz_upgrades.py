@@ -297,6 +297,20 @@ class TestVizUpgrades(unittest.TestCase):
             self.assertNotIn("<script src=", content.lower())
             self.assertNotIn("<link ", content.lower())
 
+            # Sober framing, reference definitions and scope
+            self.assertNotRegex(content, r"(?i)executive|institutional|production|exact (2D )?FD|breakthrough (figure|<)")
+            for phrase in (
+                "Focused research prototype and quantitative benchmark",
+                "IFRS 17 and market calibration modules are synthetic demonstrations",
+                "Error vs Fine-grid 2D FD",
+                "Fine-grid 2D FD is a numerical reference, not an exact solution",
+                "-0.17 bps at inception vs Richardson",
+                "by at most 0.79 bps",
+                "10D PINO = 4 states (3 stochastic: W, v, r + piecewise-constant A) + time τ + 4 contract/holder parameters",
+                "a sensitivity estimate, not a proven error bound",
+            ):
+                self.assertIn(phrase, content)
+
             # Base64 PNG images embedded
             self.assertIn("data:image/png;base64,", content)
 
@@ -319,6 +333,43 @@ class TestVizUpgrades(unittest.TestCase):
                 "slider-scenarios",
             ):
                 self.assertIn(f'id="{slider_id}"', content)
+
+    def test_dashboard_speed_reports_training_and_evaluation(self) -> None:
+        metrics, upgrades = _make_synthetic_metrics(), _make_synthetic_upgrades()
+        fl_metrics = self._make_synthetic_fltorch_metrics()
+
+        def render() -> str:
+            with tempfile.TemporaryDirectory() as tmp:
+                path = build_interactive_dashboard(metrics, upgrades, tmp, Path(tmp) / "d.html", fl_metrics)
+                return path.read_text(encoding="utf-8")
+
+        # Without timings, training is reported as missing rather than dropped.
+        del fl_metrics["pino_v3"]["v2_train_elapsed_sec"]
+        page = render()
+        self.assertIn("Training N/A + evaluation N/A", page)
+        self.assertIn("<td>10D PINO v2</td><td>10,000,000</td><td>N/A</td><td>N/A</td><td>N/A</td>", page)
+        self.assertNotIn("the ratio to extrapolated", page)
+
+        metrics["stage3"]["pino_history"] = {"total_elapsed_sec": 200.0}
+        metrics["stage3"]["solvency2"].update(
+            pino_price_only={"elapsed_sec": 1.25, "throughput_val_per_sec": 8_000_000.0},
+            nmc_benchmark={"extrapolated_target_sec": 100_000.0, "target_valuations": 10_000_000,
+                           "measured_valuations": 1000, "inner_paths": 500, "throughput_val_per_sec": 100.0},
+            speedup_price_only=80_000.0,
+            speedup_end_to_end_incl_training=496.9,
+        )
+        upgrades["solvency2"]["streaming"]["elapsed_sec"] = 50.0
+        page = render()
+        for token in (
+            "Training 200.0 s + evaluation 50.0 s",
+            "<td>10D PINO v2</td><td>10,000,000</td><td>200.0</td><td>1.25</td><td>201.2</td><td>8,000,000</td>",
+            "<td>500,000,000</td><td>200.0</td><td>50.00</td><td>250.0</td><td>7,450,000</td><td>2,000,000</td>",
+            "<td>10D PINO v3</td><td>N/A</td><td>261.4</td><td>1.38</td><td>262.8</td>",
+            "Extrapolated from 1,000 valuations (500 inner paths); LSM policy fit not timed",
+            "depends on the accuracy budget and on amortization",
+            "497x with training and 80,000x for inference alone",
+        ):
+            self.assertIn(token, page)
 
     def test_run_upgrades_cli_help_and_plots_dashboard_stages(self) -> None:
         repo_root = Path(__file__).resolve().parents[1]
@@ -655,6 +706,15 @@ class TestVizUpgrades(unittest.TestCase):
             "--out-dir",
             "--force-overwrite",
             "--ratchet-seeds",
+            "--pinn-w-no-arb",
+            "--pinn-n-no-arb",
+            "--pinn-n-rad-passes",
+            "--pinn-inception-frac",
+            "--allow-stale-lb",
+            "--pino-refresh-certs",
+            "--pino-cert-n",
+            "--pino-cert-outer",
+            "--pino-cert-primal",
             "pinn2d",
             "pinn4d",
             "pinn5d",

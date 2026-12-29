@@ -11,10 +11,11 @@ import numpy as np
 from pinnsurance.benchmarks.ifrs17 import (
     compute_survival_coverage_units,
     format_ifrs17_markdown,
+    generate_nonfinancial_scenarios,
     run_ifrs17_vfa_valuation,
 )
 from pinnsurance.benchmarks.solvency2 import generate_portfolio, generate_solvency2_scenarios
-from pinnsurance.specs import GMWBContract, HestonHWParams
+from pinnsurance.specs import GMWBContract, HestonHWParams, PINOParamRanges
 
 
 class _MockPINOModel:
@@ -321,6 +322,139 @@ class TestIFRS17VFA(unittest.TestCase):
         self.assertIn("CSM Amortization Schedule", md)
         self.assertIn(f"{report['bel']:,.2f}", md)
         self.assertIn(f"{report['premium']:,.2f}", md)
+
+
+class TestPerGroupCSM(unittest.TestCase):
+    def test_group_schedules_reconcile(self) -> None:
+        """Each group follows its own coverage units, and the groups add up to the portfolio."""
+        policies = {
+            "w0": np.ones(4), "a0": np.ones(4),
+            "x0": np.array([56.0, 60.0, 75.0, 75.0]), "g": np.array([0.06, 0.07, 0.06, 0.14]),
+            "maturity": np.array([10.0, 10.0, 4.0, 10.0]),
+            "notional": np.array([100.0, 300.0, 200.0, 50.0]),
+            "premium": np.array([130.0, 330.0, 300.0, 40.0]),  # the last group is onerous
+        }
+
+        def pricer(pol: dict[str, np.ndarray], scn: dict[str, np.ndarray]) -> np.ndarray:
+            return np.full((scn["s_mult"].size, pol["w0"].size), 0.95)
+
+        for rates in (None, 0.035, np.linspace(-0.01, 0.05, 10)):
+            rep = run_ifrs17_vfa_valuation(
+                None, policies, np.ones((3, 1)), pricer_fn=pricer, discount_rates=rates
+            )
+            self.assertEqual(rep["csm_amortization_mode"], "per_group")
+            self.assertLessEqual(rep["max_group_reconciliation_err"], 1e-10)
+            groups = rep["csm_group_schedules"]
+            self.assertEqual([grp["initial_csm"] for grp in groups],
+                             [ch["csm"] for ch in rep["cohorts"] if not ch["is_onerous"]])
+            self.assertEqual(len(groups), 2)
+            for key in ("opening_csm", "interest_accretion", "csm_released", "closing_csm", "coverage_units"):
+                total = np.sum([grp[key] for grp in groups], axis=0)
+                np.testing.assert_allclose(total, [row[key] for row in rep["csm_schedule"]], atol=1e-10)
+
+            # Recompute each release from the definition.
+            acc = np.zeros(10) if rates is None else np.broadcast_to(rates, 10)
+            surv = compute_survival_coverage_units(policies["x0"], policies["maturity"], horizon_years=10)
+            for grp, members in zip(groups, ([0, 1], [2])):
+                cu = (policies["notional"][members, None] * surv[members, 1:]).sum(axis=0)
+                balance = grp["initial_csm"]
+                for yr in range(10):
+                    balance *= 1 + acc[yr]
+                    release = balance * (cu[yr] / cu[yr:].sum() if cu[yr:].sum() > 0 else 1.0)
+                    self.assertAlmostEqual(grp["csm_released"][yr], release, places=10)
+                    balance -= release
+                self.assertAlmostEqual(balance, 0.0, places=10)
+            # The four-year group has earned its whole margin by the end of its own coverage.
+            np.testing.assert_allclose(groups[1]["csm_released"][4:], 0.0, atol=1e-10)
+
+            # Pooling the coverage units, as before the fix, gives a different first-year release.
+            pooled = (policies["notional"][:3, None] * surv[:3, 1:]).sum(axis=0)
+            first = rep["csm"] * (1 + acc[0]) * pooled[0] / pooled.sum()
+            self.assertGreater(abs(rep["csm_schedule"][0]["csm_released"] - first), 1.0)
+
+
+class TestNonFinancialRiskAdjustment(unittest.TestCase):
+    def setUp(self) -> None:
+        self.policies = generate_portfolio(n_policies=150, seed=7)
+        self.financial = generate_solvency2_scenarios(n_scenarios=200, seed=8)
+        self.shocks = generate_nonfinancial_scenarios(200, seed=9)
+        self.model = _MockPINOModel()
+
+    def _run(self, scenarios: Any, **kwargs: Any) -> dict[str, Any]:
+        rep = run_ifrs17_vfa_valuation(self.model, self.policies, scenarios, **kwargs)
+        self.assertLess(rep["relative_identity_error"], 1e-9)
+        self.assertEqual(rep["vfa_eligibility"], "not_assessed_illustrative_gmm_bridge")
+        return rep
+
+    def test_financial_shocks_carry_no_risk_adjustment(self) -> None:
+        neutral = dict(mortality_mult=np.ones(200), lapse_fraction=np.zeros(200))
+        array = np.column_stack([self.financial[key] for key in ("s_mult", "v", "r")])
+        for scenarios, supplied in (
+            (self.financial, False), (array, False), ({**self.financial, **neutral}, True),
+        ):
+            for method in ("var", "coc", "var_coc"):
+                rep = self._run(scenarios, ra_risk_type="non_financial", ra_method=method)
+                self.assertLessEqual(rep["ra"], 1e-10)
+                self.assertEqual(rep["nonfinancial_shocks_supplied"], supplied)
+                self.assertEqual("zero by construction" in rep["ra_disclosure"], not supplied)
+        self.assertGreater(self._run(self.financial)["ra"], 1.0)
+
+    def test_mortality_and_lapse_shocks_give_positive_ra(self) -> None:
+        for keys in (("mortality_mult",), ("lapse_fraction",), ("mortality_mult", "lapse_fraction")):
+            with self.subTest(keys=keys):
+                shocks = {key: self.shocks[key] for key in keys}
+                alone = self._run(shocks, ra_risk_type="non_financial")
+                self.assertGreater(alone["ra"], 1.0)
+                self.assertGreater(alone["ra_coc_based"], 0.0)
+                self.assertEqual(alone["ra_classification"], "non_financial_mortality_lapse_ra")
+                # Adding financial shocks changes nothing.
+                mixed = self._run({**self.financial, **shocks}, ra_risk_type="non_financial")
+                self.assertEqual(mixed["ra"], alone["ra"])
+                self.assertEqual(mixed["bel"], alone["bel"])
+        json.dumps(alone)
+        self.assertIn("non_financial_mortality_lapse_ra", format_ifrs17_markdown(alone))
+
+    def test_shocks_from_first_principles(self) -> None:
+        """Mortality enters as the equivalent Gompertz age shift and lapses at surrender value."""
+        from pinnsurance.specs import gompertz_mortality, surrender_payoff
+
+        np.testing.assert_allclose(gompertz_mortality(3.0, 65.0 + np.log(1.4) / 0.085),
+                                   1.4 * gompertz_mortality(3.0, 65.0), rtol=1e-12)
+        pol, scale = self.policies, self.policies["notional"]
+        base = {"s_mult": np.ones(1), "v": np.array([0.04]), "r": np.array([0.03])}
+        pay = scale * surrender_payoff(pol["w0"], pol["a0"], pol["g"], pol["kappa"])
+        totals = []
+        for mult, lapse in zip(self.shocks["mortality_mult"], self.shocks["lapse_fraction"]):
+            aged = dict(pol, x0=np.clip(pol["x0"] + np.log(mult) / 0.085, 55.0, 75.0))
+            value = scale * self.model.price_portfolio_scenarios(aged, base)["prices"][0]
+            totals.append(np.sum((1 - lapse) * value + lapse * pay))
+        self.model.param_ranges = PINOParamRanges()
+        rep = self._run(self.shocks, ra_risk_type="non_financial", ra_method="var")
+        self.assertGreater(rep["n_mortality_shifts_clipped"], 0)
+        self.assertAlmostEqual(rep["ra"], np.quantile(totals, 0.75) - np.mean(totals), places=7)
+
+        # Chunking the scenarios does not change the result.
+        small = self._run(self.shocks, ra_risk_type="non_financial", ra_method="var", chunk_size=700)
+        self.assertAlmostEqual(small["ra"], rep["ra"], places=8)
+
+    def test_market_proxy_is_labelled(self) -> None:
+        rep = self._run({**self.financial, **self.shocks})
+        self.assertEqual(rep["ra"], self._run(self.financial, ra_risk_type="market_proxy")["ra"])
+        self.assertEqual(rep["ra_classification"], "illustrative_market_risk_proxy")
+        self.assertEqual(rep["ra_disclosure"], (
+            "Uses financial market shocks as an illustrative proxy; IFRS 17 B86-B92 requires "
+            "non-financial risk."
+        ))
+
+    def test_invalid_inputs(self) -> None:
+        for scenarios, message in (
+            (dict(mortality_mult=np.array([1.0, 0.0])), "strictly positive"),
+            (dict(lapse_fraction=np.array([0.1, 1.2])), "lapse_fraction"),
+        ):
+            with self.assertRaisesRegex(ValueError, message):
+                self._run(scenarios, ra_risk_type="non_financial")
+        with self.assertRaisesRegex(ValueError, "ra_risk_type"):
+            self._run(self.financial, ra_risk_type="other")
 
 
 if __name__ == "__main__":

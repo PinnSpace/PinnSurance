@@ -1,0 +1,586 @@
+{
+  "2d_s2026": {
+    "old_results": {
+      "price": 1.0220733519215597,
+      "summary": {
+        "delta": {
+          "n_violations": 3415,
+          "n_checks": 69632,
+          "max_violations_per_slice": 143,
+          "worst_value": -0.06668198234933975,
+          "worst_at": {
+            "period": 9,
+            "t": 9.0,
+            "region": "depleted_corner",
+            "w": 0.017618565298616884,
+            "a": 0.05814600944519043
+          }
+        },
+        "gamma": {
+          "n_violations": 4013,
+          "n_checks": 51200,
+          "max_violations_per_slice": 157,
+          "worst_value": -19.81919462062997,
+          "worst_at": {
+            "period": 2,
+            "t": 1.95,
+            "region": "depleted_corner",
+            "w": 0.0399166164547205,
+            "a": 0.022034337818622587
+          }
+        },
+        "va": {
+          "n_violations": 2023,
+          "n_checks": 69632,
+          "max_violations_per_slice": 133,
+          "worst_value": -0.03286520810787813,
+          "worst_at": {
+            "period": 9,
+            "t": 9.0,
+            "region": "depleted_corner",
+            "w": 0.052746010571718224,
+            "a": 0.020079265832901
+          }
+        },
+        "max_pde_rms": 0.002493283339763862,
+        "n_slices_failing_99pct": 108,
+        "n_slices_failing_strict": 108,
+        "n_slices_failing_pde": 0
+      },
+      "keys": [
+        "anniversary_checks",
+        "dim",
+        "margin",
+        "n_points",
+        "passed_99pct",
+        "passed_all_gates",
+        "passed_all_gates_99pct",
+        "passed_pde_residual",
+        "passed_strict",
+        "pde_rms_max",
+        "periods",
+        "seed",
+        "shape_tolerance",
+        "slices",
+        "summary",
+        "tau_slices"
+      ]
+    },
+    "new_pilot": {
+      "price": 1.0219054625913493,
+      "summary": {
+        "delta": {
+          "n_violations": 1075,
+          "n_checks": 69632,
+          "max_violations_per_slice": 100,
+          "worst_value": -0.022414757103299432,
+          "worst_at": {
+            "period": 9,
+            "t": 8.95,
+            "region": "depleted_corner",
+            "w": 0.01066400877200067,
+            "a": 0.06734354376792907
+          }
+        },
+        "gamma": {
+          "n_violations": 2444,
+          "n_checks": 51200,
+          "max_violations_per_slice": 124,
+          "worst_value": -1.1574594213328617,
+          "worst_at": {
+            "period": 7,
+            "t": 6.95,
+            "region": "depleted_corner",
+            "w": 0.04076635763049126,
+            "a": 0.01117837890982628
+          }
+        },
+        "va": {
+          "n_violations": 2675,
+          "n_checks": 69632,
+          "max_violations_per_slice": 152,
+          "worst_value": -0.011346606546301681,
+          "worst_at": {
+            "period": 1,
+            "t": 0.050000000000000044,
+            "region": "interior",
+            "w": 3.007051253318787,
+            "a": 0.9303347945213318
+          }
+        },
+        "max_pde_rms": 0.0028223358344434068,
+        "n_slices_failing_99pct": 80,
+        "n_slices_failing_strict": 103,
+        "n_slices_failing_pde": 0
+      },
+      "keys": [
+        "anniversary_checks",
+        "dim",
+        "margin",
+        "n_points",
+        "passed_99pct",
+        "passed_all_gates",
+        "passed_all_gates_99pct",
+        "passed_pde_residual",
+        "passed_strict",
+        "pde_rms_max",
+        "periods",
+        "seed",
+        "shape_tolerance",
+        "slices",
+        "summary",
+        "tau_slices"
+      ]
+    }
+  },
+  "4d_s2026": {
+    "old_results": {
+      "price": 1.0267438493610999,
+      "summary": {
+        "delta": {
+          "n_violations": 2664,
+          "n_checks": 69632,
+          "max_violations_per_slice": 85,
+          "worst_value": -0.08200223246801475,
+          "worst_at": {
+            "period": 9,
+            "t": 9.0,
+            "region": "interior",
+            "w": 0.5861837029457093,
+            "a": 0.8835261702537537,
+            "v": 0.23177472013235093,
+            "r": 0.10090639376640319
+          }
+        },
+        "gamma": {
+          "n_violations": 4001,
+          "n_checks": 51200,
+          "max_violations_per_slice": 190,
+          "worst_value": -4.006166858866667,
+          "worst_at": {
+            "period": 3,
+            "t": 2.95,
+            "region": "depleted_corner",
+            "w": 0.029719026610255238,
+            "a": 0.056616238355636596,
+            "v": 0.0488785677999258,
+            "r": 0.10481834411621094
+          }
+        },
+        "va": {
+          "n_violations": 1158,
+          "n_checks": 69632,
+          "max_violations_per_slice": 115,
+          "worst_value": -0.04851012435703822,
+          "worst_at": {
+            "period": 10,
+            "t": 9.05,
+            "region": "depleted_corner",
+            "w": 0.11243887782096862,
+            "a": 0.027891753911972045,
+            "v": 0.23269172126054766,
+            "r": 0.02285435658693313
+          }
+        },
+        "max_pde_rms": 0.0023794923564162927,
+        "n_slices_failing_99pct": 117,
+        "n_slices_failing_strict": 118,
+        "n_slices_failing_pde": 0
+      },
+      "keys": [
+        "anniversary_checks",
+        "dim",
+        "margin",
+        "n_points",
+        "passed_99pct",
+        "passed_all_gates",
+        "passed_all_gates_99pct",
+        "passed_pde_residual",
+        "passed_strict",
+        "pde_rms_max",
+        "periods",
+        "seed",
+        "shape_tolerance",
+        "slices",
+        "summary",
+        "tau_slices"
+      ]
+    },
+    "new_pilot": {
+      "price": 1.0280893412038847,
+      "summary": {
+        "delta": {
+          "n_violations": 1215,
+          "n_checks": 69632,
+          "max_violations_per_slice": 71,
+          "worst_value": -0.022941724181047007,
+          "worst_at": {
+            "period": 5,
+            "t": 5.0,
+            "region": "interior",
+            "w": 0.5463571101427078,
+            "a": 0.7826573014259339,
+            "v": 0.1958011018037796,
+            "r": 0.10881986844539641
+          }
+        },
+        "gamma": {
+          "n_violations": 1970,
+          "n_checks": 51200,
+          "max_violations_per_slice": 142,
+          "worst_value": -0.3610155898777519,
+          "worst_at": {
+            "period": 6,
+            "t": 5.95,
+            "region": "depleted_corner",
+            "w": 0.029924823790788646,
+            "a": 0.01037185475230217,
+            "v": 0.06916667233407499,
+            "r": 0.11189589762687684
+          }
+        },
+        "va": {
+          "n_violations": 1083,
+          "n_checks": 69632,
+          "max_violations_per_slice": 123,
+          "worst_value": -0.008299737682828691,
+          "worst_at": {
+            "period": 9,
+            "t": 8.05,
+            "region": "interior",
+            "w": 0.48943738937377934,
+            "a": 0.16619557440280913,
+            "v": 0.18865068259835244,
+            "r": 0.1053444776535034
+          }
+        },
+        "max_pde_rms": 0.0032799959837145937,
+        "n_slices_failing_99pct": 85,
+        "n_slices_failing_strict": 114,
+        "n_slices_failing_pde": 0
+      },
+      "keys": [
+        "anniversary_checks",
+        "dim",
+        "margin",
+        "n_points",
+        "passed_99pct",
+        "passed_all_gates",
+        "passed_all_gates_99pct",
+        "passed_pde_residual",
+        "passed_strict",
+        "pde_rms_max",
+        "periods",
+        "seed",
+        "shape_tolerance",
+        "slices",
+        "summary",
+        "tau_slices"
+      ]
+    }
+  },
+  "5d_s2026": {
+    "old_results": {
+      "price": 1.024578135453707,
+      "summary": {
+        "delta": {
+          "n_violations": 2414,
+          "n_checks": 69632,
+          "max_violations_per_slice": 70,
+          "worst_value": -0.0593257183825191,
+          "worst_at": {
+            "period": 4,
+            "t": 4.0,
+            "region": "interior",
+            "w": 0.4859130740165711,
+            "a": 0.7049447476863862,
+            "v": 0.1763999801874161,
+            "r": 0.0954140601158142,
+            "mu": 0.052110231715440755
+          }
+        },
+        "gamma": {
+          "n_violations": 4276,
+          "n_checks": 51200,
+          "max_violations_per_slice": 133,
+          "worst_value": -8.982533348265598,
+          "worst_at": {
+            "period": 2,
+            "t": 1.95,
+            "region": "depleted_corner",
+            "w": 0.014729234203696248,
+            "a": 0.03635039687156677,
+            "v": 0.10626354870200157,
+            "r": 0.10944014966487885,
+            "mu": 0.005771561413258314
+          }
+        },
+        "va": {
+          "n_violations": 655,
+          "n_checks": 69632,
+          "max_violations_per_slice": 76,
+          "worst_value": -0.028121379511356095,
+          "worst_at": {
+            "period": 10,
+            "t": 9.05,
+            "region": "depleted_corner",
+            "w": 0.10828058511018752,
+            "a": 0.02279973566532135,
+            "v": 0.22766950643062592,
+            "r": 0.001541844010353087,
+            "mu": 0.05414116266965866
+          }
+        },
+        "max_pde_rms": 0.0031315859317923487,
+        "n_slices_failing_99pct": 116,
+        "n_slices_failing_strict": 118,
+        "n_slices_failing_pde": 0
+      },
+      "keys": [
+        "anniversary_checks",
+        "dim",
+        "margin",
+        "n_points",
+        "passed_99pct",
+        "passed_all_gates",
+        "passed_all_gates_99pct",
+        "passed_pde_residual",
+        "passed_strict",
+        "pde_rms_max",
+        "periods",
+        "seed",
+        "shape_tolerance",
+        "slices",
+        "summary",
+        "tau_slices"
+      ]
+    },
+    "new_pilot": {
+      "price": 1.0267530888667495,
+      "summary": {
+        "delta": {
+          "n_violations": 889,
+          "n_checks": 69632,
+          "max_violations_per_slice": 33,
+          "worst_value": -0.02541907777296737,
+          "worst_at": {
+            "period": 8,
+            "t": 8.0,
+            "region": "depleted_corner",
+            "w": 0.016683779675513506,
+            "a": 0.05777626514434815,
+            "v": 0.12551237784326075,
+            "r": 0.09775071907043456,
+            "mu": 0.051959862250089646
+          }
+        },
+        "gamma": {
+          "n_violations": 3635,
+          "n_checks": 51200,
+          "max_violations_per_slice": 100,
+          "worst_value": -0.7080029658323886,
+          "worst_at": {
+            "period": 5,
+            "t": 4.95,
+            "region": "depleted_corner",
+            "w": 0.07944327220320702,
+            "a": 0.134597806930542,
+            "v": 0.021051706463098525,
+            "r": 0.11245855319499969,
+            "mu": 0.03971264118552208
+          }
+        },
+        "va": {
+          "n_violations": 754,
+          "n_checks": 69632,
+          "max_violations_per_slice": 75,
+          "worst_value": -0.011144105806858248,
+          "worst_at": {
+            "period": 10,
+            "t": 9.05,
+            "region": "depleted_corner",
+            "w": 0.10828058511018752,
+            "a": 0.02279973566532135,
+            "v": 0.22766950643062592,
+            "r": 0.001541844010353087,
+            "mu": 0.05414116266965866
+          }
+        },
+        "max_pde_rms": 0.004049435655206078,
+        "n_slices_failing_99pct": 108,
+        "n_slices_failing_strict": 118,
+        "n_slices_failing_pde": 0
+      },
+      "keys": [
+        "anniversary_checks",
+        "dim",
+        "margin",
+        "n_points",
+        "passed_99pct",
+        "passed_all_gates",
+        "passed_all_gates_99pct",
+        "passed_pde_residual",
+        "passed_strict",
+        "pde_rms_max",
+        "periods",
+        "seed",
+        "shape_tolerance",
+        "slices",
+        "summary",
+        "tau_slices"
+      ]
+    }
+  },
+  "5d_s2028": {
+    "old_results": {
+      "price": 1.021658489207116,
+      "summary": {
+        "delta": {
+          "n_violations": 1966,
+          "n_checks": 69632,
+          "max_violations_per_slice": 71,
+          "worst_value": -0.09738827102911962,
+          "worst_at": {
+            "period": 8,
+            "t": 8.0,
+            "region": "interior",
+            "w": 0.6216128677129746,
+            "a": 0.9224115490913392,
+            "v": 0.22453425943851474,
+            "r": 0.1038562067747116,
+            "mu": 0.025842950680851934
+          }
+        },
+        "gamma": {
+          "n_violations": 4240,
+          "n_checks": 51200,
+          "max_violations_per_slice": 118,
+          "worst_value": -5.096410976313506,
+          "worst_at": {
+            "period": 4,
+            "t": 3.95,
+            "region": "depleted_corner",
+            "w": 0.027267681360244753,
+            "a": 0.011031138598918914,
+            "v": 0.12173172618448735,
+            "r": 0.10874765050411224,
+            "mu": 0.01468960101157427
+          }
+        },
+        "va": {
+          "n_violations": 958,
+          "n_checks": 69632,
+          "max_violations_per_slice": 91,
+          "worst_value": -0.03203195870471334,
+          "worst_at": {
+            "period": 10,
+            "t": 9.05,
+            "region": "depleted_corner",
+            "w": 0.10828058511018752,
+            "a": 0.02279973566532135,
+            "v": 0.22766950643062592,
+            "r": 0.001541844010353087,
+            "mu": 0.05414116266965866
+          }
+        },
+        "max_pde_rms": 0.003747230636641822,
+        "n_slices_failing_99pct": 117,
+        "n_slices_failing_strict": 118,
+        "n_slices_failing_pde": 0
+      },
+      "keys": [
+        "anniversary_checks",
+        "dim",
+        "margin",
+        "n_points",
+        "passed_99pct",
+        "passed_all_gates",
+        "passed_all_gates_99pct",
+        "passed_pde_residual",
+        "passed_strict",
+        "pde_rms_max",
+        "periods",
+        "seed",
+        "shape_tolerance",
+        "slices",
+        "summary",
+        "tau_slices"
+      ]
+    },
+    "new_pilot": {
+      "price": 1.0229229633004233,
+      "summary": {
+        "delta": {
+          "n_violations": 983,
+          "n_checks": 69632,
+          "max_violations_per_slice": 57,
+          "worst_value": -0.04716989820030548,
+          "worst_at": {
+            "period": 8,
+            "t": 8.0,
+            "region": "interior",
+            "w": 0.6216128677129746,
+            "a": 0.9224115490913392,
+            "v": 0.22453425943851474,
+            "r": 0.1038562067747116,
+            "mu": 0.025842950680851934
+          }
+        },
+        "gamma": {
+          "n_violations": 2104,
+          "n_checks": 51200,
+          "max_violations_per_slice": 111,
+          "worst_value": -0.3117645318766036,
+          "worst_at": {
+            "period": 7,
+            "t": 6.95,
+            "region": "depleted_corner",
+            "w": 0.029210515469312665,
+            "a": 0.07497785091400147,
+            "v": 0.03571154440194368,
+            "r": -0.010647696156054737,
+            "mu": 0.045320558196306225
+          }
+        },
+        "va": {
+          "n_violations": 860,
+          "n_checks": 69632,
+          "max_violations_per_slice": 79,
+          "worst_value": -0.0105593005395615,
+          "worst_at": {
+            "period": 10,
+            "t": 9.05,
+            "region": "depleted_corner",
+            "w": 0.10828058511018752,
+            "a": 0.02279973566532135,
+            "v": 0.22766950643062592,
+            "r": 0.001541844010353087,
+            "mu": 0.05414116266965866
+          }
+        },
+        "max_pde_rms": 0.004216998342067,
+        "n_slices_failing_99pct": 97,
+        "n_slices_failing_strict": 118,
+        "n_slices_failing_pde": 0
+      },
+      "keys": [
+        "anniversary_checks",
+        "dim",
+        "margin",
+        "n_points",
+        "passed_99pct",
+        "passed_all_gates",
+        "passed_all_gates_99pct",
+        "passed_pde_residual",
+        "passed_strict",
+        "pde_rms_max",
+        "periods",
+        "seed",
+        "shape_tolerance",
+        "slices",
+        "summary",
+        "tau_slices"
+      ]
+    }
+  }
+}

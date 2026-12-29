@@ -1,0 +1,744 @@
+% PinnSurance technical report.
+%
+% Results are never typed here. They come from generated_tables.tex through
+% \V{key} and \Tab{name}; an undefined key stops the build. To rebuild:
+%   python ../scripts/build_report_tables.py
+%   pdflatex -interaction=nonstopmode -halt-on-error pinnsurance_report.tex   (repeat until no rerun warning)
+\documentclass[10pt,a4paper]{article}
+\usepackage[T1]{fontenc}
+\usepackage[utf8]{inputenc}
+\usepackage{lmodern}
+\usepackage[margin=2.0cm,headheight=14pt]{geometry}
+\usepackage{amsmath,amssymb,amsthm,mathtools}
+\usepackage{booktabs,longtable,array}
+\usepackage{graphicx}
+\usepackage[table]{xcolor}
+\usepackage{float}
+\usepackage[section]{placeins}
+\usepackage{microtype}
+\usepackage[font=small,labelfont={bf,color=navy},skip=5pt]{caption}
+\usepackage{enumitem}
+\usepackage{titlesec}
+\usepackage{fancyhdr}
+\usepackage[most]{tcolorbox}
+\usepackage{needspace}
+\usepackage{xurl}
+\usepackage[hidelinks]{hyperref}
+
+\definecolor{navy}{HTML}{1F3A5F}
+\definecolor{slate}{HTML}{4A6078}
+\definecolor{mist}{HTML}{F2F5F9}
+\definecolor{closed}{HTML}{2F6B4F}
+\definecolor{partial}{HTML}{8A5A00}
+\definecolor{open}{HTML}{9B2C2C}
+\hypersetup{colorlinks=true,linkcolor=navy,citecolor=navy,urlcolor=slate,
+  pdftitle={PinnSurance: Neural Pricing, Hedging and Model-Risk Validation for GMWB Riders},
+  pdfsubject={Research prototype technical report}}
+
+\input{generated_tables.tex}
+\graphicspath{{../results/figures/}}
+
+\titleformat{\section}{\Large\bfseries\color{navy}}{\thesection}{0.6em}{}
+\titleformat{\subsection}{\large\bfseries\color{navy}}{\thesubsection}{0.6em}{}
+\titleformat{\paragraph}[runin]{\normalsize\bfseries\color{slate}}{}{0pt}{}[.]
+\titlespacing*{\section}{0pt}{2.2ex plus .6ex}{1.0ex}
+\titlespacing*{\subsection}{0pt}{1.8ex plus .5ex}{0.7ex}
+\titlespacing*{\paragraph}{0pt}{1.1ex plus .3ex}{0.6em}
+\pagestyle{fancy}\fancyhf{}
+\fancyhead[L]{\small\color{slate}PinnSurance technical report}
+\fancyhead[R]{\small\color{slate}Research prototype, not for production use}
+\fancyfoot[C]{\small\thepage}
+\renewcommand{\headrulewidth}{0.3pt}
+\setlist{itemsep=2pt,topsep=3pt,parsep=0pt}
+\setlength{\parskip}{3pt plus 1pt}
+\setlength{\emergencystretch}{2em}
+\allowdisplaybreaks
+
+\newtheoremstyle{navy}{6pt}{4pt}{\itshape}{}{\bfseries\color{navy}}{.}{0.5em}{}
+\theoremstyle{navy}
+\newtheorem{theorem}{Theorem}
+\newtheoremstyle{navyrem}{4pt}{4pt}{}{}{\bfseries\color{slate}}{.}{0.5em}{}
+\theoremstyle{navyrem}
+\newtheorem*{remark}{Remark}
+\newtcolorbox{scopebox}[1]{enhanced,breakable,colback=mist,colframe=navy,boxrule=0.5pt,arc=1.5pt,
+  left=8pt,right=8pt,top=5pt,bottom=5pt,title={#1},fonttitle=\bfseries,coltitle=white}
+
+\newcommand{\Q}{\mathbb{Q}}
+\newcommand{\E}{\mathbb{E}}
+\newcommand{\F}{\mathcal{F}}
+\newcommand{\Var}{\operatorname{Var}}
+\newcommand{\Cov}{\operatorname{Cov}}
+\newcommand{\SE}{\mathrm{SE}}
+\newcommand{\sou}{s_{\rm OU}}
+\newcommand{\stC}{\textcolor{closed}{\textbf{CLOSED}}}
+\newcommand{\stP}{\textcolor{partial}{\textbf{PARTIAL}}}
+\newcommand{\stO}{\textcolor{open}{\textbf{OPEN}}}
+
+\begin{document}
+\thispagestyle{plain}
+\begin{center}
+{\color{navy}\LARGE\bfseries PinnSurance\par}
+\vspace{4pt}
+{\color{navy}\Large Second-Order Neural Pricing, Hedging and Model-Risk\\[2pt] Validation for Guaranteed Withdrawal Benefits\par}
+\vspace{8pt}
+{\normalsize PinnSurance Project \quad$\cdot$\quad Technical report \quad$\cdot$\quad 29 December 2026\par}
+\end{center}
+\vspace{2pt}
+
+\begin{abstract}\noindent
+PinnSurance prices variable-annuity withdrawal guarantees (GMWB) by solving a quasi-variational inequality with one small neural network per policy year, trained in double precision with a Levenberg--Marquardt method. We study two-, four- and five-dimensional market models, an annual high-water-mark ratchet, and a ten-dimensional parametric operator, and we connect the prices to hedging, capital and accounting calculations. The emphasis is on validation. Each price is compared with the simulated value of its own policy (a lower bound) and with a numerical information-relaxation upper estimate. We prove which parts of that comparison are exact and give a counterexample showing that the interpolated upper estimate is \emph{not} an unconditional bound.
+
+An exact dynamic program for depleted accounts raises the simulated value of frozen ratchet policies by \V{frz.2026}, \V{frz.2027} and \V{frz.2028}~bps on paired paths. A second-order hedge that lowers replication error by \V{h.cutmin}--\V{h.cutmax}\% without costs becomes \emph{worse} than the first-order hedge once all four legs pay transaction costs. All nine plain checkpoints meet the residual tolerance, and all nine fail the no-arbitrage shape checks. The framework is a research prototype. It is not production-ready and has not been approved by any regulator or auditor.
+\end{abstract}
+
+\section{Executive summary}
+
+\begin{scopebox}{Intended use and scope (organised around SR 26-2)}
+\textbf{Classification.} Research-prototype quantitative pricing, hedging and model-risk validation framework with documented limitations.
+
+\textbf{Intended use.} Method research, numerical benchmarking, teaching, and as a challenger model beside an independently validated production model.
+
+\textbf{Out of scope.} Production pricing or hedging, statutory or regulatory capital, financial reporting, and customer-facing decisions.
+
+\textbf{Reference guidance.} The Federal Reserve's SR 26-2, \emph{Revised Guidance on Model Risk Management} (17 April 2026) \cite{sr262}, supersedes SR 11-7 and SR 21-8. It is addressed to banking organisations and is stated to be most relevant above \$30 billion in total assets. We use it as an organising reference, not as a compliance claim. The numerical gates in this report are project criteria. The guidance does not prescribe them.
+
+\textbf{Main reasons for the classification.} Shape restrictions fail in every checkpoint. Training-seed spread in 5D is \V{pinn5d.sdbps}~bps. The parametric operator underprices its own policy on \V{own.nb} of 60 contracts after a Bonferroni correction. All market data are synthetic.
+\end{scopebox}
+
+\begin{table}[H]\centering\small
+\caption{Headline results. One basis point (bp) is $10^{-4}$ of the initial premium $A_0$ unless stated otherwise.}\label{tab:headline}
+\Tab{headline}
+\end{table}
+
+\paragraph{What the evidence supports}
+The 2D solver agrees with a converged finite-difference (FD) reference to a few basis points at inception. In 4D and 5D the primary seed lies inside narrow sampling intervals. The ratchet solver improved materially on every primary diagnostic after one structural error was removed. The hedging ledger conserves cash to about $10^{-10}$~bps.
+
+\paragraph{What it does not support}
+The intervals cover sampling error only. Seed 2028 falls outside the primary intervals in all three plain models. Pointwise Greeks are unreliable near depleted accounts. Section~\ref{sec:validation} lists each open item with its acceptance gate.
+
+{\small\setcounter{tocdepth}{1}\tableofcontents}
+
+%======================================================================
+\section{Mathematical formulation and theoretical foundations}\label{sec:theory}
+
+This section states the results used later. It follows the project's mathematical companion, \path{docs/theory_derivations.md}, and keeps its theorem numbering. We separate three objects: the price under continuous dynamics, the price $V_h^*$ under the simulator's transition kernel, and the output of a finite numerical search.
+
+\subsection{Contract, dynamics and decision problem}
+
+Write $x^+=\max(x,0)$, $d=T/M$, $t_k=kd$, $\tau=t_k-t$ in period $k$, $G=gd>0$, $\alpha\ge0$ and $0\le\kappa\le1$. Account wealth $w$, benefit base $a$ and value $V$ are in units of $A_0$. Define
+\begin{equation}
+f(x)=x-\kappa(x-G)^+,\qquad S(w,b)=w-\kappa\bigl(w-\min(G,b)\bigr)^+,\qquad P(w,a)=\max\{w,f(a)\}.
+\end{equation}
+Withdrawal guarantees of this type were studied as stochastic and impulse control problems in \cite{milevsky,dai,chen}. At $t_k<T$ let $b=a$ for the plain contract and $b=\min\{\max(a,w),C\}$ for the ratchet with cap $C$. If $U$ is the post-decision continuation, the pre-decision value is $H(w,b,z)$ with
+\begin{equation}\label{eq:impulse}
+H(w,b,z)=\max\Bigl\{S(w,b),\ \sup_{0\le\gamma\le b}\bigl[f(\gamma)+U\bigl((w-\gamma)^+,b-\gamma,z\bigr)\bigr]\Bigr\}.
+\end{equation}
+Surrender ends the contract and maturity pays $P$. Between anniversaries the value solves a linear pricing equation, so the problem is a sequence of parabolic problems joined by the impulse operator \eqref{eq:impulse}.
+
+\begin{table}[H]\centering\small
+\caption{Default contract, market and domain parameters, read from \texttt{specs.py}. The market parameters are synthetic. The variance process follows Heston \cite{heston}.}\label{tab:params}
+\Tab{params}
+\end{table}
+
+\paragraph{Discrete kernel} Let $h=d/n$ be the fine step. The next shock $\Delta B=\sqrt h\,Z$ is independent of the current information $\F_j$ and has correlations $\rho_{Sv},\rho_{Sr},\rho_{vr}$. Raw variance and mortality $\tilde v,\tilde\mu$ may be negative within a period, and the model uses $v=\tilde v^+$, $\mu=\tilde\mu^+$. With $X=\exp(\sqrt v\,\Delta B_S-vh/2)$ and $F=we^{(r-\alpha)h}$,
+\begin{equation}\label{eq:kernel}
+\begin{aligned}
+w'&=FX, &\quad \tilde v'&=\tilde v+\kappa_v(\theta_v-v)h+\xi\sqrt v\,\Delta B_v,\\
+r'&=\theta_r+(r-\theta_r)e^{-\kappa_rh}+\sigma_r\sou\,\Delta B_r, &
+\tilde\mu'&=\tilde\mu+\kappa_\mu(\bar\mu_0e^{b_\mu t}-\mu)h+\sigma_\mu\sqrt\mu\,\Delta B_\mu,
+\end{aligned}
+\end{equation}
+where $\sou^2=(1-e^{-2\kappa_rh})/(2\kappa_rh)$. Deaths enter through survival weights $q=e^{-\lambda h}$, $p=1-q$, $D=e^{-rh}q$, and the step benefit is $B_j=\tfrac p2(w+e^{-rh}w')$. Write $D_j^0$ for the discount and survival product up to step $j$ and $D_j^1=D_j^0D$.
+
+\subsection{Centred innovations and the terminal hedge}
+
+\begin{theorem}[Centred fine-step innovations]\label{thm:innov}
+For finite left states let $m_1=X-1$, $m_2=m_1^2-(e^{vh}-1)$ and $(\eta_v,\eta_r,\eta_\mu)=(\xi\sqrt v\,\Delta B_v,\ \sigma_r\sou\,\Delta B_r,\ \sigma_\mu\sqrt\mu\,\Delta B_\mu)$. Each of these has conditional mean zero, as do $B_j-E_jB_j=\tfrac p2we^{-\alpha h}m_1$ and the mixed terms
+\begin{equation}\label{eq:mixed}
+\begin{aligned}
+J_v&=m_1\eta_v-\rho_{Sv}\,\xi v h, &
+J_r&=m_1\eta_r-\rho_{Sr}\,\sigma_r\sou\sqrt v\,h, &
+J_\mu&=m_1\eta_\mu-\rho_{S\mu}\,\sigma_\mu\sqrt{v\mu}\,h .
+\end{aligned}
+\end{equation}
+With predictable Greek estimates and integrable products, the penalty increments
+\begin{equation}
+\Delta M_j=D_j^1\Bigl(\widehat\Delta Fm_1+\tfrac12\widehat\Gamma F^2m_2+\sum_i\widehat V_i\eta_i+F\sum_i\widehat V_{wi}J_i\Bigr)+D_j^0\,\tfrac p2\,we^{-\alpha h}m_1
+\end{equation}
+form a martingale difference sequence.
+\end{theorem}
+\begin{proof}
+The Gaussian moment generating function gives $E_jX^u=\exp((u^2-u)vh/2)$, and $u=1,2$ gives the means of $m_1$ and $m_2$. Each $\eta_i$ is a predictable multiple of a centred normal. For the mixed terms differentiate $E_j[Xe^{u\Delta B_i}]=\exp(u\rho_{Si}\sqrt v\,h+u^2h/2)$ at $u=0$. Predictable multipliers and integrability preserve the zero means.
+\end{proof}
+\begin{remark}
+The rate term in \eqref{eq:mixed} uses $h\sou$ because the simulator couples Gaussian endpoints. A continuous Ornstein--Uhlenbeck convolution would give $\int_0^he^{-\kappa_ru}du$ instead. Using that integral would miscentre the simulated product. An inaccurate Greek changes the variance of the penalty, not its mean.
+\end{remark}
+
+\begin{theorem}[Exact final-substep hedge]\label{thm:terminal}
+On the last fine step let $K=f(a)$, $u=\sqrt{vh}$ and, for $FKu>0$, $d_1=(\log(F/K)+u^2/2)/u$, $d_2=d_1-u$ and $A=F\Phi(d_1)+K\Phi(-d_2)$. If $FKu=0$ take $A=\max(F,K)$. Then
+\begin{equation}
+\Delta M_{\rm last}=D_j^0\bigl[B_j-E_jB_j+D\{\max(FX,K)-A\}\bigr]
+\end{equation}
+is a martingale difference, and subtracting it leaves the exact conditional value of that step.
+\end{theorem}
+\begin{proof}
+With $Z_S=\Delta B_S/\sqrt h$, $FX>K$ iff $Z_S>-d_2$. Completing the square, $e^{uz-u^2/2}\phi(z)=\phi(z-u)$, so the two regions contribute $F\Phi(d_1)$ and $K\Phi(-d_2)$.
+\end{proof}
+
+\subsection{Weak duality and its numerical limits}
+
+\begin{theorem}[Weak duality under information relaxation {\cite{rogers,haughkogan,bss}}]\label{thm:dual}
+Let $Y^\pi$ be the integrable discounted payout of an adapted policy $\pi$, and let $\E M^\pi=0$ for every $\pi\in\Pi$. If the relaxed feasible set $\mathcal P(\omega)$ contains the realised decisions of each adapted policy, then
+\begin{equation}
+U_h=\E\Bigl[\sup_{\pi\in\mathcal P(\omega)}(Y^\pi-M^\pi)\Bigr]\ \ge\ V_h^*=\sup_{\pi\in\Pi}\E Y^\pi .
+\end{equation}
+\end{theorem}
+\begin{proof}
+For a fixed adapted policy the random supremum dominates $Y^\pi-M^\pi$. Take expectations, use $\E M^\pi=0$, then take the supremum over $\Pi$.
+\end{proof}
+
+The theorem concerns the exact relaxed problem. The software solves an interpolated problem on a finite action set, and the inequality does not carry over.
+
+\begin{theorem}[Numerical dual limitation and gap decomposition]\label{thm:limit}
+Neither shape-preserving cubic interpolation nor finite maximisation guarantees that the computed relaxed expectation dominates $V_h^*$. Let $L_h$ be the value of a fixed feasible policy, $U_{h,\Gamma}$ the relaxed value on candidate actions without state interpolation, and $\bar U$ the expectation of the implemented computation. Put
+\begin{equation*}
+\begin{gathered}
+\mathrm{regret}=V_h^*-L_h\ge0,\qquad \mathrm{slack}=U_h-V_h^*\ge0,\qquad b_{\rm action}=U_{h,\Gamma}-U_h\le0,\\
+b_{\rm grid}=\bar U-U_{h,\Gamma},\qquad \varepsilon_U=\widehat U-\bar U,\qquad \varepsilon_L=\widehat L-L_h .
+\end{gathered}
+\end{equation*}
+Then
+\begin{equation}\label{eq:gap}
+\widehat U-\widehat L=\mathrm{regret}+\mathrm{slack}+b_{\rm grid}+b_{\rm action}+\varepsilon_U-\varepsilon_L ,
+\end{equation}
+and $b_{\rm grid}$ has no guaranteed sign.
+\end{theorem}
+\begin{proof}
+Take $f_0(x)=x^2$ on the nodes $0,1,2$. The secants are $1$ and $3$. The PCHIP derivatives \cite{fritsch} are $0$ at the left end, the harmonic mean $3/2$ in the middle and $(3\cdot3-1)/2=4$ at the right. The cubic Hermite midpoint on $[1,2]$ is
+\begin{equation}
+I_{\rm PCHIP}f_0(1.5)=\frac{1+4}2+\frac{3/2-4}8=\frac{35}{16}=2.1875<2.25=f_0(1.5),
+\end{equation}
+while on $[0,1]$ it is $5/16>1/4$. Exact nodal values therefore allow both signs. For actions, $\max_{\gamma\in\Gamma_h}Q(\gamma)\le\sup_\gamma Q(\gamma)$, with loss $\operatorname{dist}(c,\Gamma_h)^2>0$ for $Q(\gamma)=-(\gamma-c)^2$ and $c\notin\Gamma_h$. If the slack is zero, that loss alone invalidates the bound. Adding and subtracting the intermediate values gives \eqref{eq:gap}.
+\end{proof}
+
+\begin{scopebox}{How to read every primal-dual interval in this report}
+The interval $[\widehat L-1.96\,\SE_L,\ \widehat U+1.96\,\SE_U]$ is a \textbf{sampling-only numerical primal-dual bracket}. Its nominal 95\% level refers to the endpoints $L_h$ and $\bar U$. It does not account for time-step, state-grid or action-grid error. To enclose the continuous-time price, the right end would need a proven allowance for $b_{\rm grid}+b_{\rm action}$, and both ends would need one for weak discretisation error. We do not have such allowances. Section~\ref{sec:duals} measures refinement shifts instead.
+\end{scopebox}
+
+\subsection{Depleted accounts, convexity and the ratchet crease}
+
+\begin{theorem}[Exact depleted-account recursion]\label{thm:depleted}
+Consider the GMWB in 2D or 4D with deterministic hazard, $0\le a\le A$ and $J=\lceil A/G\rceil$. Let $l_j(a)=\min\{G,(a-jG)^+\}$. At zero wealth
+\begin{equation}
+V(t_k-\tau,0,a,r)=\sum_{j=0}^{J-1}s_{k,j}(\tau,r)\,l_j(a),\qquad s_{k,0}\ge\dots\ge s_{k,J-1}\ge0 .
+\end{equation}
+For the default ratchet cap $C=2$ and $G=0.1$ this needs exactly \textbf{20 slopes}. At an anniversary the new slopes are the largest $J$ entries of the merged list of immediate slopes $(1,1-\kappa,\dots,1-\kappa)$ and continuation slopes $s_{k+1,j}(d,r)$.
+\end{theorem}
+\begin{proof}
+Zero wealth is absorbing, pays no death benefit and leaves the ratchet base unchanged. Maturity gives slopes $(1,1-\kappa,\ldots)$. Between dates every slope evolves under the same positive linear operator $s\mapsto\E[e^{-I-\Lambda}s(R)]$, which preserves order and sign. At an anniversary with immediate slopes $p_j$ and continuation slopes $c_j$ the problem is
+\[
+\max_{x+y=a}\Bigl\{\sum_jp_jl_j(x)+\sum_jc_jl_j(y)\Bigr\}.
+\]
+Relax the prefix order within each list. Moving mass from a lower to a higher unfilled slope increases the objective, so filling the merged list in descending order is optimal. Both lists are already decreasing, so that allocation respects the prefix order and is feasible. Induct backwards.
+\end{proof}
+
+\paragraph{Jointly Gaussian rate transition} In 4D the operator needs the joint law of $I=\int_t^{t_k}r_u\,du$ and $R=r_{t_k}$. With $B=(1-e^{-\kappa_r\tau})/\kappa_r$ and $B_2=(1-e^{-2\kappa_r\tau})/(2\kappa_r)$,
+\begin{equation}
+\begin{gathered}
+m_R=\theta_r+(r-\theta_r)e^{-\kappa_r\tau},\qquad m_I=\theta_r\tau+(r-\theta_r)B,\\
+V_R=\sigma_r^2B_2,\qquad V_I=\frac{\sigma_r^2}{\kappa_r^2}(\tau-2B+B_2),\qquad K_{IR}=\frac{\sigma_r^2}{\kappa_r}(B-B_2),
+\end{gathered}
+\end{equation}
+and exponential tilting gives, for every integrable $c$,
+\begin{equation}
+\E\bigl[e^{-I-\Lambda}c(R)\bigr]=e^{-\Lambda-m_I+V_I/2}\;\E\bigl[c(m_R-K_{IR}+\sqrt{V_R}\,Z)\bigr].
+\end{equation}
+Dropping the covariance $K_{IR}$ generally changes the price. The code propagates the matching discrete moments of the simulator and integrates a piecewise-linear interpolant in $r$ exactly, so a rate-grid error remains.
+
+\begin{theorem}[Plain GMWB monotonicity and convexity]\label{thm:convex}
+Assume finite values, nonnegative cash flows, exogenous factors, and nonnegative wealth multipliers and discounts that do not depend on initial wealth or base. The exact plain GMWB value is nondecreasing in $w$ and $a$ and convex in $w$. Hence $\Delta\ge0$, $\Gamma\ge0$ and $V_a\ge0$ wherever these derivatives exist.
+\end{theorem}
+\begin{proof}
+Maturity is a maximum of affine functions of $w$, and conditional expectation preserves the three properties. For fixed $\gamma$, $w\mapsto(w-\gamma)^+$ is convex and nondecreasing, and so is its composition with the continuation. A supremum over the wealth-independent set $[0,a]$ keeps both properties, and a larger $a$ only adds actions. Surrender alone is concave, but with $m=\min(G,a)$ and $\ell(w)=(1-\kappa)w+\kappa m$ the withdrawal branch $B$ satisfies $B\ge m\ge\ell\ge S$ for $w\le m$, and $S=\ell$ for $w\ge m$. So $\max(B,S)=\max(B,\ell)$, which is convex.
+\end{proof}
+
+\begin{theorem}[Slope jumps of the capped ratchet]\label{thm:crease}
+Let $0<a<C$ and let $H$ in \eqref{eq:impulse} be continuously differentiable near $(a,a)$ and $(C,C)$. At an interior anniversary the ratchet value has slope jumps
+\begin{equation}
+[V_w]_{w=a}=H_b(a,a)\ge0,\qquad [V_w]_{w=C}=-H_b(C,C)\le0 .
+\end{equation}
+If $H_b(C,C)>0$, the ratchet value is not convex in wealth.
+\end{theorem}
+\begin{proof}
+The value equals $H(w,a)$, $H(w,w)$ and $H(w,C)$ on the three wealth ranges, with derivatives $H_w$, $H_w+H_b$ and $H_w$. Larger bases preserve feasible actions, so $H_b\ge0$. Strict failure occurs already with one period left. For $r=\alpha=\kappa=\lambda=0$ and a nondegenerate lognormal $X$ of mean one, holding at $w=b=C$ is worth $C\,\E\max(X,1)>C$ and beats every alternative nearby. Then $H=\E\max(wX,b)$ and $H_b(C,C)=\Pr(X<1)>0$.
+\end{proof}
+The convexity check therefore applies to the plain contract only. The ratchet network carries no global $\Gamma$ penalty.
+
+\begin{theorem}[Ratchet dominance and option-value bracket]\label{thm:dominance}
+For matched terms and initial base $a\le C$, $V_R^*\ge V_P^*$. Given simultaneous valid bounds $L_i\le V_i^*\le U_i$,
+\begin{equation}\label{eq:bracket}
+V_R^*-V_P^*\in[L_R-U_P,\ U_R-L_P]\cap[0,\infty).
+\end{equation}
+\end{theorem}
+\begin{proof}
+Run a shadow plain contract on the same path. The ratchet can copy its actions because a step-up never lowers the base and equal withdrawals preserve the order. Withdrawals and death payments agree, and surrender and maturity are nondecreasing in the base. Subtract the bounds for the interval.
+\end{proof}
+A difference of two lower bounds, $L_R-L_P$, is not a bound. It exceeds the option value whenever the plain policy is further from optimal than the ratchet policy.
+
+\subsection{Wealth asymptotics with mortality}
+
+\begin{theorem}[Mortality-consistent leading coefficient]\label{thm:slope}
+Assume bounded bases and a true-martingale discounted equity index. The coefficient $C_k(\tau,z)=\lim_{w\to\infty}V/w$ does not depend on $a$ and, with classical regularity, satisfies
+\begin{equation}\label{eq:slope}
+\partial_\tau C_k=\mathcal L_z^SC_k-(\alpha+\lambda)C_k+\lambda,\qquad C_M(0,z)=1,\quad C_k(0,z)=\max\{C_{k+1}(d,z),1-\kappa\},
+\end{equation}
+where $\mathcal L_z^S=\mathcal L_z^\Q+\rho_{Sv}\xi v\,\partial_v+\rho_{Sr}\sigma_r\sqrt v\,\partial_r+\rho_{S\mu}\sigma_\mu\sqrt{v\mu}\,\partial_\mu$ is the factor generator under the equity numeraire \cite{geman}.
+\end{theorem}
+\begin{proof}[Proof sketch]
+At each decision, bounded withdrawals change the value at large $w$ by a bounded amount, which gives the maximum in \eqref{eq:slope}. Dividing discounted survival and death payments by starting wealth and using the discounted index as a density gives
+\[
+C_k(\tau,z)=\E^S\Bigl[e^{-A_\tau}C_k(0,z_{t_k})+\int_0^\tau e^{-A_u}\lambda_{t+u}\,du\Bigr],\qquad A_u=\int_0^u(\alpha+\lambda_{t+s})\,ds .
+\]
+Girsanov's theorem gives the drift shifts and It\^o's formula the equation.
+\end{proof}
+For constant $\lambda$ and end slope $s$ the solution is $se^{-(\alpha+\lambda)\tau}+\lambda(1-e^{-(\alpha+\lambda)\tau})/(\alpha+\lambda)$. The network baseline uses the zero-mortality slope $se^{-\alpha\tau}$, which is an approximation when $\lambda>0$. The network must learn the difference.
+
+\subsection{Statistical estimators}
+
+\begin{theorem}[Cross-fitted opposite-fold control variates]\label{thm:cv}
+Let $(Y_i,X_i)$ be independent antithetic-pair averages with means $(L_h,0)$ and finite second moments. Fit $\widehat\beta_{-f}$ on the opposite fold and set $T_i=Y_i-\widehat\beta_{-f}^\top X_i$ for $i\in f$. Then $\E\widehat L=L_h$ for $\widehat L=N^{-1}\sum_iT_i$. With $c=\Cov(X,Y)$ and $\beta_*=\Sigma_X^\dagger c$, the conditional variance of one unit is
+\begin{equation}
+\Var(Y)-c^\top\Sigma_X^\dagger c+(\widehat\beta_{-f}-\beta_*)^\top\Sigma_X(\widehat\beta_{-f}-\beta_*).
+\end{equation}
+\end{theorem}
+\begin{proof}
+Given the training fold, $\E[X_i\mid -f]=0$ and $\E[Y_i\mid -f]=L_h$, so linearity gives unbiasedness. Expand $\Var(Y-\beta^\top X)$ and complete the square, using $\Sigma_X\beta_*=c$.
+\end{proof}
+Fitting and evaluating on the same data can fail badly. For two independent $X_i\sim N(0,1)$ and $Y_i=X_i^2$, both adjusted values equal $-X_1X_2$. The estimate then has mean zero instead of one, and its reported standard error is identically zero.
+
+\begin{theorem}[Shifted Student-$t$ importance sampling]\label{thm:is}
+Let $\varepsilon\sim N(0,I_3)$, $H\sim\chi^2_\nu$ independent with $\nu>2$, and $Z=\sqrt{(\nu-2)/H}\,L\varepsilon$ with $LL^\top=\Sigma_3$. Under the proposal $\varepsilon\sim N(\vartheta,I_3)$ use the weight $\omega(\varepsilon)=\exp(-\vartheta^\top\varepsilon+\tfrac12\|\vartheta\|^2)$. For every measurable $T$ and integrable $g(T(Z))$, $\E_{\rm prop}[\omega\,g(T(Z))]=\E_{\rm target}[g(T(Z))]$. Clipping inside $T$ does not affect the identity.
+\end{theorem}
+\begin{proof}
+The chi-square density cancels in the ratio of joint densities, and the normal log ratio is $(\|\varepsilon-\vartheta\|^2-\|\varepsilon\|^2)/2$. The identity holds before any transformation.
+\end{proof}
+
+\begin{theorem}[Tail inversion and replicate inference]\label{thm:tail}
+Let $x_{(1)}\ge\dots\ge x_{(n)}$ be losses with cumulative weights $W_j$, $a_t=0.005$ and normaliser $D$ ($n$ or $W_n$). With $j_*=\min\{j:W_j>a_tD\}$ the estimators are $\widehat q=x_{(j_*)}$ and $\widehat e=\widehat q+(a_tD)^{-1}\sum_i\omega_i(x_i-\widehat q)^+$. For i.i.d.\ replicates $T_r$, the interval $\bar T\pm t_{R-1,0.975}\,s_T/\sqrt R$ has exact 95\% coverage of $\E T_r$ if the replicates are normal, and asymptotic coverage as $R\to\infty$ otherwise.
+\end{theorem}
+The interval describes the \emph{replicate mean}. Quantile inversion is nonlinear, so the pooled quantile and the mean of replicate quantiles generally differ.
+
+\subsection{Hedging conservation and inverse pricing}
+
+\begin{theorem}[Censored CIR endpoint]\label{thm:cir}
+Let $Y=m+sZ$ with $Z\sim N(0,1)$, $s>0$ and $\delta=m/s$. Then
+\begin{equation}
+\begin{gathered}
+A_s(m):=\E Y^+=m\Phi(\delta)+s\phi(\delta),\qquad \E[Y^+-m]=s\phi(\delta)-m\Phi(-\delta)>0,\\
+\Var(Y^+)=s^2\Phi(\delta)+A_s(m)\{m-A_s(m)\}.
+\end{gathered}
+\end{equation}
+\end{theorem}
+\begin{proof}
+Integrate $m+sz$ over $z>-\delta$ using $\phi'(z)=-z\phi(z)$, and integrate by parts once more for the second moment. The bias equals $\E(-Y)^+>0$.
+\end{proof}
+An earlier version of the variance-swap leg used $v'-m$ as its innovation. By Theorem~\ref{thm:cir} that quantity has a strictly positive conditional mean, so the hedge earned a spurious predictable drift. The corrected innovation is $u_v=v'-A_s(m)$. Its product with the equity innovation is centred by $K_{Sv}=A_s(m+\rho_{Sv}\xi vh)-A_s(m)$.
+
+\begin{theorem}[Four-leg self-financing conservation]\label{thm:ledger}
+Let $E,Q$ be equity and bond dollars, $N$ the variance-swap notional and $H$ the units of a rolling at-the-money straddle with cost $O$ and centred excess gain $G_O$. Let $B=e^{rh}$ be the cash return, $R_S,R_B$ gross stock and bond returns, $\mathcal D_j$ the cash discount, $T_j$ the four-leg cost and $P_{j+1}$ the contract cash flow. Pathwise,
+\begin{equation}\label{eq:ledger}
+\mathcal D_J\Pi_J=\Pi_0-\sum_{j<J}\mathcal D_jT_j+\sum_{j<J}\mathcal D_{j+1}\bigl[E(R_S-B)+Q(R_B-B)+Nk_vu_v+HG_O-P_{j+1}\bigr].
+\end{equation}
+\end{theorem}
+\begin{proof}
+After trading, cash is $\Pi_j-T_j-E-Q-HO$, so
+\[
+\Pi_{j+1}=(\Pi_j-T_j-E-Q-HO)B+ER_S+QR_B+Nk_vu_v+H(OB+G_O)-P_{j+1}.
+\]
+The option premium cancels. Multiply by $\mathcal D_{j+1}$ and telescope.
+\end{proof}
+The costs are $T_j=c_S|E-E^-|+c_B|Q-Q^-|+c_Vk_v|N-N^-|+c_O(|P^-|+|HO|)$, where a minus superscript denotes the holding or mark carried into the trade. The identity audits financing and payouts. It says nothing about hedge quality.
+
+\begin{theorem}[Local inverse-price perturbation]\label{thm:ift}
+Let $V(\alpha,\eta)$ be $C^2$ near an interior root of $V(\alpha^*,\eta)=P_0$ with $V_\alpha\ne0$. Then $\partial\alpha^*/\partial\eta_i=-V_{\eta_i}/V_\alpha$. If the fitted value carries an additive error $\epsilon$, the fee root moves by
+\begin{equation}\label{eq:ift}
+\Delta\alpha^*=-\frac{\epsilon}{V_\alpha}+O(\epsilon^2).
+\end{equation}
+\end{theorem}
+\begin{proof}
+Apply the implicit function theorem to $V(\alpha,\eta)-P_0+\epsilon=0$ and expand in $\epsilon$.
+\end{proof}
+
+%======================================================================
+\section{Second-order QVI-PINN and plain GMWB verification}\label{sec:plain}
+
+\subsection{Solver}
+
+Each policy year has its own network, trained backwards from maturity. The network corrects an analytic baseline: a linear wealth term, plus a Black--Scholes put in the final year. The loss is a weighted sum of mean squared residuals for the interior equation, the anniversary target \eqref{eq:impulse} and the boundaries, plus hinge penalties on negative $\Delta$, $\Gamma$ and $V_a$ \cite{raissi}. Second derivatives come from forward-mode Laplacian propagation \cite{forwardlap} in the \texttt{fltorch} package. Each step solves the damped normal equations \cite{marquardt} $(J^\top J+\lambda_{\rm LM}I)\delta=-J^\top r$ in double precision and is accepted only if the loss falls.
+
+The networks have \V{arch.l} hidden layers of width \V{arch.h}, SiLU activations and randomly factorised weights. That gives \V{np.2d}, \V{np.4d} and \V{np.5d} parameters per year in 2D, 4D and 5D. The headline runs use \V{arch.pde} interior, \V{arch.term} anniversary and \V{arch.bc} boundary points, and \V{arch.noarb} shape points.
+
+\subsection{Finite-difference reference in 2D}
+
+\begin{table}[H]\centering\small
+\caption{Five-level joint refinement of the 2D FD solver. ``Order'' is the three-grid estimate.}\label{tab:fd}
+\Tab{fd}
+\end{table}
+The observed orders are \V{fd.ord.first}, \V{fd.ord.kink} and \V{fd.ord.last}. The high middle value is an artefact. On the two coarsest grids the payoff kink $w=G$ lies half a cell from a node, and from the third grid it lies on a node. Only the last estimate compares aligned grids. It is close to two, but a single estimate does not establish an asymptotic regime, and the study itself records none.
+
+Second-order Richardson extrapolation gives \V{fd.rich.price}. The standard grid differs from it by \V{fd.rich}~bps. This is a sensitivity, not a proven error bound. Against the finest grid the largest surface difference is \V{fd.surfmax}~bps.
+
+\begin{table}[H]\centering\small
+\caption{Isolated refinement of each FD axis about the standard grid. All other axes are fixed.}\label{tab:fdiso}
+\Tab{fdiso}
+\end{table}
+
+\subsection{Seed study}
+
+\begin{table}[H]\centering\footnotesize
+\setlength{\tabcolsep}{5pt}
+\caption{Plain GMWB over three training seeds. The OOS value simulates the network's own policy on fresh paths and is a lower bound for $V_h^*$. $z$ divides PINN$-$OOS by the OOS standard error. ``In CI'' refers to the standard interval of seed 2026 (Table~\ref{tab:dual}). ``2D med.'' is the median surface error against FD in bps.}\label{tab:plain}
+\Tab{plain}
+\end{table}
+In 2D the inception error is \V{p2.errmin}--\V{p2.errmax}~bps with mean \V{p2.errmean}~bps. The spread of prices across seeds is \V{pinn2d.sdbps}, \V{pinn4d.sdbps} and \V{pinn5d.sdbps}~bps in 2D, 4D and 5D. The policy values are far more stable, with spreads of \V{pinn2d.oossd}, \V{pinn4d.oossd} and \V{pinn5d.oossd}~bps. The policy is therefore learned more reliably than the price level.
+
+Seed 2028 is the clearest warning. In 5D its price is \V{pinn5d.2028.gap}~bps relative to its own policy ($z=\V{pinn5d.2028.z}$), which is statistically significant underpricing against a feasible strategy. In 4D it is \V{pinn4d.2028.gap}~bps above. Its price lies outside the seed-2026 interval in all three models. Low residuals did not reveal this.
+
+\begin{figure}[!htbp]\centering
+\includegraphics[width=0.80\textwidth]{fig1_2d_verification.png}
+\caption{2D verification of the earlier Adam network. \emph{Legacy figure, 26 December run.} The word ``Exact'' in the embedded title is inaccurate: the reference is the converged numerical FD solution of Table~\ref{tab:fd}. Panel (c) shows the $\Gamma$ error at low wealth that Section~\ref{sec:validation} examines.}\label{fig:one}
+\end{figure}
+
+\subsection{Primal-dual intervals and refinement shifts}\label{sec:duals}
+
+The standard study uses \V{std.nlb} paths for $\widehat L$ and \V{std.nouter} outer paths for $\widehat U$, with the mixed innovations of Theorem~\ref{thm:innov} and the terminal hedge of Theorem~\ref{thm:terminal}. In matched pilots these two additions lowered the standard error of $\widehat U$ from \V{pilot.4d.a} to \V{pilot.4d.b}~bps in 4D and from \V{pilot.5d.a} to \V{pilot.5d.b}~bps in 5D. A separate study uses \V{hp.nlb} and \V{hp.nouter} paths.
+
+\begin{table}[H]\centering\footnotesize
+\caption{Primal-dual intervals for seed 2026. Widths and gaps are in bps. The intervals cover sampling error only.}\label{tab:dual}
+\Tab{dual}
+\end{table}
+
+\begin{table}[H]\centering\small
+\caption{Change in the numerical upper estimate (bps) after refining one axis. The plain state grid moves from $51\times21$ to $65\times31$, the ratchet grid from $51\times25$ to $65\times33$. State and action shifts use common shocks. The substep comparison uses different Brownian grids.}\label{tab:sens}
+\Tab{sens}
+\end{table}
+Table~\ref{tab:sens} agrees with Theorem~\ref{thm:limit}. Refining the state grid \emph{lowers} $\widehat U$ in every model, by more than three standard errors. Refining the action set \emph{raises} it, as $b_{\rm action}\le0$ requires. The substep shifts are not resolved.
+
+These are measured shifts, not a proof of the sign of $b_{\rm grid}$: the theorem gives no sign for refinement inside a nonlinear interpolated recursion. The grid shifts are also not negligible. They exceed the project gates of 1~bp (plain) and 3~bps (ratchet), and the intervals in Table~\ref{tab:dual} use the coarser grid. The words ``certified'' and ``bound'' therefore need the qualification given in Section~\ref{sec:theory}.
+
+\begin{figure}[!htbp]\centering
+\includegraphics[width=0.80\textwidth]{fig2_4d_5d_scaling.png}
+\caption{4D and 5D checks of the earlier Adam networks against least-squares Monte Carlo (LSM, \cite{lsm}) and bump-and-revalue Greeks. \emph{Legacy figure, 26 December run.}}\label{fig:two}
+\end{figure}
+
+\subsection{Comparison with first-order training}
+
+\begin{table}[H]\centering\small
+\caption{Adam and Levenberg--Marquardt (FL--LM) networks, seed 2026. The runs differ in network size, precision, sampling and dual method, so this is not a controlled optimiser comparison.}\label{tab:adam}
+\Tab{adam}
+\end{table}
+The result is mixed. FL--LM changes the mean residual by \V{adam.2d.pde}\% in 2D, \V{adam.4d.pde}\% in 4D and \V{adam.5d.pde}\% in 5D, and it trains for \V{adam.2d.time}, \V{adam.4d.time} and \V{adam.5d.time} times as long. The 2D median surface error is also lower for Adam (\V{adam.2d.med} against \V{p2.med}~bps). The narrower intervals also reflect new estimators and larger samples, so they do not measure the optimiser.
+
+In a single-seed ablation of the final year the factorised network had the lowest median error (\V{abl.rwfmlp}~bps), next to \V{abl.mlp}~bps for a plain network and \V{abl.modifiedmlp}~bps for a gated one. Fourier features failed (\V{abl.fouriermlp}~bps). In a two-year problem, raising the interior points from \V{pc.first} to \V{pc.last} lowered the residual from \V{pc.pde0} to \V{pc.pde1} and the median error from \V{pc.med0} to \V{pc.med1}~bps, with step counts and boundary rows changing at the same time.
+
+\begin{figure}[!htbp]\centering
+\includegraphics[width=\textwidth]{fig5_primal_dual_and_behavior.png}
+\caption{Earlier nested Monte Carlo intervals, policyholder behaviour and product ladder. \emph{Legacy figure, 26 December run.} ``Certified'' in the embedded title predates Theorem~\ref{thm:limit}; the intervals are sampling-only.}\label{fig:five}
+\end{figure}
+
+\subsection{Accuracy against shape: a controlled trade-off}
+
+A pilot doubled the shape points, raised the shape weights, added a third refinement pass and extended sampling to $\tau\ge0.005\,d$. It was stored separately and not adopted.
+
+\begin{table}[H]\centering\small
+\caption{Reference runs against the stronger shape penalty. Failing slices are out of 118, here with 512 points per slice.}\label{tab:pilot}
+\Tab{pilot}
+\end{table}
+The worst $\Gamma$ violation shrank by a factor of \V{pil.rmin}--\V{pil.rmax}, but no model passed. Accuracy got worse for seed 2026 in all three models. The interval widths rose to \V{pil.2d.ci}, \V{pil.4d.ci} and \V{pil.5d.ci}~bps, and the 4D and 5D prices left their own intervals. The exception is 5D seed 2028, where the gap to the policy value improved from \V{pil.5d.2028.old} to \V{pil.5d.2028.new}~bps. Penalty tuning moves along a frontier here. A structurally convex network is the more promising route and remains future work.
+
+\begin{figure}[!htbp]\centering
+\includegraphics[width=0.86\textwidth]{fig8_fltorch_breakthrough.png}
+\caption{Current FL--LM results: 2D errors, residuals, the parametric operator on 60 unseen contracts, and the ratchet curves. Generated from the metrics used in this report.}\label{fig:eight}
+\end{figure}
+
+%======================================================================
+\section{Ratchet GMWB and the depleted-account dynamic program}\label{sec:ratchet}
+
+\subsection{Diagnosis}
+
+The first ratchet solver was biased. Its price exceeded the simulated value of its own policy by \V{r.over.old}~bps, and that policy was worth \V{r.ownfd.old}~bps relative to a 2D FD policy that ignores variance and rates. The cause was structural. After depletion the holder still optimises withdrawals from the remaining base, but the network was inaccurate near $w=0$, so the policy took poor decisions in states that paths can reach but never leave. Theorem~\ref{thm:depleted} solves that sub-problem without a network.
+
+\subsection{Paired counterfactual}
+
+To isolate the effect we froze the three trained networks and replaced only the depleted-account values used by the policy, on the same simulated paths.
+
+\begin{table}[H]\centering\small
+\caption{Frozen checkpoints from before retraining, 300{,}000 common paths per seed. ``DP'' is the recursion of Theorem~\ref{thm:depleted}. Differences are in bps.}\label{tab:frozen}
+\Tab{frozen}
+\end{table}
+The lift is more than 60 standard errors in every seed. The networks are identical in both columns, so the gain comes entirely from better decisions. It does not change the network price.
+
+\subsection{Retrained networks}
+
+\begin{table}[H]\centering\small
+\caption{Ratchet diagnostics before and after adding the recursion to training and policy. The sampler and optimiser checkpointing changed at the same time, so only Table~\ref{tab:frozen} isolates the recursion.}\label{tab:rbefore}
+\Tab{rbefore}
+\end{table}
+The learned policy now beats the 2D-FD policy in all three seeds, by \V{r.ownfd.new}~bps on average. The price spread across seeds fell from \V{r.sd.old} to \V{r.sd.new}~bps. The network price still exceeds its own policy value by \V{r.over.new}~bps. Part of that excess may be policy regret, but the data cannot separate the two.
+
+\begin{table}[H]\centering\footnotesize
+\caption{Primal-dual intervals and the option-value bracket \eqref{eq:bracket} after retraining. The bracket combines four one-sided 97.5\% limits, so its nominal sampling coverage is at least 90\% by Bonferroni's inequality.}\label{tab:rdual}
+\Tab{rdual}
+\end{table}
+All three prices lie inside their intervals. Before the change only seed 2026 had an interval, and its price was \V{r.oldout}~bps above it. Across seeds the option-value brackets span [\V{r.jlo}, \V{r.jhi}]~bps. The 2D FD option value is \V{r.fdopt}~bps. The three-seed means are \V{r.optpinn}~bps from network prices and \V{r.optoos}~bps from policy values, and the latter is a difference of lower bounds.
+
+\paragraph{Remaining defects}
+Theorem~\ref{thm:dominance} requires $V_R\ge V_P$ everywhere. On the full $61\times4\times3\times3$ grid the networks violate this at \V{r.2026.dom}, \V{r.2027.dom} and \V{r.2028.dom} of 2{,}196 points, with worst values \V{r.2026.worst}, \V{r.2027.worst} and \V{r.2028.worst}~bps. The favourable 61-point slice alone would have hidden this. The state-grid shift of the ratchet upper estimate is \V{sens.r.g}~bps, against a project gate of 3~bps. Interval widths of \V{r.wmin}--\V{r.wmax}~bps also miss the 30~bps gate.
+
+%======================================================================
+\section{Parametric operator, pointwise intervals and inverse pricing}\label{sec:pino}
+
+\subsection{Three operator versions}
+
+The operator takes ten inputs: $\tau,w,a,v,r$ and the parameters $\alpha,g,\kappa,x_0,\rho_{Sv}$. Versions 2 and 3 use a conditioned network with FiLM layers \cite{film}. Version~4 is a direct network with \V{np.v4} parameters per year, fitted by FL--LM in \V{v4.fit}~s and then refined on simulated states in \V{v4.polish}~s.
+
+\begin{table}[H]\centering\footnotesize
+\setlength{\tabcolsep}{4.5pt}
+\caption{Sixty unseen contracts from one Latin-hypercube design. ``Bonf.'' counts contracts below the reference by more than \V{own.bz} standard errors.}\label{tab:pino}
+\Tab{pino}
+\end{table}
+Against the LSM reference, version~4 changes the mean absolute error by \V{v42}~bps relative to version~2 (closer on \V{v42.w} of 60 contracts, two-sided $p=\V{v42.p}$). With three pairwise comparisons the Bonferroni threshold is \V{bonf3}, so the improvement is \emph{not} significant at the familywise 5\% level. Versions 4 and 3 cannot be distinguished (\V{v43}~bps, $p=\V{v43.p}$).
+
+The LSM value is itself only a lower bound from a weaker policy. Against the policy value of version~4 the ranking is v4, v2, v3, and the changes are \V{cv4v2}~bps against version~2 and \V{cv4v3}~bps against version~3. That reference favours version~4 by construction. All contracts come from one design, so the standard errors describe that design only.
+
+\subsection{Decomposition against the operator's own policy}
+
+The mean LSM-relative difference splits exactly: $\V{own.total}=(\V{own.mean})+(\V{own.lsm})$~bps. The first term is price minus own-policy value, the second is own-policy value minus LSM value. Most of the apparent bias therefore reflects a weak reference policy, and the version~4 policy beats the LSM policy on all 60 contracts.
+
+The first term still hides real errors. Its mean absolute value is \V{own.mae}~bps and its RMSE \V{own.rmse}~bps. On \V{own.n2} contracts the price is more than two standard errors \emph{below} the value of the operator's own policy, and \V{own.nb} remain after a Bonferroni correction (indices \V{own.list}). The worst is contract \V{own.idx} at \V{own.worst}~bps, or \V{own.wz} standard errors. A price below the value of a feasible strategy is a pricing error whatever the optimum is. This finding is open.
+
+\subsection{Aligned intervals for all 60 contracts}
+
+Every evaluated contract now has its own interval, computed from the same parameter tuple, price and checkpoint hash as the evaluation. The build script checks this match.
+
+Each interval uses \V{cert.nlb} policy paths, \V{cert.nout} outer paths and a \V{cert.grid} grid. The mean gap $\widehat U-\widehat L$ is \V{cert.mg}~bps and the mean 95\% width is \V{cert.ci}~bps, with a range of \V{cert.min}--\V{cert.max}. The price lies inside for \V{cert.in} of 60 contracts (\V{cert.pct}\%), below for \V{cert.below} and above for \V{cert.above}. For contract \V{cert.cross} the estimates cross, with a gap of \V{cert.crossgap}~bps. Such a crossing can arise from sampling noise and discretisation, and it illustrates why these are estimates. Appendix~\ref{app:certs} lists all 60.
+
+\begin{figure}[!htbp]\centering
+\includegraphics[width=\textwidth]{fig4_pino_portfolio_solvency2.png}
+\caption{Operator \emph{version 2} on 20 contracts, with an early instantaneous stress test. \emph{Legacy figure, 26 December run}, superseded by Tables~\ref{tab:pino} and~\ref{tab:s2}. The nested Monte Carlo time in panel (c) is extrapolated from a subset, so the speed-up is not a measured value.}\label{fig:four}
+\end{figure}
+
+\subsection{Fair-fee inversion}
+
+Newton's method with a bisection fallback solves $V(\alpha^*)=1$ on a grid of twelve $(g,x_0)$ pairs. Convergence shows only that the \emph{fitted} surface was inverted. We therefore repriced each root with \V{fee.paths} fresh policy paths and used \eqref{eq:ift} to convert the residual into a fee error.
+
+\begin{table}[H]\centering\footnotesize
+\caption{Twelve fair-fee roots and their Monte Carlo repricing. $\widehat\epsilon$ is Monte Carlo value minus operator value, so $\Delta\alpha$ is the fee error of the fitted root implied by \eqref{eq:ift}. Fees are in basis points per year.}\label{tab:fees}
+\Tab{fees}
+\end{table}
+The largest residual is \V{fee.eps}~bps and the largest implied fee error is \V{fee.da}~basis points per year. The residual exceeds the 5~bps gate at \V{fee.n5} of 12 roots and two standard errors at \V{fee.nz}. Implicit-function sensitivities agree with central differences to a relative error of \V{fee.ift}. That confirms the differentiation, not the surface.
+
+\subsection{Surrender boundary}
+
+At the first anniversary the 4D network has a surrender boundary $w^*(a)$ at \V{fb.25}, \V{fb.5}, \V{fb.75} and \V{fb.1} for $a=0.25,0.5,0.75,1$. At $a=1$ its local sensitivities are \V{fb.dv} to variance and \V{fb.dr} to the short rate. At the fifth anniversary no boundary exists on the domain. This is economically reasonable: the remaining fee drag is \V{fb.drag5} at $k=5$, below the surrender penalty of \V{fb.kappa}, against \V{fb.drag1} at $k=1$. These results use one seed.
+
+%======================================================================
+\section{Calibration, hedging and regulatory measures}\label{sec:finance}
+
+\subsection{Calibration}
+
+The Heston--Hull--White calibrator prices calls with the H1-HW approximation \cite{grzelak}, which replaces $\sqrt{v_t}$ by its expectation in the equity-rate covariance. It fits synthetic quotes with \V{cal.noise}~bps of noise to \V{cal.rmse}~bps. That is a round trip, because the same formula generates and fits the data. The informative test is against simulation of the full dynamics, with matched yields in every comparison.
+
+\begin{table}[H]\centering\footnotesize
+\caption{Implied-volatility parity (bps) in five regimes with 35 quotes each, \V{cal.paths} antithetic paths. ``Twin RMSE'' compares a simulation without rate volatility with the pure Heston formula and so measures simulation error. ``Uplift $>2$SE'' counts quotes where the formula's stochastic-rate uplift differs from the simulated one.}\label{tab:parity}
+\Tab{parity}
+\end{table}
+Including rate variance lowers the RMSE from \V{cal.pmin}--\V{cal.pmax} to \V{cal.hmin}--\V{cal.hmax}~bps. In the regimes with high vol-of-vol and slow variance reversion the mean bias is \V{cal.bias.high} and \V{cal.bias.slow}~bps, outside the 2~bps gate. The matching twin errors point to the Euler variance scheme as the main source.
+
+A separate Brigo--Mercurio module \cite{brigo} fits a synthetic zero curve exactly by construction (tolerance \V{yc.tol}) and its caplets to \V{yc.cap}~bps. \textbf{It is a standalone demonstrator.} The pricing solvers use a constant $\theta_r$, and projecting the fitted curve onto that model leaves zero-rate errors of up to \V{yc.proj}~bps.
+
+\subsection{First-order hedging}
+
+The delta-vega-rho hedge (DVR) trades equity, a bond and a one-year variance swap. Figures~\ref{fig:three} and~\ref{fig:six} show it on earlier runs.
+
+\begin{figure}[H]\centering
+\includegraphics[width=\textwidth]{fig3_hedging_pnl.png}
+\caption{Hedge profit and loss for the Adam networks. \emph{Legacy figure, 26 December run.} The 4D DVR results predate the variance-swap centring fix of Theorem~\ref{thm:cir} and have not been rerun.}\label{fig:three}
+\end{figure}
+\begin{figure}[H]\centering
+\includegraphics[width=\textwidth]{fig6_hedging_frontier_and_attribution.png}
+\caption{Hedging frontier, misspecified dynamics and profit attribution. \emph{Legacy figure, 26 December run}, with the same caveat as Figure~\ref{fig:three}. Costs apply to the equity leg only.}\label{fig:six}
+\end{figure}
+
+A no-trade band scaled after Whalley and Wilmott \cite{whalley} halved the 2D trading cost from \V{band.a} to \V{band.b}~bps and lowered the RMSE from \V{band.ra} to \V{band.rb}~bps, in a small run of 500 paths.
+
+\subsection{Second-order hedging and full costs}
+
+The $\Gamma$ hedge adds a rolling at-the-money straddle. An earlier version charged costs on equity only and reported an improvement. Table~\ref{tab:hedge} charges all four legs, at \V{h.rates}~bps for equity, bond, variance swap and option when the headline cost is 10~bps, and applies a no-trade band to the equity leg.
+
+\begin{table}[H]\centering\footnotesize
+\setlength{\tabcolsep}{4pt}
+\caption{Second-order hedge with 50{,}000 paths and weekly rebalancing. All values are in bps of $A_0$. TC is the cost level.}\label{tab:hedge}
+\Tab{hedge}
+\end{table}
+Without costs the $\Gamma$ leg cuts RMSE by \V{h.a.cut}\%, \V{h.b.cut}\% and \V{h.c.cut}\% in the three cases. At 10~bps \textbf{the ranking reverses in every case}: RMSE rises from \V{h.a.10.d} to \V{h.a.10.g}, from \V{h.b.10.d} to \V{h.b.10.g} and from \V{h.c.10.d} to \V{h.c.10.g}~bps. The standard deviation is still lower with the $\Gamma$ leg. The loss is a mean shift, because the straddle is rolled at every step and pays its spread twice. A less frequent roll could change the conclusion and was not tested.
+
+The largest ledger discrepancy in \eqref{eq:ledger} is \V{h.errmin} to \V{h.errmax}~bps across runs. The straddle is marked with a centred quadratic gain model, not with traded option prices. The zero-cost improvement is therefore optimistic.
+
+\subsection{Solvency II stress measures}
+
+\begin{table}[H]\centering\small
+\caption{Loss measures for one synthetic portfolio of 1{,}000 riders with assets of \V{s2.aum}. The first two rows estimate the same quantity. The third is a different quantity. For the first two rows SE is the standard error of the replicate mean.}\label{tab:s2}
+\Tab{s2}
+\end{table}
+\paragraph{Instantaneous stress} The estimator combines scrambled Sobol points with the shifted proposal of Theorem~\ref{thm:is}. The pooled value-at-risk is \V{s2.var}. The replicate mean is \V{s2.rep} $\pm$ \V{s2.se}, with Student-$t$ interval \V{s2.ci} over 32 scrambles. The standard error is \V{s2.redv} times lower than for plain Monte Carlo at equal budget, both measured. The effective sample size is only \V{s2.essr}\% of the nominal size, so weights are concentrated. No repeated-coverage study has been made.
+
+\paragraph{One-year forward balance} The forward calculation evolves the portfolio for one year and applies the second-year optimal control. An earlier version aged policyholders twice, which overstated the hazard. After the correction, 50{,}000 scenarios give \V{s2.fwd} with a bootstrap standard error of \V{s2.fse} (\V{s2.fsep}\%).
+
+\begin{scopebox}{Scope against Article 101}
+Article 101 of the Solvency II Directive \cite{s2} defines the capital requirement as the 99.5\% one-year value-at-risk of the \emph{basic own funds of the undertaking}, covering all quantifiable risks, existing business and expected new business. Our figures cover one synthetic rider portfolio, evolved under \emph{risk-neutral pricing dynamics}, without other assets, operational risk, expenses, counterparty risk or new business. They are not a solvency capital requirement.
+\end{scopebox}
+
+\paragraph{Numerical integrity} The JSON writer replaced \V{nf.total} non-finite values by \texttt{null} and logged them. Of these, \V{nf.raw} are the diagnostic \texttt{var\_995\_raw\_cdf} in replicates where the raw lower-tail mass never reaches the target level. The other \V{nf.fb} are entries of the fifth-anniversary surrender boundary, which does not exist. None enters a reported figure. Single-precision inference differs from double precision by at most \V{fp.max}~bps in price (RMSE \V{fp.rmse}). Greek parity was not measured.
+
+\begin{figure}[!htbp]\centering
+\includegraphics[width=0.78\textwidth]{fig7_solvency2_deep_dive.png}
+\caption{Streaming convergence, stress against forward losses, risk-factor attribution and cohort tails for operator version 2 on 10{,}000 riders. \emph{Legacy figure, 26 December run.} The forward distribution in panel (b) predates the ageing correction and used 1{,}000 scenarios. Do not compare it with Table~\ref{tab:s2}.}\label{fig:seven}
+\end{figure}
+
+\subsection{IFRS 17 illustration}
+
+IFRS 17 paragraph 37 and paragraphs B86--B92 \cite{ifrs17} require an explicit risk adjustment (RA) for \emph{non-financial} risk: the compensation the entity requires for uncertainty in the amount and timing of cash flows. An earlier version derived it from equity and rate shocks. The engine now uses mortality and lapse shocks at the base market state, and keeps the financial version only as a labelled proxy.
+
+\begin{table}[H]\centering\small
+\caption{IFRS 17 illustration. BEL is the best-estimate liability, CSM the contractual service margin. Monetary units are those of the portfolio.}\label{tab:ifrs}
+\Tab{ifrs}
+\end{table}
+The non-financial adjustment is \V{ra.if} in force and \V{ra.nb} for new business. The market-risk proxies are \V{ra.ifm} and \V{ra.nbm}. The difference shows how far the earlier classification distorted the result: with the proxy, four in-force groups appear onerous. The CSM is now released per group, and group schedules reconcile to a relative error of at most \V{ifrs.rec}.
+
+The day-one identity holds by construction and is not independent evidence. The shock sizes are assumptions, and \V{clip.if} in-force mortality shifts were clipped to the model's age range, which weakens the adjustment. Eligibility for the variable fee approach was not assessed.
+
+%======================================================================
+\needspace{10\baselineskip}
+\section{SR 26-2 validation register and audit closure matrix}\label{sec:validation}
+
+\subsection{Residual and shape validation}
+
+Nine plain checkpoints were tested on 118 slices each: ten years, five interior times and two regions, plus one-sided anniversary checks, with 4{,}096 points per slice. The residual gate is an RMS of 0.005. The shape gate requires at least 99\% of the points in a slice to satisfy $\Delta,\Gamma,V_a\ge-10^{-3}$. Theorem~\ref{thm:convex} makes these restrictions exact for the plain contract, so a violation is a model error.
+
+\begin{table}[H]\centering\footnotesize
+\setlength{\tabcolsep}{4.5pt}
+\caption{Shape and residual validation. ``Viol.'' is the share of tested points below $-10^{-3}$. ``Strict'' allows no violation.}\label{tab:sr}
+\Tab{sr}
+\end{table}
+\textbf{All nine checkpoints pass the residual gate} (largest RMS \V{sr.rms}) \textbf{and all nine fail the shape gate}, on \V{sr.min}--\V{sr.max} of 118 slices. The most negative $\Gamma$ in every checkpoint lies in the depleted corner, and the worst is \V{sr.worst}. The true $\Gamma$ is nonnegative there. A small residual does not control pointwise second derivatives, so $\Gamma$ from these networks should not be used near depletion.
+
+\subsection{Audit status}
+
+An adversarial review on 29 December 2026 (Round~1) raised 14 major and 12 minor objections, each with a quantitative acceptance gate, and concluded \textbf{``sign-off: no''}. Table~\ref{tab:register} compares the current evidence with those gates. \stC\ means the gate is met. \stP\ means that the defect was corrected or narrowed but at least one part of the gate is not met. \stO\ means that the central gate is not met. The count is \V{reg.C} closed, \V{reg.P} partial and \V{reg.O} open.
+
+\begin{scopebox}{Independence of this review}
+Round~1 was carried out by a separate AI agent with read-only access, within the same development programme that built the models. The Round~2 statuses below were assigned while preparing this report. No second review has signed them off. Neither step is an organisationally independent validation in the sense of model-risk governance. Such a validation is a precondition for any use beyond research.
+\end{scopebox}
+
+{\footnotesize
+\setlength{\LTpre}{6pt}\setlength{\LTpost}{6pt}
+\begin{longtable}{@{}>{\raggedright\arraybackslash}p{1.15cm}>{\raggedright\arraybackslash}p{6.1cm}>{\raggedright\arraybackslash}p{6.9cm}l@{}}
+\caption{Round 1 objections and current status.}\label{tab:register}\\
+\toprule
+ID & Objection and acceptance gate & Current evidence & Status \\ \midrule
+\endfirsthead
+\toprule
+ID & Objection and acceptance gate & Current evidence & Status \\ \midrule
+\endhead
+\midrule \multicolumn{4}{r}{\emph{continued on the next page}}\\
+\endfoot
+\bottomrule
+\endlastfoot
+R1-M1 & Dual estimates claimed as unconditional bounds. Withdraw the claim or prove an envelope; refinement below 1~bp (plain) and 3~bps (ratchet). & Claim withdrawn, Theorem~\ref{thm:limit}. Grid shifts are \V{sens.2d.g}, \V{sens.4d.g}, \V{sens.5d.g} and \V{sens.r.g}~bps. & \stP \\ \addlinespace
+R1-M2 & Operator underprices its own policy. No familywise breach and own-policy RMSE $\le10$~bps. & \V{own.nb}/60 breaches, RMSE \V{own.rmse}~bps. The network was not refitted. & \stO \\ \addlinespace
+R1-M3 & Certificates did not match the evaluation. 60/60 exact tuples, $\ge512$ outer paths, discretisation sensitivity. & 60/60 tuples and hashes match. Only \V{cert.nout} outer paths and no sensitivity per contract. & \stP \\ \addlinespace
+R1-M4 & Shape failures and thin coverage. All years, five times, $\ge4{,}096$ points, no material violation. & Coverage complete. \V{sr.min}--\V{sr.max}/118 slices fail. & \stO \\ \addlinespace
+R1-M5 & Seed instability. $\ge10$ seeds, price spread $\le5$~bps, no lower-bound breach. & Three seeds. Spread \V{pinn2d.sdbps}/\V{pinn4d.sdbps}/\V{pinn5d.sdbps}~bps. 5D seed 2028 breaches. & \stO \\ \addlinespace
+R1-M6 & Ratchet policy, overshoot and dominance. $\ge10$ seeds, spread $\le10$~bps, FD-policy advantage $\le3$~bps, violations $\le1$~bp, width $\le30$~bps. & Policy now beats FD by \V{r.ownfd.new}~bps. Three seeds, spread \V{r.sd.new}~bps, worst dominance \V{r.domworst}~bps, widths \V{r.wmin}--\V{r.wmax}~bps. & \stP \\ \addlinespace
+R1-M7 & Double ageing in the forward balance. Exact hazard and cash flows, pair bootstrap, $\ge50{,}000$ scenarios, standard error $\le2\%$. & Corrected and unit-tested. 50{,}000 scenarios, standard error \V{s2.fsep}\%. & \stC \\ \addlinespace
+R1-M8 & Variance-swap drift under truncation. Centre the innovation and rerun affected tables. & Innovation centred (Theorem~\ref{thm:cir}) and tested. Legacy stress tables and Figures~\ref{fig:three} and~\ref{fig:six} not rerun. & \stP \\ \addlinespace
+R1-M9 & Costless option, bond and swap trades. Four-leg ledger, independent option marks, $\ge50{,}000$ paths, significant net improvement. & Ledger exact to \V{h.errmax}~bps with 50{,}000 paths. Marks are synthetic. Net improvement is absent: the ranking reverses. & \stP \\ \addlinespace
+R1-M10 & Financial risk used in the RA. Non-financial scenarios, group reconciliation, eligibility assessment. & First two done. Eligibility not assessed and shocks not calibrated. & \stP \\ \addlinespace
+R1-M11 & Importance-sampling errors not comparable. $\ge32$ scrambles, equal-budget comparator, $\ge100$ coverage repetitions. & First two done. No coverage study. & \stP \\ \addlinespace
+R1-M12 & Nested Monte Carlo benchmark not reproducible. Explicit method in all runs and recorded in results. & Runner corrected. Stored results predate the fix and do not record the method. & \stP \\ \addlinespace
+R1-M13 & Greeks inconsistent with clamped prices; zero-mortality tail slope. Bump tests and tail continuity. & Clamped Greeks corrected and tested. The baseline keeps the zero-mortality slope (Theorem~\ref{thm:slope}). & \stP \\ \addlinespace
+R1-M14 & Documentation drift. No mismatch, tested generation, manifest for every result. & This report is generated from JSON with assertions. Other documents are handled separately. Legacy metrics have no manifest. & \stP \\ \midrule
+R1-m1 & Unsupported FD order. Five levels, separate axes, final two steps below 0.05~bps. & Five levels and four axis studies. Final two steps are \V{fd.step4} and \V{fd.step5}~bps. & \stP \\ \addlinespace
+R1-m2 & Repeated selection in policy refinement. Untouched test pool, $\ge5$ seeds. & Test pool added to the code. The stored operator predates it. One seed. & \stP \\ \addlinespace
+R1-m3 & Single-precision parity unmeasured. Price and tail gates, Greek errors reported. & Price error \V{fp.max}~bps, within gate. Greek errors not reported. & \stP \\ \addlinespace
+R1-m4 & Shape sampling skipped the boundary layer. Include it and publish a three-seed ablation. & Included, with one trade-off study (Table~\ref{tab:pilot}), not three seeds. & \stP \\ \addlinespace
+R1-m5 & Calibration parity narrow and inconsistent. Matched yields, five regimes, 35 quotes, bias $\le2$~bps. & Design met. Two regimes exceed the bias gate. & \stP \\ \addlinespace
+R1-m6 & Exact curve fit disconnected from pricing. Integrate it or restrict the claim. & Claim restricted to a standalone demonstrator. & \stC \\ \addlinespace
+R1-m7 & Ablations confound architecture, size and solver. $\ge5$ seeds, matched designs, all ten years. & Unchanged. & \stO \\ \addlinespace
+R1-m8 & Two-standard-error rule used as a verdict. $\ge10$ designs with Holm correction. & Bonferroni note added. Still one design. & \stO \\ \addlinespace
+R1-m9 & Misleading labels in Figure~\ref{fig:eight}. Correct directions, populations and references. & Corrected and checked against JSON. Embedded titles of Figures~\ref{fig:one} and~\ref{fig:five} are qualified in captions. & \stC \\ \addlinespace
+R1-m10 & Silent fallbacks. No unreported discards, full failure-injection tests. & Unknown arguments fail and non-finite values are counted and logged. Test completeness not demonstrated. & \stP \\ \addlinespace
+R1-m11 & Environment and artefact protection. Exact lock, hashes for all runs, overwrite test. & Hashes and versions recorded. Version range instead of a lock, and a modified working tree. & \stP \\ \addlinespace
+R1-m12 & Convergence taken as accuracy. Reprice twelve roots within 5~bps, sensitivities within 2\%, boundary over five seeds. & Sensitivities pass. \V{fee.n5}/12 roots exceed 5~bps. Boundary uses one seed. & \stP \\
+\end{longtable}}
+
+\subsection{Reproducibility}
+
+\begin{table}[H]\centering\small
+\caption{Run manifest recorded in the metric files.}\label{tab:manifest}
+\Tab{manifest}
+\end{table}
+Two limits apply. First, the manifests record a \emph{modified working tree}, so the commit identifier alone does not identify the code that ran. Second, the \texttt{standard} preset in the training script now holds the stronger shape settings of Table~\ref{tab:pilot}, which were not adopted. Rerunning it would not reproduce the plain checkpoints in this report. Their settings are stored with the results.
+
+The development log records \V{tests} unit tests passing after the Round~1 corrections. That run was not repeated for this report. All numbers and tables here are generated from JSON by \texttt{scripts/build\_report\_tables.py}, which recomputes stored aggregates where possible and stops on a missing or non-finite value.
+
+\subsection{Open limitations}
+
+\begin{enumerate}
+\item \textbf{Shape restrictions.} Every plain checkpoint fails. Structurally convex or monotone networks, or a depleted-corner solution as in Theorem~\ref{thm:depleted}, are the natural next steps.
+\item \textbf{Seed uncertainty.} Three seeds are too few. Studies with ten seeds are needed for the plain, ratchet and parametric models.
+\item \textbf{Discretisation error of the upper estimate.} No conservative envelope exists, and measured shifts exceed the project gates.
+\item \textbf{Operator underpricing.} \V{own.nb} contracts have familywise-significant errors. The operator needs refitting and more than one test design.
+\item \textbf{Ratchet dominance.} \V{r.domtot} of \V{r.domgrid} grid points violate a theorem. A network for the nonnegative difference $V_R-V_P$ would remove the defect by construction.
+\item \textbf{Hedging.} The straddle uses synthetic marks, its roll schedule was not optimised, and legacy first-order tables must be rerun.
+\item \textbf{Data and scope.} All market data are synthetic. Policyholders act optimally except in one behavioural experiment. Expenses, credit risk, fund basis risk and real-world dynamics are absent.
+\end{enumerate}
+
+\subsection{Conclusion}
+
+Second-order training of small networks prices the plain GMWB to within a few basis points of a 2D reference and gives narrow sampling intervals in higher dimensions for the primary seed. The most useful result is structural: solving the depleted account exactly repaired the ratchet policy. The most useful negative results are that full transaction costs reverse the benefit of a $\Gamma$ hedge, and that small residuals coexist with widespread shape violations. With \V{reg.O} objections open and \V{reg.P} only partly resolved, the framework should remain a research tool.
+
+%======================================================================
+\appendix
+\section{Pointwise intervals for the 60 unseen contracts}\label{app:certs}
+\begin{table}[H]\centering\footnotesize
+\setlength{\tabcolsep}{3.4pt}
+\caption{Operator version 4 price, lower and upper estimates and 95\% width W (bps) for each contract. ``lo'' and ``hi'' mark prices below or above the sampling interval. Values are rounded to four decimals; the flags use full precision.}\label{tab:certs}
+\Tab{certs}
+\end{table}
+
+\begin{thebibliography}{99}\small
+\setlength{\itemsep}{1.5pt}
+\bibitem{brigo} D.~Brigo and F.~Mercurio. \emph{Interest Rate Models: Theory and Practice}. 2nd ed., Springer, 2006.
+\bibitem{bss} D.~B.~Brown, J.~E.~Smith and P.~Sun. Information relaxations and duality in stochastic dynamic programs. \emph{Operations Research}, 58(4):785--801, 2010.
+\bibitem{chen} Z.~Chen and P.~A.~Forsyth. A numerical scheme for the impulse control formulation for pricing variable annuities with a guaranteed minimum withdrawal benefit (GMWB). \emph{Numerische Mathematik}, 109(4):535--569, 2008.
+\bibitem{dai} M.~Dai, Y.~K.~Kwok and J.~Zong. Guaranteed minimum withdrawal benefit in variable annuities. \emph{Mathematical Finance}, 18(4):595--611, 2008.
+\bibitem{sr262} Board of Governors of the Federal Reserve System. \emph{SR 26-2: Revised Guidance on Model Risk Management}. 17 April 2026. Supersedes SR 11-7 and SR 21-8. \url{https://www.federalreserve.gov/supervisionreg/srletters/SR2602.htm}
+\bibitem{s2} European Parliament and Council. \emph{Directive 2009/138/EC (Solvency II)}, Article 101.
+\bibitem{fritsch} F.~N.~Fritsch and R.~E.~Carlson. Monotone piecewise cubic interpolation. \emph{SIAM Journal on Numerical Analysis}, 17(2):238--246, 1980.
+\bibitem{geman} H.~Geman, N.~El~Karoui and J.-C.~Rochet. Changes of num\'eraire, changes of probability measure and option pricing. \emph{Journal of Applied Probability}, 32(2):443--458, 1995.
+\bibitem{grzelak} L.~A.~Grzelak and C.~W.~Oosterlee. On the Heston model with stochastic interest rates. \emph{SIAM Journal on Financial Mathematics}, 2(1):255--286, 2011.
+\bibitem{haughkogan} M.~B.~Haugh and L.~Kogan. Pricing American options: a duality approach. \emph{Operations Research}, 52(2):258--270, 2004.
+\bibitem{heston} S.~L.~Heston. A closed-form solution for options with stochastic volatility with applications to bond and currency options. \emph{Review of Financial Studies}, 6(2):327--343, 1993.
+\bibitem{ifrs17} International Accounting Standards Board. \emph{IFRS 17 Insurance Contracts}, paragraph 37 and Appendix B, paragraphs B86--B92.
+\bibitem{forwardlap} R.~Li et al. A computational framework for neural network-based variational Monte Carlo with Forward Laplacian. \emph{Nature Machine Intelligence}, 6:209--219, 2024.
+\bibitem{lsm} F.~A.~Longstaff and E.~S.~Schwartz. Valuing American options by simulation: a simple least-squares approach. \emph{Review of Financial Studies}, 14(1):113--147, 2001.
+\bibitem{marquardt} D.~W.~Marquardt. An algorithm for least-squares estimation of nonlinear parameters. \emph{Journal of the SIAM}, 11(2):431--441, 1963.
+\bibitem{milevsky} M.~A.~Milevsky and T.~S.~Salisbury. Financial valuation of guaranteed minimum withdrawal benefits. \emph{Insurance: Mathematics and Economics}, 38(1):21--38, 2006.
+\bibitem{film} E.~Perez et al. FiLM: visual reasoning with a general conditioning layer. \emph{AAAI Conference on Artificial Intelligence}, 2018.
+\bibitem{raissi} M.~Raissi, P.~Perdikaris and G.~E.~Karniadakis. Physics-informed neural networks. \emph{Journal of Computational Physics}, 378:686--707, 2019.
+\bibitem{rogers} L.~C.~G.~Rogers. Monte Carlo valuation of American options. \emph{Mathematical Finance}, 12(3):271--286, 2002.
+\bibitem{whalley} A.~E.~Whalley and P.~Wilmott. An asymptotic analysis of an optimal hedging model for option pricing with transaction costs. \emph{Mathematical Finance}, 7(3):307--324, 1997.
+\end{thebibliography}
+\end{document}

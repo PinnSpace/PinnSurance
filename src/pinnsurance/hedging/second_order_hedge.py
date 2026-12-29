@@ -1,9 +1,13 @@
 """Second-order GMWB replication with a locally modelled rolling ATM straddle.
 
-The option is a second-order mark approximation with an exact conditional
-martingale correction, not an exact Heston vanilla repricing. One option can
-span one curvature direction. Its vanna and volga are carried in the gain;
-their residuals are reported when a differentiable liability is supplied.
+The straddle is a synthetic variance/gamma instrument. Its premium is a
+Black-Scholes value at the mean Heston variance, and its P&L is a quadratic
+expansion that is centered by exact conditional moments, so it earns the cash
+rate on average by construction. It is not a fixed-strike option marked to
+independent market quotes, so results exclude smile, skew-repricing and
+quote risk. Outputs label this option_pricing_mode="synthetic_centered_quadratic".
+One option can span one curvature direction. Its vanna and volga are carried in
+the gain; their residuals are reported when a differentiable liability is supplied.
 """
 from __future__ import annotations
 
@@ -16,9 +20,9 @@ import torch
 from scipy.special import ndtr
 
 from pinnsurance.hedging.backtest import (
-    _call_policy_fn, _eval_initial_price, _eval_model_greeks, _sanitize_nonfinite,
-    hw_bond_return_ratio, no_trade_band_equity, summarize_pnl,
-    varswap_innovation, varswap_sensitivity,
+    _call_policy_fn, _censored_normal_mean, _eval_initial_price, _eval_model_greeks,
+    _GreekAudit, _normal_pdf, _sanitize_nonfinite, hw_bond_return_ratio,
+    no_trade_band_equity, summarize_pnl, varswap_innovation, varswap_sensitivity,
 )
 from pinnsurance.sim.paths import simulate_paths
 from pinnsurance.solvers.pino_certificate import FixedParamPINOAdapter, _vector
@@ -27,10 +31,6 @@ from pinnsurance.specs import (
 )
 
 __all__ = ["eval_fl_hessian_greeks", "run_second_order_hedging_backtest"]
-
-
-def _pdf(x):
-    return np.exp(-0.5 * x * x) / math.sqrt(2 * math.pi)
 
 
 def _straddle(w, v, r, tau, p):
@@ -42,7 +42,7 @@ def _straddle(w, v, r, tau, p):
     z = np.sqrt(u * tau)
     d1 = r * tau / z + z / 2
     d2 = d1 - z
-    density = _pdf(d1)
+    density = _normal_pdf(d1)
     delta = 2 * ndtr(d1) - 1
     bond = w * np.exp(-r * tau) * (2 * ndtr(d2) - 1)
     return dict(
@@ -64,16 +64,10 @@ def _variance_terms(v, vn, h, p):
     """
     mu = v + p.kappa_v * (p.theta_v - v) * h
     sd = p.xi * np.sqrt(v * h)
-
-    def positive_mean(m):
-        d = np.divide(m, sd, out=np.zeros_like(m), where=sd > 0)
-        return np.where(sd > 0, m * ndtr(d) + sd * _pdf(d), np.maximum(m, 0)), ndtr(d)
-
-    mean, prob = positive_mean(mu)
-    tilted, _ = positive_mean(mu + p.rho_sv * p.xi * v * h)
-    dv = varswap_innovation(v, vn, h, p) + (mu - mean)
+    mean, prob = _censored_normal_mean(mu, sd)
+    tilted, _ = _censored_normal_mean(mu + p.rho_sv * p.xi * v * h, sd)
     var = sd**2 * prob + mean * (mu - mean)
-    return np.where(sd > 0, dv, 0.0), np.maximum(var, 0), tilted - mean
+    return varswap_innovation(v, vn, h, p), np.maximum(var, 0), tilted - mean
 
 
 def _option_gain(o, w, v, h, stock, cash, rate_gain, terms):
@@ -218,6 +212,11 @@ def run_second_order_hedging_backtest(
     tc_bps: float = 0.0,
     band_scale: float = 0.0,
     full_value_fn: Callable[[float, torch.Tensor], torch.Tensor] | None = None,
+    multi_leg_tc: bool = False,
+    tc_bond_bps: float | None = None,
+    tc_varswap_bps: float | None = None,
+    tc_option_bps: float | None = None,
+    strict_finite: bool = False,
 ) -> dict[str, Any]:
     """Compare DVR and gamma hedges on common paths, in normalized units.
 
@@ -226,6 +225,29 @@ def run_second_order_hedging_backtest(
     applies to equity turnover including inception, excluding liquidation.
     Both strategies use the same band on their respective equity targets,
     scaled by liability curvature because the option strike resets each step.
+
+    By default only equity trades are charged (tc_scope="equity_only").
+    multi_leg_tc=True charges every leg at each rebalance j:
+
+        c_S |dE| + c_B |dB| + c_V |dN| K_v + c_O (|close premium| + |open premium|)
+
+    dE and dB are changes from the drifted dollar positions, and dN K_v is the
+    change in dollar variance exposure of the zero-cost swap. The straddle's
+    strike and tenor reset every step, so the old contract is sold at its
+    closing mark and a new one is bought at its premium. These are separate
+    trades and are not netted. Terminal liquidation is excluded for every leg.
+
+    Unset leg rates default to illustrative institutional half-spreads, not
+    market data: 0.2 tc_bps for bonds, 0.5 tc_bps for variance swaps and
+    2.0 tc_bps for option premium. Explicit leg rates need multi_leg_tc=True.
+    The no-trade band applies to the equity leg only.
+
+    Each summary reports discounted mean costs in bps of A_0 as tc_equity_bps,
+    tc_bond_bps, tc_varswap_bps, tc_option_bps and their sum tc_total_bps
+    (equal to mean_tc_bps). The rates used are in tc_rates_bps.
+
+    The straddle P&L is synthetic (see the module docstring). Non-finite Greeks
+    are zeroed and counted, or raise FloatingPointError if strict_finite=True.
     """
     for x in (bond_maturity, varswap_tenor, option_tenor):
         if not math.isfinite(x) or x <= 0:
@@ -233,6 +255,17 @@ def run_second_order_hedging_backtest(
     for x in (tc_bps, band_scale, h_max):
         if not math.isfinite(x) or x < 0:
             raise ValueError("Costs, band scale and position limit must be finite and nonnegative")
+    leg_rates = dict(bond=tc_bond_bps, varswap=tc_varswap_bps, option=tc_option_bps)
+    if not multi_leg_tc and any(x is not None for x in leg_rates.values()):
+        raise ValueError("Per-leg transaction costs require multi_leg_tc=True")
+    defaults = dict(bond=0.2, varswap=0.5, option=2.0)
+    rates = dict(equity=float(tc_bps))
+    for leg, x in leg_rates.items():
+        rate = (defaults[leg] * tc_bps if multi_leg_tc else 0.0) if x is None else float(x)
+        if not math.isfinite(rate) or rate < 0:
+            raise ValueError("Per-leg transaction costs must be finite and nonnegative")
+        rates[leg] = rate
+    audit = _GreekAudit(strict_finite)
     c = contract or getattr(pinn_model, "contract", GMWBContract())
     p = (hhw_params or getattr(pinn_model, "market_params", None)
          or getattr(pinn_model, "hhw_params", None) or HestonHWParams())
@@ -255,7 +288,7 @@ def run_second_order_hedging_backtest(
         )
         initial_price = float(full_value_fn(0.0, inception).detach().item())
     elif initial_price is None:
-        initial_price = _eval_initial_price(pinn_model, c, p.v0, p.r0)
+        initial_price = _eval_initial_price(pinn_model, c, p.v0, p.r0, audit=audit)
     sim = simulate_paths(
         dim=4, n_paths=n_paths, contract=c, params=p, substeps_per_year=substeps_per_year,
         antithetic=n_paths % 2 == 0, seed=seed, device=device, dtype=torch.float64,
@@ -273,7 +306,9 @@ def run_second_order_hedging_backtest(
     portfolio = np.full((2, n_paths), initial_price, dtype=float)
     ledger = portfolio.copy()
     drifted = np.zeros_like(portfolio)
-    costs = np.zeros_like(portfolio)
+    # Previous bond dollars (drifted), swap notional and closing straddle value.
+    bond_prev, swap_prev, option_prev = (np.zeros_like(portfolio) for _ in range(3))
+    leg_costs = {leg: np.zeros_like(portfolio) for leg in rates}
     residuals = {key: np.zeros(2) for key in ("gamma", "vanna", "volga")}
     observations = 0
     surv = 1.0
@@ -287,15 +322,15 @@ def run_second_order_hedging_backtest(
             x, v, r = w[i], vs[j, i], rs[j, i]
             if full_value_fn is None and compute_fl_cross_greeks:
                 raw = eval_fl_hessian_greeks(pinn_model, t, x, a[i], v, r)
-                g = {key: _sanitize_nonfinite(val, i.size) for key, val in raw.items()}
+                g = {key: _sanitize_nonfinite(val, i.size, audit, key) for key, val in raw.items()}
             elif full_value_fn is None:
-                g = _eval_model_greeks(pinn_model, t, x, a[i], v, r)
+                g = _eval_model_greeks(pinn_model, t, x, a[i], v, r, audit=audit)
             else:
                 from pinnsurance.analysis.higher_greeks import compute_full_hessian_greeks
 
                 state = torch.as_tensor(np.column_stack((x, a[i], v, r)), device=device)
                 raw = compute_full_hessian_greeks(lambda y: full_value_fn(t, y), state, 4)
-                g = {key: _sanitize_nonfinite(val, i.size) for key, val in raw.items()}
+                g = {key: _sanitize_nonfinite(val, i.size, audit, key) for key, val in raw.items()}
             o = _straddle(x, v, r, option_tenor, p)
             units = np.divide(g["gamma"], o["gamma"], out=np.zeros_like(x), where=o["gamma"] > 0)
             per_contract = np.vstack((np.zeros_like(x), np.clip(units, -h_max, h_max)))
@@ -308,8 +343,6 @@ def run_second_order_hedging_backtest(
                 drifted[:, i], surv * x, g["delta"] - per_contract * o["delta"], g["gamma"],
                 tc_bps, band_scale, np.exp(-r * (c.maturity - t)),
             )
-            tc = tc_bps * 1e-4 * np.abs(equity - drifted[:, i])
-            costs[:, i] += discount[i] * tc
             stock = s[j + 1, i] / s[j, i]
             cash = np.exp(r * h)
             bond, duration = hw_bond_return_ratio(r, rs[j + 1, i], h, p, bond_maturity)
@@ -319,12 +352,26 @@ def run_second_order_hedging_backtest(
             swap_gain = swap * kv * terms[0]
             gain = _option_gain(o, x, v, h, stock, cash, (cash - bond) / duration, terms)
             premium = positions * o["price"]
+            traded = dict(equity=np.abs(equity - drifted[:, i]))
+            if multi_leg_tc:
+                traded.update(
+                    bond=np.abs(q - bond_prev[:, i]),
+                    varswap=np.abs(swap - swap_prev[:, i]) * kv,
+                    option=np.abs(option_prev[:, i]) + np.abs(premium),
+                )
+            tc = np.zeros_like(equity)
+            for leg, dollars in traded.items():
+                cost = rates[leg] * 1e-4 * dollars
+                leg_costs[leg][:, i] += discount[i] * cost
+                tc += cost
             drifted[:, i] = equity * stock
             bank = portfolio[:, i] - tc - equity - q - premium
             portfolio[:, i] = (
                 bank * cash + drifted[:, i] + q * bond + swap_gain
                 + positions * (o["price"] * cash + gain)
             )
+            bond_prev[:, i], swap_prev[:, i] = q * bond, swap
+            option_prev[:, i] = positions * (o["price"] * cash + gain)
             # Independent discounted gains ledger, with linear option legs
             # combined analytically to check residual sizing and financing.
             discount[i] /= cash
@@ -362,11 +409,14 @@ def run_second_order_hedging_backtest(
         ledger[:, i] -= discount[i] * payout
 
     pnl = portfolio * discount
+    costs = sum(leg_costs.values())
     error = 1e4 * np.max(np.abs(pnl - (ledger - costs)), axis=1)
     strategies = {}
     for row, name in enumerate(names):
         summary = summarize_pnl(pnl[row], initial_price)
-        summary["mean_tc_bps"] = float(1e4 * costs[row].mean())
+        by_leg = {f"tc_{leg}_bps": float(1e4 * x[row].mean()) for leg, x in leg_costs.items()}
+        total = sum(by_leg.values())
+        summary.update(by_leg, tc_total_bps=total, mean_tc_bps=total)
         summary["max_conservation_err_bps"] = float(error[row])
         for key, totals in residuals.items():
             if key == "gamma" or full_value_fn is not None or compute_fl_cross_greeks:
@@ -376,5 +426,8 @@ def run_second_order_hedging_backtest(
         strategies=strategies, initial_price=initial_price, n_paths=n_paths, seed=seed,
         substeps_per_year=substeps_per_year, bond_maturity=bond_maturity,
         varswap_tenor=varswap_tenor, option_tenor=option_tenor, h_max=h_max,
-        tc_bps=tc_bps, band_scale=band_scale, max_conservation_err_bps=float(error.max()),
+        tc_bps=tc_bps, band_scale=band_scale, tc_rates_bps=rates,
+        tc_scope="four_leg" if multi_leg_tc else "equity_only",
+        option_pricing_mode="synthetic_centered_quadratic",
+        nonfinite_greek_count=audit.count, max_conservation_err_bps=float(error.max()),
     )

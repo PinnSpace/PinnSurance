@@ -1,0 +1,45 @@
+{
+  "device": "cuda",
+  "elapsed_sec": 176.5304840000008,
+  "rows": [
+    {
+      "seed": 2026,
+      "checkpoint": "results\\checkpoints\\fl_ratchet_4d.pt",
+      "n_paths": 300000,
+      "pinn_off": 1.1355696591370688,
+      "pinn_on": 1.1355696591370688,
+      "oos_off": 1.1227283200256797,
+      "oos_on": 1.1272637995370318,
+      "paired_lift_bps": 45.35479511352092,
+      "paired_lift_se_bps": 0.33345426660334154,
+      "pinn_minus_oos_off_bps": 128.41339111389073,
+      "pinn_minus_oos_on_bps": 83.05859600036936
+    },
+    {
+      "seed": 2027,
+      "checkpoint": "results\\checkpoints\\fl_ratchet_4d_s2027.pt",
+      "n_paths": 300000,
+      "pinn_off": 1.1277588975408495,
+      "pinn_on": 1.1277588975408495,
+      "oos_off": 1.1237967258443318,
+      "oos_on": 1.127689727081118,
+      "paired_lift_bps": 38.9300123678622,
+      "paired_lift_se_bps": 0.42163562360695617,
+      "pinn_minus_oos_off_bps": 39.621716965176915,
+      "pinn_minus_oos_on_bps": 0.691704597315379
+    },
+    {
+      "seed": 2028,
+      "checkpoint": "results\\checkpoints\\fl_ratchet_4d_s2028.pt",
+      "n_paths": 300000,
+      "pinn_off": 1.1329247808048026,
+      "pinn_on": 1.1329247808048026,
+      "oos_off": 1.1239337678583043,
+      "oos_on": 1.1280650467400613,
+      "paired_lift_bps": 41.312788817569285,
+      "paired_lift_se_bps": 0.5932269994549431,
+      "pinn_minus_oos_off_bps": 89.91012946498289,
+      "pinn_minus_oos_on_bps": 48.59734064741383
+    }
+  ]
+}

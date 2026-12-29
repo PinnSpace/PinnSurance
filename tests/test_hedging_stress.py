@@ -5,8 +5,13 @@ from __future__ import annotations
 import unittest
 
 import numpy as np
+import torch
 
-from pinnsurance.hedging.backtest import run_4d_hedging_backtest
+from pinnsurance.hedging.backtest import (
+    run_2d_hedging_backtest,
+    run_4d_hedging_backtest,
+    varswap_innovation,
+)
 from pinnsurance.hedging.stress_lab import (
     decompose_hedging_pnl,
     run_5d_hedging_backtest,
@@ -16,6 +21,7 @@ from pinnsurance.hedging.stress_lab import (
 )
 from pinnsurance.models.pino import GMWBPINO
 from pinnsurance.models.qvi_pinn import BackwardQVIPINN
+from pinnsurance.sim.paths import simulate_one_period
 from pinnsurance.specs import (
     DomainBounds,
     GMWBContract,
@@ -624,6 +630,110 @@ class TestHedgingStressLab(unittest.TestCase):
                 np.all(np.isfinite(payload["pnl"])),
                 msg=f"Non-finite PnL with real 5D BackwardQVIPINN in {strat}",
             )
+
+
+class TestVarianceSwapCentering(unittest.TestCase):
+    """The exposed variance is max(Y, 0) for Gaussian Y, so the swap must be centered on E[Y^+]."""
+
+    def test_conditional_mean_by_quadrature(self) -> None:
+        nodes, weights = np.polynomial.legendre.leggauss(64)
+        for xi, h, v0 in ((0.3, 1 / 24, 0.005), (0.6, 1 / 12, 0.005), (0.3, 1 / 24, 0.04), (0.3, 1 / 24, 1e-8)):
+            with self.subTest(xi=xi, h=h, v0=v0):
+                p = HestonHWParams(xi=xi)
+                m = v0 + p.kappa_v * (p.theta_v - v0) * h
+                sd = xi * np.sqrt(v0 * h)
+                split = float(np.clip(-m / sd, -12, 12))
+                mean = legacy = 0.0
+                for lo, hi in ((-12.0, split), (split, 12.0)):
+                    z = 0.5 * (lo + hi + nodes * (hi - lo))
+                    prob = 0.5 * weights * (hi - lo) * np.exp(-0.5 * z**2) / np.sqrt(2 * np.pi)
+                    v_next = np.maximum(m + sd * z, 0.0)
+                    mean += prob @ varswap_innovation(np.full(64, v0), v_next, h, p)
+                    legacy += prob @ (v_next - m)
+                self.assertLess(abs(mean), 1e-10)
+                if v0 == 0.005:
+                    self.assertGreater(legacy, 1e-5)  # drift of the previous centering
+
+    def test_conditional_mean_on_simulated_paths(self) -> None:
+        n, h, p = 200_000, 1 / 24, HestonHWParams()
+        ones = torch.ones(n, dtype=torch.float64)
+        for v0 in (0.005, 0.04):
+            v_next = simulate_one_period(
+                dim=4, w=ones, a=ones, t_start=0.0, dt=h, params=p, v=v0 * ones, n_substeps=1,
+                antithetic=False, seed=11, device="cpu", dtype=torch.float64,
+            )["v"].numpy()
+            innov = varswap_innovation(np.full(n, v0), v_next, h, p)
+            se = innov.std(ddof=1) / np.sqrt(n)
+            self.assertLess(abs(innov.mean()), 3 * se)
+            if v0 == 0.005:
+                legacy = v_next.mean() - (v0 + p.kappa_v * (p.theta_v - v0) * h)
+                self.assertGreater(legacy, 3 * se)  # the previous centering fails the same gate
+
+    def test_degenerate_variance(self) -> None:
+        h, p = 1 / 24, HestonHWParams()
+        # v = 0 hides a possibly negative raw variance: no innovation can be inferred.
+        np.testing.assert_array_equal(
+            varswap_innovation(np.zeros(3), np.array([0.0, 0.001, 0.003]), h, p), 0.0
+        )
+        with np.errstate(all="raise", under="ignore"):
+            tiny = np.array([1e-300, 1e-30, 1e-12])
+            drift = tiny + p.kappa_v * (p.theta_v - tiny) * h
+            np.testing.assert_allclose(varswap_innovation(tiny, drift, h, p), 0.0, atol=1e-15)
+            flat = HestonHWParams(xi=0.0)
+            np.testing.assert_array_equal(varswap_innovation(np.array([0.05]), np.array([0.049]), h, flat), 0.0)
+
+
+def _with_nans(model, bad):
+    """Set the first ``bad[key]`` entries of each named output to NaN at t = 0."""
+    evaluate = model.eval_value_and_greeks
+
+    def patched(t, *args, **kwargs):
+        out = {key: None if x is None else np.array(x) for key, x in evaluate(t, *args, **kwargs).items()}
+        if t == 0.0 and len(out["delta"]) > 1:  # skip the single-point initial valuation
+            for key, count in bad.items():
+                out[key][:count] = np.nan
+        return out
+
+    model.eval_value_and_greeks = patched
+    return model
+
+
+class TestNonfiniteGreeks(unittest.TestCase):
+    def test_counts_and_strict_mode(self) -> None:
+        c, p, mort = GMWBContract(maturity=2.0, n_periods=2), HestonHWParams(), MortalityParams()
+        opts = dict(n_paths=12, substeps_per_year=3, device="cpu")
+        frontier = dict(n_paths=12, substeps_list=(3, 4), device="cpu")
+        bad = {"delta": 2, "vega_v": 1}
+        cases = (
+            (run_4d_hedging_backtest, lambda: _Dummy4DStressPINN(c, p), opts, 3),
+            (decompose_hedging_pnl, lambda: _Dummy4DStressPINN(c, p), opts, 3),
+            (run_hedging_efficiency_frontier, lambda: _Dummy4DStressPINN(c, p), frontier, 2 * 3),
+            (run_misspecification_stress, lambda: _Dummy4DStressPINN(c, p), opts, 4 * 3),
+            (run_5d_hedging_backtest, lambda: _Dummy5DMortalityPINN(c, p, mort), opts, 3),
+            # The PINO engine also evaluates the whole book once for its initial value.
+            (run_pino_portfolio_hedging, lambda: _DummyPortfolioPINO(c, p), dict(opts, n_policies=3), 2 * 3),
+        )
+        for engine, build, kwargs, expected in cases:
+            with self.subTest(engine=engine.__name__):
+                self.assertEqual(engine(build(), **kwargs, strict_finite=True)["nonfinite_greek_count"], 0)
+                res = engine(_with_nans(build(), bad), **kwargs)
+                self.assertEqual(res["nonfinite_greek_count"], expected)
+                with self.assertRaisesRegex(FloatingPointError, "delta"):
+                    engine(_with_nans(build(), bad), **kwargs, strict_finite=True)
+
+    def test_2d_backtest(self) -> None:
+        class Solver:
+            contract = GMWBContract(maturity=1.0, n_periods=1)
+
+            def eval_value_and_greeks(self, t, w, a, side="plus"):
+                gamma = np.zeros_like(w)
+                gamma[-1] = np.inf if t > 0 else 0.0
+                return w, np.ones_like(w), gamma
+
+        opts = dict(n_paths=6, substeps_per_year=4, device="cpu")
+        self.assertEqual(run_2d_hedging_backtest(Solver(), **opts)["nonfinite_greek_count"], 3)
+        with self.assertRaisesRegex(FloatingPointError, "gamma"):
+            run_2d_hedging_backtest(Solver(), strict_finite=True, **opts)
 
 
 if __name__ == "__main__":

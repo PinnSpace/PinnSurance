@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import math
+from contextlib import contextmanager, nullcontext
 from copy import deepcopy
 from inspect import Parameter, signature
 from typing import Any
@@ -96,9 +97,24 @@ def sample_on_policy_trajectories(
     return paths
 
 
+# Keeps the untouched test streams away from the training and validation seeds.
+_TEST_SEED_OFFSET = 99_991
+
+
+@contextmanager
+def _shared_continuation(model, continuation):
+    """Make ``model`` reuse one frozen next-period continuation while a pool is built."""
+    model._continuation = lambda k: continuation
+    try:
+        yield
+    finally:
+        del model._continuation
+
+
 @torch.no_grad()
 def _mixed_pool(model, k, paths, sizes, fraction, seed, *, n_gamma: int = 41,
-                refine_steps: int = 0, w_no_arb: float = 0., n_no_arb: int | None = None):
+                refine_steps: int = 0, w_no_arb: float = 0., n_no_arb: int | None = None,
+                continuation=None):
     options = dict(refine_steps=refine_steps, no_arb=w_no_arb > 0, n_no_arb=n_no_arb)
     # Minimal providers may only accept the original positional arguments.
     params = signature(model._make_pool).parameters
@@ -131,7 +147,7 @@ def _mixed_pool(model, k, paths, sizes, fraction, seed, *, n_gamma: int = 41,
     term = mix(pool.term, paths["terminal"])
     if k < model.contract.n_periods and term is not pool.term:
         psi = term[:, 5:]
-        args = (model._continuation(k), *term[:, 1:5].unbind(1), psi, model.contract.dt, n_gamma)
+        args = (continuation or model._continuation(k), *term[:, 1:5].unbind(1), psi, model.contract.dt, n_gamma)
         value = (_impulse(*args, refine_steps) if refine_steps else apply_impulse_operator_pino(*args))[0]
         base = model.period_nets[str(k)].baseline(*term[:, :5].unbind(1), psi)
         pool = pool._replace(term=term, target=value - base.reshape(-1))
@@ -142,7 +158,7 @@ def polish_pino_on_policy_trajectories(
     model, *, n_paths=2048, polish_steps=10, n_pde=1024, n_term=1024, n_bc=96,
     on_policy_fraction=0.5, solver="auto", seed=2026, n_gamma: int = 41, refine_steps: int = 0,
     w_no_arb: float = 0., n_no_arb: int | None = None, geodesic: bool = False,
-    w_term=25., w_w0=2., w_wmax=1., w_a0=10., w_zero=20.,
+    w_term=25., w_w0=2., w_wmax=1., w_a0=10., w_zero=20., n_test_paths: int | None = None,
 ) -> dict[str, Any]:
     """Refine in place and return held-out metrics under result['periods'][k].
 
@@ -150,9 +166,16 @@ def polish_pino_on_policy_trajectories(
     validation paths, filling empty strata from global Sobol rows. Both pools
     use the best retained next-period continuation. Maturity has no impulse
     defect because the model enforces its payoff analytically.
+
+    The validation pool selects the retained iterate, so its improvement is
+    optimistic. A third pool, on independent paths seeded with seed + 99991, is
+    evaluated once before and once after each period's polish and never affects
+    selection. n_test_paths defaults to 16384, or 8 * n_paths for smaller runs.
     """
     sizes = n_pde, n_term, n_bc
-    if min(*sizes, n_paths) < 1 or polish_steps < 0 or not 0 <= on_policy_fraction <= 1:
+    if n_test_paths is None:
+        n_test_paths = min(16_384, 8 * n_paths)
+    if min(*sizes, n_paths, n_test_paths) < 1 or polish_steps < 0 or not 0 <= on_policy_fraction <= 1:
         raise ValueError("Expected positive sizes, nonnegative steps and fraction in [0,1]")
     _check_lm_options(refine_steps, solver)
     n_arb = _arb_count(n_pde, n_no_arb)
@@ -164,21 +187,28 @@ def polish_pino_on_policy_trajectories(
     policy = dict(n_gamma=n_gamma, refine_steps=refine_steps)
     train, valid = (sample_on_policy_trajectories(model, n_paths, seed=seed+i, **policy)
                     if on_policy_fraction else {} for i in range(2))
+    test_seed = seed + _TEST_SEED_OFFSET
+    test = sample_on_policy_trajectories(model, n_test_paths, seed=test_seed, **policy) if on_policy_fraction else {}
     periods = {}
     m = model.contract.n_periods
     for k in range(m, 0, -1):
         net = model.period_nets[str(k)]
-        pool, held = (_mixed_pool(model, k, paths.get(k), sizes, on_policy_fraction, seed+4*k+i,
-                                  w_no_arb=w_no_arb, n_no_arb=n_no_arb, **policy)
-                      for i, paths in ((0, train), (2, valid)))
+        options = dict(w_no_arb=w_no_arb, n_no_arb=n_no_arb, **policy)
+        frozen = model._continuation(k) if k < m else None
+        pool = _mixed_pool(model, k, train.get(k), sizes, on_policy_fraction, seed+4*k, **options)
+        held = _mixed_pool(model, k, valid.get(k), sizes, on_policy_fraction, seed+4*k+2,
+                           continuation=frozen, **options)
+        with _shared_continuation(model, frozen) if k < m else nullcontext():
+            untouched = _mixed_pool(model, k, test.get(k), sizes, on_policy_fraction, test_seed+4*k,
+                                    continuation=frozen, **options)
 
         @torch.no_grad()
-        def validate():
-            return sum(z.square().mean() for z in model._weighted(k, held, weights).values()).item()
+        def validate(data=held):
+            return sum(z.square().mean() for z in model._weighted(k, data, weights).values()).item()
 
         @torch.no_grad()
-        def rmse():
-            errors = model._errors(k, held)
+        def rmse(data=held):
+            errors = model._errors(k, data)
             pde = errors["interior"].square().mean().sqrt().item()
             term = errors["terminal"].square().mean().sqrt().item() if "terminal" in errors else 0.
             return pde, term
@@ -189,6 +219,7 @@ def polish_pino_on_policy_trajectories(
                                     jacobian="layerwise", solve_dtype=torch.float64, geodesic=geodesic)
         before = best = validate()
         pde_before, term_before = rmse()
+        pre_test, pre_test_pde = validate(untouched), rmse(untouched)[0]
         state = deepcopy(net.state_dict())
         rejected = 0
         try:
@@ -206,8 +237,12 @@ def polish_pino_on_policy_trajectories(
         finally:
             net.load_state_dict(state)
         pde_after, term_after = rmse() if best < before else (pde_before, term_before)
+        post_test, post_test_pde = validate(untouched), rmse(untouched)[0]
         periods[k] = dict(before_loss=before, after_loss=best,
                           accepted=best < before, jacobian=opt.jacobian, solver=method,
                           pde_rmse_before=pde_before, pde_rmse_after=pde_after,
-                          term_rmse_before=term_before, term_rmse_after=term_after)
-    return {"periods": periods}
+                          term_rmse_before=term_before, term_rmse_after=term_after,
+                          pre_test_loss=pre_test, post_test_loss=post_test,
+                          test_loss_ratio=post_test / pre_test if pre_test else 1.,
+                          pre_test_pde_rmse=pre_test_pde, post_test_pde_rmse=post_test_pde)
+    return {"periods": periods, "n_test_paths": n_test_paths, "test_seed": test_seed}

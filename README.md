@@ -2,9 +2,15 @@
 
 **Physics-Informed Neural Networks (QVI-PINN) and Parametric Neural Operators (PINO) for High-Dimensional Variable Annuities with Guaranteed Minimum Withdrawal Benefits (GMWB)**
 
-PinnSurance solves the discrete-withdrawal Hamilton–Jacobi–Bellman / Quasi-Variational Inequality (HJB–QVI) for GMWB contracts under **2D Black–Scholes**, **4D Heston + Hull–White** and **5D + CIR stochastic mortality**, and learns a **10D parametric pricing operator** over contract terms. Around the solvers it provides primal–dual bounds, dynamic hedging, ratchet and lifetime (GLWB) products, market calibration, SR 11-7 validation, IFRS 17 valuation and Solvency II stress testing.
+PinnSurance solves the discrete-withdrawal Hamilton–Jacobi–Bellman / Quasi-Variational Inequality (HJB–QVI) for GMWB contracts under **2D Black–Scholes**, **4D Heston + Hull–White** and **5D + CIR stochastic mortality**, and learns a **10D parametric pricing operator** over contract terms. Around the solvers it provides primal–dual brackets, dynamic hedging, ratchet and lifetime (GLWB) products, market calibration, SR 26-2 shape and residual diagnostics, IFRS 17 valuation and Solvency II stress testing. It is a research code base: every known failure is listed below.
 
-> **Interactive dashboard:** open **[results/dashboard/pinnsurance_dashboard.html](results/dashboard/pinnsurance_dashboard.html)** in any browser. It is self-contained and works offline.
+| Read more | Content |
+|---|---|
+| [docs/pinnsurance_report.pdf](docs/pinnsurance_report.pdf) ([docs/pinnsurance_report.tex](docs/pinnsurance_report.tex)) | Technical report |
+| [docs/methodology.md](docs/methodology.md) | Numerical methods and full results |
+| [docs/theory_derivations.md](docs/theory_derivations.md) | 15 theorems with proofs, including what the dual brackets do *not* prove |
+| [docs/v3_audit_report.md](docs/v3_audit_report.md) | Historical v3 audit, unchanged |
+| [results/dashboard/pinnsurance_dashboard.html](results/dashboard/pinnsurance_dashboard.html) | Interactive dashboard. Self-contained, works offline |
 
 ---
 
@@ -12,27 +18,30 @@ PinnSurance solves the discrete-withdrawal Hamilton–Jacobi–Bellman / Quasi-V
 
 ### Before and After
 
-| Result | Before | After (v4) | Caveat |
+| Result | Before | Current | Caveat |
 |---|---:|---:|---|
-| 2D surface error vs FD, median / max (bps) | 3.29 / 44.08 (v1) | **2.15 / 16.85** | One seed |
-| Primal–dual 95% width, 2D / 4D / 5D (bps) | 28.1 / 86.2 / 109.1 (v2) | **15.1 / 20.8 / 20.1** | 4D and 5D network prices fall below their intervals |
-| PINO RMSE on 20 unseen contracts (bps) | 42.3 (v2), 38.8 (v3) | **28.5** | Gain is significant vs v3, not vs v2 |
-| PINO parameters per period | 286,561 (v2, v3) | **7,226** | 39.7× fewer |
-| `10M` Solvency II valuations (s) | 1.293 (v2) | **0.216** | FP32 inference |
-| 99.5% VaR / ES standard error | Plain MC, same budget | **5.06× / 9.04× smaller** | QMC + importance sampling |
+| Sampling-only 95% bracket width, 2D / 4D / 5D (bps) | 28.1 / 86.2 / 109.1 (v2) | **17.2 / 17.1 / 20.2** | All 3 primary-seed prices are inside. High budget: 14.93 / 14.21 / 20.02 |
+| 2D surface error vs FD, median / max (bps) | 3.29 / 44.08 (Adam v1) | 5.795 / 36.147 | **Median is worse**, max is better. 3-seed median 4.38 ± 1.57 |
+| 4D ratchet PINN price − own-policy value (bps) | +84.7 ± 45.2 | **+30.7 ± 11.8** | Inside the bracket on 3/3 seeds, still biased high |
+| 4D ratchet own policy − 2D-FD policy (bps) | -29.7 | **+12.7** | Beats the FD policy on 3/3 seeds |
+| PINO RMSE on 60 unseen contracts (bps) | 40.9 (v2), 36.3 (v3) | **32.8** | Not significant after correction for multiple comparisons |
+| PINO contracts with an aligned dual certificate | 3 (stale) | **60 / 60** | Price inside its interval on only 65% |
+| `10M` portfolio valuations (s) | 1.293 (v2) | **0.216** | FP32 inference, max price error `0.0237 bps` vs FP64 |
 
 ### What Does Not Work Yet
 
-- **The 5D network price is too low** by `19.7 bps` relative to its 95% lower limit; the 4D price misses by `0.2 bps`.
-- **The 4D ratchet network price is biased high** and varies by seed: `1.13208 ± 0.00397` against a best lower bound of `1.12658 ± 0.00013`. On seed `2026` it lies above its dual interval.
-- **All three LM models `FAIL` the strict SR 11-7 no-arbitrage check.**
-- **PINO v3 is statistically indistinguishable from v2.** One of three PINO v4 dual certificates excludes the network price.
-- **Most v4 results use one training seed.** Only the ratchet study uses three.
+- **All nine plain LM checkpoints fail the shape gate** of the SR 26-2 style sweep, in 107 to 118 of 118 slices. All nine pass the PDE residual gate.
+- **Seed sensitivity is real.** Three of the six non-primary plain prices fall outside the standard bracket. The largest miss is 5D seed `2028`, `13.1 bps` below it.
+- **2D PDE residuals got worse than Adam:** mean RMSE `+13.9%`, maximum `+63.9%`.
+- **The ratchet surface is still below the plain surface at some states:** 93 / 48 / 127 of 2,196 grid points, by up to `69.6 bps`. That is impossible for the true contract.
+- **PINO v4 prices 15 of 60 contracts more than 2 SE below the value of its own policy** (9 after Bonferroni).
+- **The gamma leg does not survive trading costs.** With all four legs charged at a 10 bps base rate, it raises hedging RMSE from `104.2` to `142.7 bps` in 4D.
+- **The default preset does not reproduce the plain 2D/4D/5D results.** See [the reproduction note](#reproducing-the-plain-2d4d5d-results).
 
 ### Results Carried Over from v1/v2
 
-- **Solvency II:** `500,000,000` streaming valuations in `67.96 s` cut the 99.5% VaR SCR bootstrap SE by `91.7%`. The 1-year forward BOF SCR is `$274,995` (`26.74%` of AUM).
-- **Hedging:** self-financing 4D delta–vega–rho hedging reduces P&L std by `93.5%` vs the passive fund. Under `15 bps` costs, `24` rebalances per year is the best of the tested frequencies.
+- **Solvency II:** `500,000,000` streaming valuations in `67.96 s` cut the bootstrap SE of the 99.5% VaR SCR by `91.7%`.
+- **Hedging (2D FD / 4D):** self-financing 4D delta–vega–rho hedging reduces P&L std by `93.5%` vs the passive fund. This run predates the variance-swap fix described [below](#v1v2-core-empirical-results---mode-standard).
 - **Products and behavior (2D FD / 4D LSM):** the annual ratchet adds `+1033.0 bps` to the plain GMWB. The dynamic lapse risk charge is `+78.1 bps`.
 
 ### Version Guide
@@ -41,8 +50,10 @@ PinnSurance solves the discrete-withdrawal Hamilton–Jacobi–Bellman / Quasi-V
 |---|---|---|
 | **v1** | Adam QVI-PINN in 2D / 4D / 5D | [results/metrics.json](results/metrics.json) |
 | **v2** | Adam FiLM-PINO, nested-MC dual bounds, stress labs, 2D ratchet/GLWB | [results/metrics.json](results/metrics.json), [results/upgrades_metrics.json](results/upgrades_metrics.json) |
-| **v3** | `fltorch` LM training, PINO LM polish, calibration, SR 11-7, IFRS 17 | [results/fltorch_metrics.json](results/fltorch_metrics.json) |
-| **v4** | Audit fixes, Itô dual bounds, direct-LM PINO, 3-seed ratchet, second-order hedging, fair-fee frontier | [results/fltorch_metrics.json](results/fltorch_metrics.json), [results/v3_modules_metrics.json](results/v3_modules_metrics.json) |
+| **v3** | `fltorch` LM training, PINO LM polish, calibration, PDE diagnostics, IFRS 17 | [results/fltorch_metrics.json](results/fltorch_metrics.json) |
+| **v4** | Itô dual brackets, direct-LM PINO, second-order hedging, fair-fee frontier | [results/fltorch_metrics.json](results/fltorch_metrics.json) |
+| **v4, Phase 3** | 3-seed plain PINNs with a shape penalty, exact depleted-account recursion for the ratchet, 60 PINO certificates, four-leg costs, corrected 1-year forward run, SR 26-2 sweep | [results/fltorch_metrics.json](results/fltorch_metrics.json), [results/v3_modules_metrics.json](results/v3_modules_metrics.json) |
+| **Experiments** | Dual-gap study, shape-penalty pilot, ratchet counterfactual | [results_exp_gap/](results_exp_gap/gap_tightening_metrics.json), [results_exp_plain/](results_exp_plain/plain_pilot_comparison.json), [results_exp_ratchet/](results_exp_ratchet/frozen_counterfactual_300k.json) |
 
 ---
 
@@ -57,18 +68,18 @@ flowchart LR
         MC["lsm.py & nested_mc.py<br/>2D / 4D / 5D GPU Baselines<br/>Control-Randomized LSM & NMC"]
         PINN["qvi_pinn.py<br/>2D / 4D / 5D Put-Baseline<br/>Residual SiLU + CUDA Graphs"]
         PINO["pino.py & pino_v4.py<br/>10D FiLM-PINO v2/v3 (Adam, LM polish)<br/>& FLParametricPINO v4 (direct LM)"]
-        FL["fl_qvi_pinn.py & fl_ratchet_pinn.py<br/>fltorch FP64 LM<br/>2D / 4D / 5D & Ratchet GMWB"]
-        Dual["dual_bounds.py, ratchet_dual.py<br/>& pino_certificate.py<br/>Nested-MC & Ito Dual Bounds"]
+        FL["fl_qvi_pinn.py & fl_ratchet_pinn.py<br/>fltorch FP64 LM, shape penalty,<br/>2D / 4D / 5D & Ratchet with exact depleted DP"]
+        Dual["dual_bounds.py, ratchet_dual.py<br/>& pino_certificate.py<br/>Nested-MC & Ito Dual Brackets<br/>(sampling error only)"]
     end
 
     subgraph Risk["Risk, Hedging & Actuarial Engines"]
-        Hedge["backtest.py, stress_lab.py & second_order_hedge.py<br/>Self-Financing 2D/4D/5D/PINO Hedging,<br/>TC Frontier, No-Trade Bands & Gamma Leg"]
+        Hedge["backtest.py, stress_lab.py & second_order_hedge.py<br/>Self-Financing 2D/4D/5D/PINO Hedging,<br/>TC Frontier, No-Trade Bands &<br/>Gamma Leg with Four-Leg Costs"]
         S2["solvency2.py<br/>500M Streaming SCR, 1-Yr Forward BOF,<br/>Factor Attribution, Heatmap & QMC+IS"]
         Sens["sensitivity.py<br/>rho_vr Sweep, Age-65 Longevity Bridge<br/>& Behavioral Lapse Spectrum"]
-        V3["Extended Modules<br/>market_calibrator.py, yield_curve_hw.py,<br/>higher_greeks.py (SR 11-7), ifrs17.py, fair_fee_surface.py,<br/>free_boundary.py & fltorch_ablation.py"]
+        V3["Extended Modules<br/>market_calibrator.py, yield_curve_hw.py,<br/>higher_greeks.py (SR 26-2), ifrs17.py, fair_fee_surface.py,<br/>free_boundary.py & fltorch_ablation.py"]
     end
 
-    subgraph Outputs["Publication Reports & Interactive UI"]
+    subgraph Outputs["Reports & Interactive UI"]
         Report["generate_report.py, plots.py,<br/>plots_extended.py & plots_fltorch.py (Fig 1-8, CSV, MD)"]
         Dash["dashboard.py<br/>Self-Contained Offline HTML5 Dashboard"]
     end
@@ -132,19 +143,23 @@ with default contract maturity $T = 10$ years, $M = 10$ annual anniversaries ($\
   $$\psi = (\alpha, g, \kappa, x_0, \rho_{Sv}) \in [0.005, 0.030] \times [0.05, 0.15] \times [0.05, 0.20] \times [55, 75] \times [-0.85, -0.30],$$
   FiLM-PINO v2 is trained with scrambled 10D Sobol QMC sampling (with face/kink warps), 2-pass Residual-based Adaptive Distribution (RAD) collocation refresh, and CUDA-graph-compatible Exponential Moving Average (EMA) weights with monotonic held-out selection.
 
-Complete mathematical derivations—covering Period-$M$ put control variates, Brown–Smith–Sun dual penalties, FiLM-PINO v2 training, Article 101 1-year forward BOF accounting, telescoping Itô/Taylor hedging attribution, Ratchet/GLWB rules, and quantal-response behavioral lapse—are documented in [docs/methodology.md](docs/methodology.md). The v3/v4 methods (Itô dual penalty, direct-LM PINO, hybrid H1-HW calibration, fair-fee and boundary solvers) are covered in the same document.
+Numerical methods, covering Period-$M$ put control variates, Brown–Smith–Sun dual penalties, FiLM-PINO v2 training, Article 101 1-year forward BOF accounting, telescoping Itô/Taylor hedging attribution, Ratchet/GLWB rules, and quantal-response behavioral lapse, are documented in [docs/methodology.md](docs/methodology.md), together with the later methods (Itô dual penalty, direct-LM PINO, exact depleted-account recursion, hybrid H1-HW calibration, fair-fee and boundary solvers). Proofs are in [docs/theory_derivations.md](docs/theory_derivations.md).
 
 ---
 
 ## v1/v2 Core Empirical Results (`--mode standard`)
 
-All core figures below are taken verbatim from [results/metrics.json](results/metrics.json) and [results/tables/summary.md](results/tables/summary.md).
+All core figures below are taken verbatim from [results/metrics.json](results/metrics.json) and [results/tables/summary.md](results/tables/summary.md). They describe the original Adam models and are kept as the baseline.
 
-### Stage 1: 2D Black–Scholes Exact FD Verification
+> **Two later fixes affect the v1/v2 numbers, which have not been re-run.**
+> 1. **Variance-swap hedges** (`pinn_dvr`, `pino_dvr`): the swap was centered on the Euler drift instead of the mean $E[Y^+]$ of the truncated variance step. That gave it a small spurious positive drift. All `dvr` results from v1/v2 are affected, and so is the hedging block of the plain `fltorch` runs.
+> 2. **1-year forward run:** superseded, see [below](#article-101-1-year-forward-evolved-bof-superseded).
+
+### Stage 1: 2D Black–Scholes Verification Against Fine-Grid FD
 
 | Metric / Model | Value (Norm) | Error vs FD (bps) | OOS Lower Bound ± SE |
 |---|---:|---:|---:|
-| `FD2DSolver` (Exact) | 1.02212 | 0.00 | 1.02378 ± 0.00143 |
+| `FD2DSolver` (161×51×40 reference) | 1.02212 | 0.00 | 1.02378 ± 0.00143 |
 | `BackwardQVIPINN-2D` | 1.02115 | 9.70 | 1.02315 ± 0.00146 |
 | `ControlRandomizedLSM-2D` (value-iter reg.) | 1.02977 | 76.43 | 1.02157 ± 0.00136 |
 | Static Guaranteed | 1.01447 | N/A | 1.01700 ± 0.00123 |
@@ -152,7 +167,7 @@ All core figures below are taken verbatim from [results/metrics.json](results/me
 - **2D Surface Error over $(w, a) \in [0, 3] \times [0, 1]$ (`51 × 31` grid):** median **`3.29 bps`**, mean **`4.98 bps`**, max **`44.08 bps`**.
 - **Runtime:** FD `0.50 s`, PINN-2D `51.2 s`, LSM-2D `0.84 s` (total stage `61.8 s`).
 
-![Figure 1: 2D Black-Scholes Exact FD Verification](results/figures/fig1_2d_verification.png)
+![Figure 1: 2D Black-Scholes verification against fine-grid FD](results/figures/fig1_2d_verification.png)
 
 ### Stage 2a & 2b: 4D Heston + Hull–White & 5D CIR Stochastic Mortality Scaling
 
@@ -236,11 +251,11 @@ All upgrade figures below are taken verbatim from [results/upgrades_metrics.json
 
 ### 1. Brown–Smith–Sun Information-Relaxation Primal–Dual Bounds (Nested MC)
 
-> These are the original v2 bounds. The v4 [Itô dual bounds](#2-itô-martingale-dual-bounds-vs-v2-nested-mc-bounds) are much tighter.
+> These are the original v2 brackets, computed with `method="nested_mc"`. The current [Itô dual brackets](#2-itô-dual-brackets-and-discretization-sensitivity) are much tighter.
 
-Using `dual_bounds.py` (`n_outer = 64`, `n_inner = 64` stratified-antithetic Brownian-bridge inner transitions, `51 × 21` PCHIP state grid, `24` substeps/yr; total elapsed **`20.1 s`**), we construct statistical upper bounds $\mathbb{E}[U_0] \ge V_0^*$ paired with independent OOS Monte Carlo lower bounds $\mathbb{E}[L_0] \le V_0^*$. Because `LB` and `UB` are independent unbiased estimators, a slightly negative point gap in 2D (`-7.59 bps`, within `0.5σ` of zero) reflects tight near-zero duality gap. Every v2 model estimate lies inside its 95% interval (`point_in_interval = True` in all four rows), but these intervals are wide. They cover sampling error only, not discretization error.
+Using `dual_bounds.py` (`n_outer = 64`, `n_inner = 64` stratified-antithetic Brownian-bridge inner transitions, `51 × 21` PCHIP state grid, `24` substeps/yr; total elapsed **`20.1 s`**), we pair a dual upper estimate with an independent OOS Monte Carlo lower bound. For the exact pathwise problem the dual value satisfies $\mathbb{E}[U_0] \ge V_0^*$. The numerical version is subject to grid and action-set error. The slightly negative point gap in 2D (`-7.59 bps`) is within `0.5σ` of zero. Every v2 model estimate lies inside its 95% interval (`point_in_interval = True` in all four rows), but these intervals are wide. They are sampling-only numerical primal–dual brackets and do not cover discretization error.
 
-| Model / Dimension | OOS Lower Bound ± SE | Dual Upper Bound ± SE | Point Est. | Point Gap (UB − LB, bps) | 95% Certified CI | 95% CI Width (bps) |
+| Model / Dimension | OOS Lower Bound ± SE | Dual Upper Bound ± SE | Point Est. | Point Gap (UB − LB, bps) | 95% Sampling Interval | 95% Width (bps) |
 |---|---:|---:|---:|---:|---|---:|
 | 2D BS (`pinn_2d`) | 1.02315 ± 0.00146 | 1.02239 ± 0.00036 | 1.02115 | -7.59 ± 15.04 | `[1.02029, 1.02310]` | **28.1** |
 | 2D FD Oracle (`FD2DSolver`) | 1.02315 ± 0.00146 | 1.02281 ± 0.00045 | 1.02211 | -3.42 ± 15.28 | `[1.02029, 1.02369]` | **34.0** |
@@ -283,7 +298,7 @@ Stage elapsed: **`23.9 s`** (`fd_2d_ratchet.py` + `sensitivity.py`).
 - **Dynamic Lapse Risk Charge (Optimal QVI − Static Guaranteed):** **`+78.1 bps`** (`+78.05 bps`).
 - **Rationality Premium vs Bounded-Rationality Logit:** **`+350.4 bps`** (`+350.42 bps`).
 
-![Figure 5: Certified Primal-Dual Bounds, Actuarial Product Ladder & Behavioral Lapse Spectrum](results/figures/fig5_primal_dual_and_behavior.png)
+![Figure 5: Numerical Primal-Dual Brackets, Actuarial Product Ladder & Behavioral Lapse Spectrum](results/figures/fig5_primal_dual_and_behavior.png)
 
 ### 3. Institutional Dynamic Hedging Stress Lab (`stress_lab.py`, elapsed `23.9 s`)
 
@@ -300,7 +315,7 @@ Proportional transaction costs (`tc_eq = tc_bps`, `tc_bond = 0.5 × tc_eq`, `tc_
 
 #### Model-Misspecification Stress Regimes (`800` paths, `24/yr`, base-trained PINN vs realized regimes)
 
-Market-traded bond and variance-swap hedge instruments remain fair $\mathbb{Q}$-martingales under the realized dynamics while the hedger uses misspecified base-trained PINN Greeks and policy:
+Bond hedges are fair $\mathbb{Q}$-martingales under the realized dynamics (the variance swap had the small drift noted above) while the hedger uses misspecified base-trained PINN Greeks and policy:
 
 | Realized Market Regime | `pinn_delta` Std (bps) | `pinn_dvr` Mean (bps) | `pinn_dvr` Std (bps) | `pinn_dvr` RMSE (bps) | `pinn_dvr` CVaR 95% (bps) | `pinn_dvr` Std Red. vs Fund (%) |
 |---|---:|---:|---:|---:|---:|---:|
@@ -325,7 +340,7 @@ Market-traded bond and variance-swap hedge instruments remain fair $\mathbb{Q}$-
 | 20-Policy FiLM-PINO Book | `pino_delta` | +34.1 | 136.7 | 140.7 | 328.5 | 93.6 | 85.2 |
 | 20-Policy FiLM-PINO Book | `pino_dvr` | +36.2 | **80.2** | **87.9** | **137.7** | **96.3** | **91.3** |
 
-#### Exact Telescoping Itô/Taylor P&L Decomposition (`800` paths, `24/yr`, `TC = 5 bps`, 4D `pinn_dvr`)
+#### Telescoping Itô/Taylor P&L Decomposition (`800` paths, `24/yr`, `TC = 5 bps`, 4D `pinn_dvr`)
 
 | P&L Component | Mean (bps) | Std (bps) |
 |---|---:|---:|
@@ -335,7 +350,7 @@ Market-traded bond and variance-swap hedge instruments remain fair $\mathbb{Q}$-
 | Proportional Transaction Costs (`5 bps`) | -35.73 | 14.25 |
 | **Total Discounted Hedging P&L** | **-40.51** | **120.84** |
 
-- **Max Pathwise Conservation Error (`|reconstructed − total_pnl|`):** **`5.70e-11 bps`** (exact floating-point identity across all `800` paths).
+- **Max Pathwise Conservation Error (`|reconstructed − total_pnl|`):** **`5.70e-11 bps`** (floating-point rounding, across all `800` paths).
 
 ![Figure 6: Dynamic Hedging Efficiency Frontier, Misspecification Regimes & Ito P&L Attribution](results/figures/fig6_hedging_frontier_and_attribution.png)
 
@@ -357,9 +372,13 @@ Scaling from `N = 500` to `N = 50,000` scenarios cuts the nonparametric bootstra
 | 25,000 | 250,000,000 | 242,482 | 23.52% | 292,809 | 4,094 |
 | **50,000** | **500,000,000** | **242,242** | **23.50%** | **290,444** | **3,278** |
 
-#### Article 101 1-Year Forward-Evolved BOF (`10,000` Policies × `1,000` Scenarios, `40M` valuations in `8.01 s`)
+#### Article 101 1-Year Forward-Evolved BOF (Superseded)
 
-Evolves each contract across `[0, 1]` under 4D Heston+HW paths with fee decay $e^{-\alpha}$, exact 1-year Gompertz survival, ageing $x_0 \to x_0 + 1$, and optimal Period-2 impulse control (`kinks` mode):
+> **Superseded.** This v2 run aged each policy twice, which raised the mortality hazard by 8.87%, and it paid first-year death benefits at the end of the year. The corrected run is in [Extended Modules §5](#5-solvency-ii-qmc-importance-sampling-forward-run-and-fp32-parity). It uses a different 1,000-policy book, so the dollar amounts cannot be compared directly.
+
+Original setup: `10,000` policies × `1,000` scenarios, `40M` valuations in `8.01 s`.
+
+It evolved each contract across `[0, 1]` under 4D Heston+HW paths with fee decay $e^{-\alpha}$, 1-year Gompertz survival, the erroneous extra ageing $x_0 \to x_0 + 1$, and Period-2 impulse control (`kinks` mode):
 
 - **Base Fund AUM:** `$1,028,287.05` | **Base Contract Value:** `$993,250.36` | **Base Net Liability:** `$-35,036.69`
 - **1-Yr Forward BOF 99.5% VaR SCR:** **`$274,995.40`** (**`26.74%`** of AUM, bootstrap SE `$22,718`)
@@ -384,104 +403,213 @@ Evolves each contract across `[0, 1]` under 4D Heston+HW paths with fee decay $e
 
 ---
 
-## v3 → v4 `fltorch` Second-Order LM Results (`scripts/run_fltorch_benchmarks.py`)
+## Current `fltorch` Second-Order LM Results (`scripts/run_fltorch_benchmarks.py`)
 
-v3 introduced a second training route built on `fltorch 0.4.1`: forward-mode PDE operators with damped Gauss–Newton / Levenberg–Marquardt (LM) optimization in FP64. v4 re-ran all of it on CUDA with new settings, and added a directly trained parametric operator, Itô dual bounds and a three-seed ratchet study. Numbers come from [results/fltorch_metrics.json](results/fltorch_metrics.json) (summary: [results/tables/fltorch_summary.md](results/tables/fltorch_summary.md)). Figures marked *audit* come from the [v3 audit report](docs/v3_audit_report.md) and describe the superseded pre-v4 run. **Everything here is single-seed (`2026`) except the ratchet study (§4).**
+These solvers train with forward-mode PDE operators from `fltorch 0.4.1` and damped Gauss–Newton / Levenberg–Marquardt (LM) steps in FP64. Numbers come from [results/fltorch_metrics.json](results/fltorch_metrics.json) (summary: [results/tables/fltorch_summary.md](results/tables/fltorch_summary.md)). Headline plain results use seed `2026`, and all three training seeds are listed.
 
-### 1. Adam vs `fltorch` FP64 LM QVI-PINN in 2D, 4D and 5D
+**How to read the brackets.** Every interval `[lb_95, ub_95]` below is a **sampling-only numerical primal–dual bracket**. It covers Monte Carlo error. It does not cover time stepping, state-grid interpolation or the finite set of withdrawals, and those errors have no known sign ([Theorem 4](docs/theory_derivations.md#theorem-4-failure-of-a-numerical-upper-envelope-and-gap-decomposition)). `mean_gap_bps` is the mean UB minus the mean LB. `ci95_gap_bps` is the width of the interval.
 
-The v4 configuration is `rwf_mlp + silu + scaling="identity" + w_no_arb=0.0 + refine_steps=6`, with a cross-fitted martingale control variate (CV) on the out-of-sample (OOS) lower bound.
+### 1. Plain QVI-PINNs in 2D, 4D and 5D (Seeds 2026, 2027, 2028)
+
+All three dimensions use a `48 × 3` `rwf_mlp + silu` network per period, with **5,090 / 5,186 / 5,234** parameters in 2D / 4D / 5D. Each LM step sees **9,728 residual rows**: 3,584 interior, 2,048 anniversary, 4 × 256 boundary and 3 × 1,024 shape rows. There are more rows than parameters, so the step uses a direct Cholesky solve. The shape penalty has `w_no_arb=0.05`, `n_no_arb=1,024` and weights `(1.0, 0.5, 6.0)` for Δ, Γ and $V_a$.
 
 | Dimension | Solver | Inception Price | OOS LB ± SE | Mean PDE RMSE | Max PDE RMSE | Train Time (s) |
 |---|---|---:|---:|---:|---:|---:|
 | 2D BS | Adam QVI-PINN (v1) | 1.02115 | 1.02315 ± 0.00146 | 9.71e-04 | 1.47e-03 | 51.2 |
-| 2D BS | `fltorch` FP64 LM (v4) | 1.02205 | 1.02216 ± 0.00025 | 7.46e-04 | 1.22e-03 | 84.1 |
+| 2D BS | `fltorch` FP64 LM (seed 2026) | 1.02207 | 1.02208 ± 0.00026 | 1.11e-03 | 2.42e-03 | 116.3 |
 | 4D Heston+HW | Adam QVI-PINN (v1) | 1.02368 | 1.02489 ± 0.00111 | 2.35e-03 | 3.20e-03 | 104.3 |
-| 4D Heston+HW | `fltorch` FP64 LM (v4) | 1.02577 | 1.02642 ± 0.00032 | 2.05e-03 | 3.20e-03 | 117.5 |
+| 4D Heston+HW | `fltorch` FP64 LM (seed 2026) | 1.02674 | 1.02645 ± 0.00033 | 1.94e-03 | 2.85e-03 | 143.7 |
 | 5D Mortality | Adam QVI-PINN (v1) | 1.02367 | 1.02041 ± 0.00114 | 3.27e-03 | 4.65e-03 | 111.2 |
-| 5D Mortality | `fltorch` FP64 LM (v4) | 1.02129 | 1.02386 ± 0.00031 | 2.50e-03 | 3.36e-03 | 119.8 |
+| 5D Mortality | `fltorch` FP64 LM (seed 2026) | 1.02458 | 1.02360 ± 0.00032 | 2.36e-03 | 3.13e-03 | 142.1 |
 
-2D error against the FD reference:
+2D error against the fine-grid FD reference:
 
-| Metric (bps) | Adam (v1) | `fltorch` LM (v4) |
-|---|---:|---:|
-| Inception error | 9.70 | 0.69 |
-| Surface median | 3.29 | 2.15 |
-| Surface mean | 4.98 | 2.93 |
-| Surface max | 44.08 | 16.85 |
+| Metric (bps) | Adam (v1) | LM, seed 2026 | LM, seed 2027 | LM, seed 2028 | LM, 3-seed mean ± std |
+|---|---:|---:|---:|---:|---:|
+| Inception error | 9.70 | 0.498 | 2.468 | 6.383 | 3.12 ± 3.00 |
+| Surface median | 3.29 | 5.795 | 4.657 | 2.690 | 4.38 ± 1.57 |
+| Surface mean | 4.98 | 7.370 | 6.963 | 3.932 | — |
+| Surface max | 44.08 | 36.147 | 37.487 | 25.726 | — |
 
-Effect of the control variate on the LM policies' lower bounds (`60,000` paths each):
+Every seed, with the position of each price relative to the two seed-2026 brackets of §2:
 
-| Dimension | Raw OOS ± SE | CV-OOS ± SE | Variance Reduction |
-|---|---:|---:|---:|
-| 2D BS | 1.02362 ± 0.00141 | 1.02216 ± 0.00025 | **31.4×** |
-| 4D Heston+HW | 1.02605 ± 0.00116 | 1.02642 ± 0.00032 | **12.8×** |
-| 5D Mortality | 1.02268 ± 0.00110 | 1.02386 ± 0.00031 | **12.9×** |
+| Dimension | Seed | PINN Price | OOS LB ± SE | PINN − OOS (bps) | Mean PDE RMSE | CV Factor | Train (s) | vs standard bracket | vs high-budget bracket |
+|---|---:|---:|---:|---:|---:|---:|---:|---|---|
+| 2D BS | 2026 | 1.02207 | 1.02208 ± 0.00026 | -0.1 | 1.11e-03 | 31.70× | 116.3 | inside | inside |
+| 2D BS | 2027 | 1.02237 | 1.02215 ± 0.00025 | +2.2 | 7.71e-04 | 30.72× | 117.8 | inside | inside |
+| 2D BS | 2028 | 1.02148 | 1.02181 ± 0.00025 | -3.3 | 7.98e-04 | 32.37× | 121.3 | 0.9 bps below | 2.2 bps below |
+| **2D BS** | **mean ± std** | **1.02198 ± 0.00045** | **1.02201 ± 0.00018** |  | 8.92e-04 |  |  |  |  |
+| 4D Heston+HW | 2026 | 1.02674 | 1.02645 ± 0.00033 | +2.9 | 1.94e-03 | 12.39× | 143.7 | inside | inside |
+| 4D Heston+HW | 2027 | 1.02596 | 1.02616 ± 0.00033 | -1.9 | 2.11e-03 | 13.33× | 146.1 | inside | 1.1 bps below |
+| 4D Heston+HW | 2028 | 1.02775 | 1.02570 ± 0.00034 | +20.6 | 2.53e-03 | 14.67× | 149.0 | 2.3 bps above | 2.6 bps above |
+| **4D Heston+HW** | **mean ± std** | **1.02682 ± 0.00090** | **1.02610 ± 0.00038** |  | 2.19e-03 |  |  |  |  |
+| 5D Mortality | 2026 | 1.02458 | 1.02360 ± 0.00032 | +9.8 | 2.36e-03 | 13.59× | 142.1 | inside | inside |
+| 5D Mortality | 2027 | 1.02462 | 1.02347 ± 0.00031 | +11.5 | 2.24e-03 | 12.52× | 142.5 | inside | inside |
+| 5D Mortality | 2028 | 1.02166 | 1.02321 ± 0.00030 | -15.6 | 2.14e-03 | 12.40× | 150.2 | 13.1 bps below | 12.5 bps below |
+| **5D Mortality** | **mean ± std** | **1.02362 ± 0.00170** | **1.02343 ± 0.00020** |  | 2.25e-03 |  |  |  |  |
 
-- **2D accuracy:** the inception error is below the FD reference's own grid error (about `1.5 bps`, *audit*), so it shows agreement to within that error, not that the PINN beats FD. The audited v3 run had a lower surface median (`1.44 bps`) but a higher max (`24.4 bps`).
-- **PDE residuals improve only modestly:** the mean PDE RMSE is `1.3×` / `1.1×` / `1.3×` lower in 2D / 4D / 5D. The 4D max is essentially unchanged.
-- **The smaller standard errors come from the control variate, not from a better policy.** The Adam lower bounds use no control variate.
-- **Not a pure optimizer comparison:** the LM runs also use smaller networks (`48 × 3` in 2D and `64 × 3` in 4D/5D, vs `128 × 4` for Adam), FP64 and different collocation sets. LM also took longer to train in all three dimensions.
+- **2D accuracy is mixed.** The seed-2026 inception error of `0.498 bps` is a favorable draw: seed 2028 misses by `6.38 bps`. The surface median is worse than Adam's on two of three seeds.
+- **2D PDE residuals deteriorated against Adam:** mean RMSE **`+13.9%`** and maximum **`+63.9%`** on seed 2026. In 4D and 5D the mean is `17.3%` and `28.0%` lower.
+- **Policies are more stable than prices.** In 5D the price varies by `±17.0 bps` across seeds, while the policy value varies by `±2.0 bps`.
+- **The small standard errors come from the control variate.** On `60,000` paths it cuts the variance by `31.70×` / `12.39×` / `13.59×` in 2D / 4D / 5D. The Adam bounds do not use it.
+- **This is not a pure optimizer comparison.** Network size, precision and collocation sets differ too, and LM trains for longer.
 
-### 2. Itô Martingale Dual Bounds vs v2 Nested-MC Bounds
+### 2. Itô Dual Brackets and Discretization Sensitivity
 
-v4 replaces the nested-MC penalty with a discrete Itô integral of the model's Greeks (`dual_fl`, `n_outer=256`, `n_inner=0`). Its increments have an exact conditional mean of zero, so no inner simulation is needed.
+The dual penalty is a discrete Itô integral of the model's Greeks, so no nested simulation is needed. Two additions tighten it: **mixed innovations** for the wealth–variance and wealth–rate cross terms, and an **exact lognormal hedge of the last substep** before maturity.
 
-| Dimension | OOS LB ± SE | Dual UB ± SE | LM Price | 95% Interval | v2 Nested-MC Width (bps) | v4 Itô Width (bps) | LM Price Inside |
+Standard budget (`dual_fl`, `60,000` LB paths, `256` outer UB paths in 128 antithetic pairs):
+
+| Dimension | OOS LB ± SE | Dual UB ± SE | LM Price | `[lb_95, ub_95]` | `mean_gap_bps` ± SE | `ci95_gap_bps` | v2 Nested-MC Width (bps) | Price Inside |
+|---|---:|---:|---:|---|---:|---:|---:|:---:|
+| 2D BS | 1.02208 ± 0.00026 | 1.02305 ± 0.00012 | 1.02207 | `[1.02158, 1.02330]` | +9.7 ± 2.9 | **17.2** | 28.1 | Yes |
+| 4D Heston+HW | 1.02645 ± 0.00033 | 1.02724 ± 0.00014 | 1.02674 | `[1.02581, 1.02752]` | +7.9 ± 3.6 | **17.1** | 86.2 | Yes |
+| 5D Mortality | 1.02360 ± 0.00032 | 1.02465 ± 0.00018 | 1.02458 | `[1.02297, 1.02500]` | +10.5 ± 3.7 | **20.2** | 109.1 | Yes |
+
+High budget ([gap_tightening_metrics.json](results_exp_gap/gap_tightening_metrics.json), `600,000` fresh LB paths, `384` outer UB paths):
+
+| Dimension | OOS LB ± SE | Dual UB ± SE | LM Price | `[lb_95, ub_95]` | `mean_gap_bps` ± SE | `ci95_gap_bps` | Price Inside |
 |---|---:|---:|---:|---|---:|---:|:---:|
-| 2D BS | 1.02216 ± 0.00025 | 1.02299 ± 0.00009 | 1.02205 | `[1.02167, 1.02317]` | 28.1 | **15.1** | Yes |
-| 4D Heston+HW | 1.02642 ± 0.00032 | 1.02750 ± 0.00019 | 1.02577 | `[1.02579, 1.02787]` | 86.2 | **20.8** | **No** |
-| 5D Mortality | 1.02386 ± 0.00031 | 1.02485 ± 0.00022 | 1.02129 | `[1.02326, 1.02527]` | 109.1 | **20.1** | **No** |
+| 2D BS | 1.021863 ± 0.000081 | 1.023012 ± 0.000095 | 1.02207 | `[1.02170, 1.02320]` | +11.49 ± 1.25 | **14.93** | Yes |
+| 4D Heston+HW | 1.026274 ± 0.000103 | 1.027246 ± 0.000127 | 1.02674 | `[1.02607, 1.02749]` | +9.71 ± 1.63 | **14.21** | Yes |
+| 5D Mortality | 1.023112 ± 0.000102 | 1.024665 ± 0.000127 | 1.02458 | `[1.02291, 1.02491]` | +15.52 ± 1.63 | **20.02** | Yes |
 
-- **The 4D and 5D LM prices fall outside their own intervals.** The 4D price is `0.2 bps` below `lb_95`, a marginal miss. The 5D price is **`19.7 bps`** below `lb_95`, so it is clearly too low. Use the interval, not the network's inception price, as the 4D/5D result.
-- **LM is not uniformly better than Adam at inception.** The 5D Adam price (`1.02367`) lies inside the new 5D interval, while the LM price does not. The 2D and 4D Adam prices lie outside the new intervals.
-- **What narrowed the intervals:** both sides changed. The control variate shrinks the lower-bound error, and the Itô penalty shrinks the upper-bound error. The models and `n_outer` (`64` in v2) also differ.
-- **What the intervals cover:** sampling error only. They do not cover time-stepping, state-grid interpolation or control-grid error, so "certified" is conditional on that discretization.
+How much the upper bound moves when one discretization parameter is refined (`64` outer paths, refined minus base):
 
-### 3. Parametric PINO: v2 (Adam) vs v3 (LM Polish) vs v4 (Direct LM)
+| Change in dual UB (bps) | `b_grid`: finer state grid | `b_action`: 81 vs 41 actions | `b_substep`: 48 vs 24 substeps/yr | Pilot UB SE: old → new penalty |
+|---|---:|---:|---:|---:|
+| 2D BS | -3.48 ± 0.62 | +0.77 ± 0.08 | +0.17 ± 3.15 | 2.15 → 2.11 |
+| 4D Heston+HW | -2.46 ± 0.43 | +0.58 ± 0.06 | +2.11 ± 4.23 | 4.32 → 3.37 |
+| 5D Mortality | -1.72 ± 0.46 | +0.62 ± 0.07 | +0.56 ± 4.37 | 4.65 → 3.62 |
+| 4D ratchet, seed 2026 | -8.53 ± 1.79 | +0.05 ± 0.02 | -5.06 ± 14.73 | — |
 
-- **v3** adds a matrix-free Krylov-CG LM polish to the v2 FiLM network. It was accepted in `9/10` periods.
-- **v4 (`FLParametricPINO`)** drops FiLM for a plain `56 × 3` network per period (`rwf_mlp + silu + linear` baseline) trained by LM from the start. Each period has more residual rows than parameters (overdetermined), so the step is solved by a direct Cholesky factorization. An on-policy polish follows and was accepted in `10/10` periods.
+- **All three seed-2026 prices lie inside both brackets.** As the seed table in §1 shows, three of the six other prices lie outside the standard one.
+- **The brackets are not rigorous.** Refining the state grid lowers the upper bound by a statistically clear `1.7` to `8.5 bps`, and adding actions raises it slightly. The substep effect is not resolved by this sample size.
+- **What narrowed since v2:** the control variate shrank the lower-bound error and the Itô penalty the upper-bound error. The models differ too.
 
-All three are scored on the same 20 unseen Latin Hypercube contracts against a new, tighter CV-LSM reference (`30k` regression / `50k` CV-OOS paths). Stage 3 above uses the older, noisier LSM reference, so its v2 errors differ.
+### 3. Shape-Penalty Pilot: a Pareto Trade-off, Not Promoted
 
-| Metric | FiLM-PINO v2 (Adam) | FiLM-PINO v3 (LM polish) | `FLParametricPINO` v4 |
+A pilot trained with a stronger shape penalty: 2,048 shape states, weights `(2, 2, 8)` in 2D and `(2, 1.5, 8)` in 4D/5D, and samples down to $\tau = 0.005\Delta t$. Results are kept separately in [results_exp_plain/](results_exp_plain/plain_pilot_comparison.json). Arrows go from the current checkpoint to the pilot.
+
+| Checkpoint | Worst Γ | Reduction | Γ violations (of 51,200) | Slices failing 99% (of 118) | PINN − OOS (bps) | Mean PDE RMSE | `ci95_gap_bps` | Pilot price inside |
+|---|---:|---:|---:|---:|---:|---:|---:|:---:|
+| 2D, seed 2026 | -19.82 → -1.16 | 17× | 4,013 → 2,444 | 108 → 80 | -0.1 → +1.9 | 1.11e-03 → 1.52e-03 | 17.2 → 25.9 | Yes |
+| 4D, seed 2026 | -4.01 → -0.36 | 11× | 4,001 → 1,970 | 117 → 85 | +2.9 → +21.4 | 1.94e-03 → 2.70e-03 | 17.1 → 25.8 | **No** |
+| 5D, seed 2026 | -8.98 → -0.71 | 13× | 4,276 → 3,635 | 116 → 108 | +9.8 → +36.9 | 2.36e-03 → 2.81e-03 | 20.2 → 27.1 | **No** |
+| 5D, seed 2028 | -5.10 → -0.31 | 16× | 4,240 → 2,104 | 117 → 97 | -15.6 → +3.4 | 2.14e-03 → 3.28e-03 | — | — |
+
+- **Shape improved a lot.** The worst Γ violation shrank 11–17×, but every pilot model still fails the gate.
+- **Pricing got worse.** The 2D surface median went from `5.79` to `14.28 bps`. The brackets widened from `17.2 / 17.1 / 20.2` to `25.9 / 25.8 / 27.1 bps`, and the 4D and 5D pilot prices fall outside them. The one exception is 5D seed 2028, whose price moved closer to its policy value.
+- **Decision: not promoted.** The `results/` checkpoints keep the weaker penalty. The pilot was judged against widths of `17.5 / 21.1 / 22.1 bps`, computed with the older dual penalty. The table uses the refreshed widths, which share the pilot's penalty.
+- This comparison uses 512 states per slice. The 4,096-state sweep in [Extended Modules §3](#3-sr-26-2-shape-and-residual-sweep-all-nine-checkpoints-fail-the-shape-gate) searches harder and finds worse extremes for the same current checkpoints.
+
+### 4. 4D High-Water-Mark Ratchet GMWB: Fixed Policy, Smaller Bias (3 Seeds)
+
+The old ratchet networks were wrong at **depleted accounts** ($w = 0$, $a > 0$). There the contract is just a stream of guaranteed withdrawals, with an exact piecewise-linear value ([Theorem 5](docs/theory_derivations.md#theorem-5-exact-depleted-account-recursion-and-slope-merging)). `DepletedGMWBDP` now supplies that value, both in training and at evaluation.
+
+**Step 1: the old networks, unchanged, with only the exact depleted value switched on.** `300,000` paired paths per seed:
+
+| Seed | OOS, network at $w=0$ | OOS, exact depleted value | Paired lift ± SE (bps) | PINN − OOS (bps) |
+|---:|---:|---:|---:|---:|
+| 2026 | 1.122728 | 1.127264 | **+45.35 ± 0.33** | +128.4 → +83.1 |
+| 2027 | 1.123797 | 1.127690 | **+38.93 ± 0.42** | +39.6 → +0.7 |
+| 2028 | 1.123934 | 1.128065 | **+41.31 ± 0.59** | +89.9 → +48.6 |
+
+The policy gains about 40 bps without any retraining. That is more than the `29.7 bps` by which it used to trail the 2D FD policy.
+
+**Step 2: retraining with the exact value.** `300,000` OOS paths per seed, `128` outer dual paths:
+
+| Metric (mean ± std over 3 seeds) | Before | After |
+|---|---:|---:|
+| 2D ratchet error vs 2D FD (bps) | 36.6 ± 20.0 | **10.6 ± 3.8** |
+| 4D ratchet PINN price | 1.13208 ± 0.00397 | 1.13071 ± 0.00143 |
+| 4D own-policy OOS | 1.12362 ± 0.00055 | 1.12764 ± 0.00025 |
+| 4D 2D-FD-policy OOS | 1.12658 ± 0.00010 | 1.12637 ± 0.00031 |
+| Own − 2D-FD-policy OOS (bps) | -29.7 | **+12.7** (3/3 seeds) |
+| PINN − own OOS (bps) | +84.7 ± 45.2 | **+30.7 ± 11.8** |
+| PINN − 2D-FD-policy OOS (bps) | +55.0 ± 39.9 | +43.4 ± 11.4 |
+| PINN price inside bracket | 0/1 (seed 2026 only) | **3/3** |
+| `ci95_gap_bps` | 123.7 (seed 2026 only) | 64.5 / 52.0 / 60.0 |
+| Dominance violations, 61-point slice | 12 / 6 / 7, worst -44.6 bps | 1 / 0 / 4, worst -12.2 bps |
+| Dominance violations, 2,196-point grid | not measured | 93 / 48 / 127, worst -33.5 / -38.8 / -69.6 bps |
+
+| Model | Inception Price (mean ± std) | OOS LB ± MC SE | Note |
+|---|---:|---:|---|
+| 2D BS Plain (FD) | 1.01997 | N/A | Deterministic, Gompertz $x_0=65$ |
+| 2D BS Ratchet (FD) | 1.12327 | N/A | Ratchet option `+1033.0 bps` |
+| 2D BS Ratchet (`fltorch` LM) | 1.12388 ± 0.00112 | N/A | Mean abs. error vs FD `10.6 bps` |
+| 4D Plain (`fltorch` LM) | 1.02458 ± 0.00092 | 1.02401 ± 0.00008 | No step-up |
+| 4D Ratchet (`fltorch` LM) | 1.13071 ± 0.00143 | **1.12764 ± 0.00013** | Own policy, best lower bound |
+| 4D Ratchet, 2D FD policy | N/A | 1.12637 ± 0.00013 | Ignores $v$ and $r$ |
+
+| Seed | 2D error vs FD (bps) | PINN | Own-policy LB ± SE | 2D-FD-policy LB ± SE | Dual UB ± SE | `[lb_95, ub_95]` | `mean_gap_bps` | `ci95_gap_bps` | Inside | Option value bracket (bps) |
+|---:|---:|---:|---:|---:|---:|---|---:|---:|:---:|---:|
+| 2026 | 14.3 | 1.13156 | 1.12782 ± 0.00023 | 1.12665 ± 0.00023 | 1.13218 ± 0.00084 | `[1.12737, 1.13382]` | +43.6 | **64.5** | Yes | `[+1020.4, +1099.9]` |
+| 2027 | 6.7 | 1.12905 | 1.12735 ± 0.00023 | 1.12603 ± 0.00023 | 1.13092 ± 0.00060 | `[1.12690, 1.13210]` | +35.7 | **52.0** | Yes | `[+1016.5, +1084.4]` |
+| 2028 | 10.6 | 1.13150 | 1.12774 ± 0.00023 | 1.12643 ± 0.00023 | 1.13192 ± 0.00070 | `[1.12729, 1.13329]` | +41.8 | **60.0** | Yes | `[+1014.7, +1095.4]` |
+
+- **The learned 4D policy now beats the 2D FD policy on all three seeds.** Before, it lost by `29.7 bps` on average.
+- **The PINN price is inside its bracket on 3/3 seeds, but still sits high in it:** `+30.7 ± 11.8 bps` above its own policy value. Quote the bracket, not the point price. Most of the narrowing from `+84.7 bps` comes from a better policy (`+40.2 bps`), and only `13.8 bps` from a lower price.
+- **Option value.** Across the three seeds the joint brackets span **`[+1014.7, +1099.9] bps`**, with at least 90% sampling coverage per seed by Bonferroni. The 2D FD value is `+1033.0 bps`. A difference of two lower bounds (`+1036.2 bps`) is an estimate, not a bound.
+- **Dominance is still violated.** A ratchet can never be worth less than the plain contract. On the full 2,196-point $(w, a, v, r)$ grid it is, at 93 / 48 / 127 points, with worst values of `-33.5 / -38.8 / -69.6 bps`. The 61-point slice at $a = 1$ looks much better and should not be quoted alone.
+- **The 4D plain comparison price** (with mortality) falls outside its own bracket on seed 2028.
+
+![fltorch Second-Order LM Breakthrough](results/figures/fig8_fltorch_breakthrough.png)
+
+*Figure 8: 2D accuracy, PDE residuals, PINO errors and the 4D ratchet. Panel (b) shows the 13.9% higher 2D residual, and panel (d) the three ratchet seeds.*
+
+### 5. Parametric PINO: v2, v3 and v4 on 60 Unseen Contracts
+
+- **v2** is a FiLM network trained with Adam. **v3** adds an LM polish, accepted in `9/10` periods.
+- **v4 (`FLParametricPINO`)** is a plain `56 × 3` network per period trained by LM from the start, with 12,800 rows for 7,226 parameters. An on-policy polish was accepted in `10/10` periods.
+
+The main reference is the out-of-sample value of a 4D control-randomized LSM policy (`25k` regression and `40k` OOS paths). It is a lower bound, so a positive error can also mean that LSM is suboptimal.
+
+| Metric (`n = 60`, vs LSM OOS) | FiLM-PINO v2 (Adam) | FiLM-PINO v3 (LM polish) | `FLParametricPINO` v4 |
 |---|---:|---:|---:|
-| RMSE (bps) | 42.3 | 38.8 | 28.5 |
-| Median abs error (bps) | 41.9 | 29.4 | 24.7 |
-| Mean abs error (bps) | 35.2 | 34.7 | 25.2 |
-| Mean signed error (bps) | +31.9 | +12.1 | +24.1 |
-| Std of signed error (bps) | 28.5 | 37.8 | 15.5 |
-| Max abs error (bps) | 67.9 | 75.7 | 46.0 |
-| Contracts > 2 SE below the LSM lower bound | 3 | 5 | 1 |
+| RMSE (bps) | 40.9 | 36.3 | 32.8 |
+| Median abs error (bps) | 31.3 | 28.6 | 28.5 |
+| Mean abs error (bps) | 34.2 | 29.9 | 28.3 |
+| Mean signed error (bps) | +31.2 | +9.9 | +28.1 |
+| Std of signed error (bps) | 26.7 | 35.2 | 17.2 |
+| Max abs error (bps) | 86.9 | 98.8 | 74.2 |
+| Contracts > 2 SE below the LSM lower bound | 5 | 16 | 0 |
 | Trainable parameters per period | 286,561 | 286,561 | **7,226** (39.7× fewer) |
 | Train time (s) | 229.9 | 328.4 | 260.6 |
 
-Parameter counts are read from the saved checkpoints; they are not in the JSON.
+| Paired change in absolute error, mean ± SE (wins) | vs LSM OOS | vs `v4_own_OOS` | Reading of the LSM column |
+|---|---:|---:|---|
+| v4 vs v2 | -5.8 ± 2.5 (39/60) | -7.3 ± 1.8 (42/60) | Nominal `p ≈ 0.023`; fails the 3-way Bonferroni level `0.0167` |
+| v4 vs v3 | -1.6 ± 3.1 (30/60) | -14.8 ± 3.4 (44/60) | Not significant |
+| v3 vs v2 | -4.3 ± 4.0 (37/60) | +7.5 ± 3.5 (26/60) | Not significant |
 
-| Paired change in absolute error | Mean ± SE (bps) | Wins | Reading |
-|---|---:|:---:|---|
-| v4 vs v3 | **-9.5 ± 3.8** | 14/20 | v4 better, `2.5σ` |
-| v4 vs v2 | **-10.0 ± 5.1** | 14/20 | Not significant at 95%, `1.96σ` |
-| v3 vs v2 | **-0.4 ± 7.1** | 12/20 | **Statistically indistinguishable** |
+- **v4 against v2 is suggestive, not established.** The gain of `5.8 ± 2.5 bps` has a nominal `p ≈ 0.023`. With three pairwise comparisons the Bonferroni level is `0.0167`, so it fails.
+- **v4 and v3 are statistically indistinguishable** against LSM: `-1.6 ± 3.1 bps`.
+- Contracts share one training seed. Parameter counts are read from the checkpoints and are not in the JSON.
 
-- **Be careful with the ranking.** This is one training seed and 20 contracts, with no correction for multiple comparisons. v4 has the lowest RMSE and spread, but only its gain over v3 clears two standard errors.
-- **The LSM reference is itself a loose lower bound.** v4's own policy earns more than LSM on `20/20` contracts, by `20.6 bps` on average. Most of v4's `+24.1 bps` bias is therefore LSM suboptimality: v4 prices sit only `3.5 bps` above their own policy value on average.
-- **The polish trades one error for another.** It lowers the loss in every period, but the PDE RMSE rose in `7` of 10 periods while the terminal error fell. The stored mean PDE RMSE (`2.49e-03`) was measured before the polish.
+**Against the value of v4's own policy (`v4_own_OOS`).** This separates pricing error from LSM suboptimality. v4's policy beats LSM on 60/60 contracts, by `25.0 bps` on average. The reference is not neutral, because it comes from v4 itself.
 
-#### PINO v4 Dual Certificates (`n = 3`)
+| Rank | Model | Mean (bps) | MAE (bps) | RMSE (bps) | > 2 SE below | Bonferroni below | Worst (bps) |
+|---:|---|---:|---:|---:|---:|---:|---:|
+| 1 | v4 | +3.1 | 11.3 | 13.7 | 15/60 | 9/60 | #56: -31.9 |
+| 2 | v2 | +6.1 | 18.6 | 22.1 | 17/60 | 13/60 | #26: -36.9 |
+| 3 | v3 | -15.1 | 26.1 | 35.3 | 35/60 | 29/60 | #26: -116.2 |
 
-| Policy | PINO v4 | Policy OOS LB ± SE | Dual UB ± SE | 95% Interval | Width (bps) | PINO Inside |
-|---:|---:|---:|---:|---|---:|:---:|
-| 0 | 1.00567 | 1.00375 ± 0.00039 | 1.00515 ± 0.00064 | `[1.00299, 1.00640]` | 34.1 | Yes |
-| 1 | 1.00950 | 1.01051 ± 0.00041 | 1.01087 ± 0.00036 | `[1.00971, 1.01158]` | 18.7 | **No** |
-| 2 | 1.03470 | 1.03355 ± 0.00043 | 1.03642 ± 0.00045 | `[1.03270, 1.03729]` | 45.9 | Yes |
+v4 is close on average (`+3.1 bps`), but **15 of 60 prices are more than 2 SE below what v4's own policy earns, 9 of them after Bonferroni**. Contract #56 is worst at `-31.9 bps`. These are pricing errors, not noise.
 
-Mean width is `32.9 bps`. Policy 1 is priced `2.1 bps` below its interval. Three contracts are a spot check, not a certificate for the whole parameter range, and the intervals are pointwise.
+#### Aligned Dual Certificates for All 60 Contracts
 
-#### Solvency II: `10M`-Valuation Throughput and QMC + Importance Sampling
+Each certificate now uses exactly the contract, checkpoint and policy that were evaluated (`64` outer dual paths, `100,000` primal paths, checkpoint SHA-256 stored).
 
-Same `10,000`-policy × `1,000`-scenario stress as Stage 3. v4 trains in FP64 and is cast to FP32 for pricing (`fast_fp32`).
+| Contracts certified | Mean UB − LB (bps) | Mean 95% gap (bps) | PINO price inside | Below / above its interval |
+|---:|---:|---:|---:|---:|
+| **60 / 60** | +19.1 | **30.4** | 39/60 (65%) | 17 / 4 |
+
+"Certificate" is the module's name for a per-contract, sampling-only bracket. The intervals are pointwise and say nothing about other contracts in the parameter box.
+
+#### Throughput and SCR on the 10,000-Policy Book
+
+Same `10,000`-policy × `1,000`-scenario stress as Stage 3. v4 trains in FP64 and prices in FP32.
 
 | Model | Time (s) | Throughput (val/s) | 99.5% VaR SCR ($) | 99.5% ES ($) | Bootstrap SE ($) |
 |---|---:|---:|---:|---:|---:|
@@ -489,227 +617,195 @@ Same `10,000`-policy × `1,000`-scenario stress as Stage 3. v4 trains in FP64 an
 | FiLM-PINO v3 | 1.312 | 7,623,647 | 241,658 | 308,836 | 34,247 |
 | `FLParametricPINO` v4 | 0.216 | 46,218,752 | 244,102 | 311,916 | 34,656 |
 
-v4 is `6.0×` faster than v2 and gives almost the same SCR. With only `1,000` scenarios the sampling error is large, which the scrambled-Sobol + importance-sampling estimator addresses (`8,192` scenarios in `8` scrambles, `81,920,000` valuations in `3.07 s`):
-
-| Measure | QMC + IS Estimate ($) | SE ($) | Plain MC SE, Same Budget ($) | SE Reduction |
-|---|---:|---:|---:|---:|
-| 99.5% VaR SCR | 241,291 | 1,639 | 8,289 | **5.06×** |
-| 99.5% ES | 289,066 | 1,106 | 10,005 | **9.04×** |
-
-The SE is estimated from only `8` scrambles, and the plain-MC SE is an analytic estimate, not a separate run. The effective sample size is `272` (`3.3%`), which is expected when sampling is aimed at the tail. The VaR agrees with the v2 `500M`-valuation result (`$242,242`) within one SE.
-
-### 4. 4D Heston + Hull–White High-Water-Mark Ratchet GMWB (3 Seeds)
-
-Training seeds `2026`, `2027` and `2028`; `300,000` CV-OOS paths per seed (`900,000` combined); Gompertz mortality with $x_0 = 65$; ratchet cap `2.0`; `4096/4096/512` collocation points. "±" is the standard deviation across seeds for prices, and the combined Monte Carlo SE for OOS bounds.
-
-| Model | Inception Price | OOS LB ± SE | Note |
-|---|---:|---:|---|
-| 2D BS Plain (FD) | 1.01997 | N/A | Deterministic |
-| 2D BS Ratchet (FD) | 1.12327 | N/A | Ratchet option `+1033.0 bps` |
-| 2D BS Ratchet (`fltorch` LM) | 1.12409 ± 0.00480 | N/A | Mean abs. error vs FD `36.6 bps` |
-| 4D Heston+HW Plain (`fltorch` LM) | 1.02451 ± 0.00051 | 1.02362 ± 0.00008 | No step-up |
-| 4D Heston+HW Ratchet (`fltorch` LM) | 1.13208 ± 0.00397 | 1.12362 ± 0.00013 | Own policy |
-| 4D Heston+HW Ratchet, 2D FD policy | N/A | **1.12658 ± 0.00013** | Second lower bound; ignores $v$ and $r$ |
-
-| Seed | 2D Error vs FD (bps) | 4D PINN Price | Own-Policy OOS | 2D-FD-Policy OOS | PINN − Own (bps) | PINN − FD Policy (bps) | Option Value: PINN / Own / FD Policy (bps) |
-|---:|---:|---:|---:|---:|---:|---:|---:|
-| 2026 | 14.2 | 1.13557 | 1.12306 ± 0.00023 | 1.12665 ± 0.00023 | +125.1 | +89.2 | +1108.0 / +993.4 / +1029.3 |
-| 2027 | 52.9 | 1.12776 | 1.12417 ± 0.00023 | 1.12663 ± 0.00023 | +35.9 | +11.3 | +1029.3 / +1009.2 / +1033.8 |
-| 2028 | 42.6 | 1.13292 | 1.12362 ± 0.00023 | 1.12647 ± 0.00023 | +93.0 | +64.5 | +1090.0 / +997.3 / +1025.8 |
-| **Mean ± std** | 36.6 ± 20.0 | 1.13208 ± 0.00397 | 1.12362 ± 0.00055 | 1.12658 ± 0.00010 | +84.7 ± 45.2 | +55.0 ± 39.9 | +1075.8 ± 41.2 / +1000.0 ± 8.2 / +1029.6 ± 4.0 |
-
-Itô dual bracket for the 4D ratchet (seed `2026`, `n_outer=128`):
-
-| Own-Policy OOS LB ± SE | Dual UB ± SE | PINN | 95% Interval | Width (bps) | PINN Inside |
-|---:|---:|---:|---|---:|:---:|
-| 1.12306 ± 0.00023 | 1.13302 ± 0.00100 | 1.13557 | `[1.12261, 1.13498]` | **123.7** | **No** |
-
-- **The 4D ratchet network price is biased high; do not use it as the price.** It exceeds the better lower bound on every seed, and on seed `2026` it lies `5.9 bps` above the 95% dual upper limit (`1.13498`).
-- **The bias found by the audit (C1) is not fixed.** The audit's single larger-pool refit had a gap of only `12.7 bps` to its own policy. Three seeds give `+84.7 ± 45.2 bps`, so that result did not replicate.
-- **The learned policy is suboptimal.** The simpler 2D FD policy earns `29.7 bps` more on average.
-- **Best current estimate of the ratchet option:** about `+1030 bps` from the 2D FD policy. It is stable across seeds and close to the 2D FD value. It is a difference of two lower bounds, so it is not itself a bound.
-- **Low-wealth error remains.** On the saved $t = 0$, $a = 1$ slices the ratchet surface falls below the plain surface at some points with $w \le 0.55$, by up to `44.6 bps`. A ratchet cannot be worth less than the plain contract, so this is approximation error.
-
-![fltorch Second-Order LM Breakthrough](results/figures/fig8_fltorch_breakthrough.png)
-
-*Figure 8: 2D accuracy, PDE residuals, PINO v2/v3/v4 errors and the 4D ratchet. Read it with the caveats above. In particular, panel (a)'s inception bar is below the FD grid error, and panel (d) shows the biased seed-`2026` price.*
+v4 is `6.0×` faster than v2 and gives almost the same SCR. With `1,000` scenarios the sampling error is large. [Extended Modules §5](#5-solvency-ii-qmc-importance-sampling-forward-run-and-fp32-parity) shows how importance sampling reduces it.
 
 ---
 
 ## Extended Modules (`scripts/run_v3_modules.py`)
 
-Numbers come from [results/v3_modules_metrics.json](results/v3_modules_metrics.json) (full tables: [results/tables/v3_modules_summary.md](results/tables/v3_modules_summary.md)). Total runtime was `55.5 s` on the RTX 2080, seed `2026`.
+Numbers come from [results/v3_modules_metrics.json](results/v3_modules_metrics.json) (full tables: [results/tables/v3_modules_summary.md](results/tables/v3_modules_summary.md)). Total runtime was `478.3 s` on the RTX 2080 with `--sr-points 4096`, seed `2026`.
 
-### 1. Heston + Hull–White Calibration with Stochastic-Rate Variance (C4)
+> **57 non-finite values are stored as `null` in this file** and listed under `json_nonfinite_conversions`. Of these, 22 are the diagnostic `var_995_raw_cdf` in 22 of 32 importance-sampling replicates: the raw, unnormalized weights do not always reach the 99.5% level. The headline VaR does not use that field. The other 35 are surrender-boundary entries at `k = 5`, where no boundary exists.
 
-The equity leg now uses the hybrid H1-HW approximation, which includes the stochastic-rate variance that the audit found missing. The test data are 5 × 7 synthetic implied vols with `2 bps` of noise.
+### 1. Heston + Hull–White Calibration and Five-Regime MC Parity
 
-| IV RMSE (bps) | IV Max Error (bps) | Feller Ratio | Min Correlation Eigenvalue | Runtime (s) |
-|---:|---:|---:|---:|---:|
-| 1.653 | 3.629 | 1.7925 | 0.2701 | 2.01 |
+The calibrator fits 5 × 7 synthetic implied vols with `2 bps` of noise to an RMSE of `1.653 bps` (max `3.629`). That is a round trip, because the same formula generates and fits the quotes. The real test is the comparison with a full Heston + HW1F simulation (`60,000` antithetic paths), now over 5 parameter regimes with 35 quotes each. Both formulas and both simulations use the same zero yield per maturity. Values are in bps of implied vol.
 
-| Parameter | `v0` | `kappa_v` | `theta_v` | `xi` | `rho_sv` |
+| Regime (35 quotes each) | Hybrid − MC RMSE | Hybrid − MC max | Pure Heston − MC RMSE | Mean MC SE | Uplift RMSE | Uplift outside 2 SE | Simulation-error RMSE |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| base | 7.7 | 13.3 | 31.9 | 7.7 | 3.6 | 19/35 | 7.3 |
+| high vol-of-vol | 23.2 | 58.3 | 42.4 | 7.4 | 6.1 | 28/35 | 24.1 |
+| slow variance reversion | 16.6 | 44.9 | 37.0 | 9.4 | 5.7 | 22/35 | 16.1 |
+| high rate volatility | 9.9 | 21.7 | 98.5 | 7.9 | 7.5 | 19/35 | 8.1 |
+| negative equity-rate correlation | 6.3 | 15.4 | 31.5 | 7.8 | 3.4 | 25/35 | 6.2 |
+
+- **The hybrid H1-HW formula is far closer than pure Heston in every regime:** RMSE `6.3–23.2` against `31.5–98.5 bps`.
+- **It is still an approximation.** The rate-driven vol uplift differs from the simulated one by more than 2 SE on 19 to 28 of 35 quotes. In the high vol-of-vol regime most of the remaining error comes from the simulation's own time step.
+
+### 2. Brigo–Mercurio `TimeDependentHW1F`: a Standalone Curve Demonstrator
+
+The model reproduces 12 synthetic zero rates by construction (max discount-factor error `0.0`, tolerance `1e-13`) and fits 18 caplets with RMSE `0.0694 bps`. **No pricing, hedging or risk result in this repository uses it.** The 4D and 5D solvers keep a constant `theta_r`. Projecting this curve onto one constant matches the 10-year rate but misses other maturities by up to `57.5 bps`.
+
+### 3. SR 26-2 Shape and Residual Sweep: All Nine Checkpoints Fail the Shape Gate
+
+[SR 26-2, *Revised Guidance on Model Risk Management*](https://www.federalreserve.gov/supervisionreg/srletters/sr2602.htm) (April 17, 2026) superseded SR 11-7 (2011). The function names and JSON keys keep `sr11_7` for historical reasons. The thresholds below are choices of this project, not requirements of either letter, and passing them would not be a regulatory validation.
+
+The sweep covers all 9 plain checkpoints and **118 slices** each: 100 time slices (10 periods × 5 times × interior and depleted corner) and 18 one-sided anniversary checks, with **4,096 states per slice**. A Greek below $-10^{-3}$ is a violation, and a slice passes if at most 1% of its states violate.
+
+| Model | Checkpoint | Δ violations (worst) | Γ violations (worst) | $V_a$ violations (worst) | Max PDE RMS | Slices failing 99% | PDE gate | Shape gate |
+|---|---|---:|---:|---:|---:|---:|:---:|:---:|
+| 2D | `fl_pinn_2d.pt` | 27,294 (-7.24e-02) | 31,749 (-2.41e+01) | 16,310 (-4.82e-02) | 2.48e-03 | 108/118 | Pass | **FAIL** |
+| 2D | `fl_pinn_2d_s2027.pt` | 32,582 (-4.80e-02) | 53,170 (-3.66e+00) | 12,480 (-1.13e-02) | 2.10e-03 | 108/118 | Pass | **FAIL** |
+| 2D | `fl_pinn_2d_s2028.pt` | 35,831 (-3.47e-02) | 42,685 (-2.05e+00) | 14,140 (-2.87e-02) | 1.51e-03 | 107/118 | Pass | **FAIL** |
+| 4D | `fl_pinn_4d.pt` | 21,435 (-8.30e-02) | 32,145 (-6.27e+00) | 9,482 (-5.21e-02) | 2.52e-03 | 115/118 | Pass | **FAIL** |
+| 4D | `fl_pinn_4d_s2027.pt` | 21,442 (-1.11e-01) | 35,414 (-7.67e+00) | 10,220 (-2.33e-02) | 3.47e-03 | 118/118 | Pass | **FAIL** |
+| 4D | `fl_pinn_4d_s2028.pt` | 24,453 (-7.44e-02) | 31,892 (-6.08e+00) | 9,481 (-8.05e-02) | 3.10e-03 | 113/118 | Pass | **FAIL** |
+| 5D | `fl_pinn_5d.pt` | 19,193 (-7.39e-02) | 34,626 (-8.56e+00) | 5,212 (-2.43e-02) | 3.49e-03 | 118/118 | Pass | **FAIL** |
+| 5D | `fl_pinn_5d_s2027.pt` | 19,184 (-9.45e-02) | 36,619 (-1.23e+01) | 6,082 (-5.85e-02) | 2.50e-03 | 115/118 | Pass | **FAIL** |
+| 5D | `fl_pinn_5d_s2028.pt` | 15,682 (-8.01e-02) | 33,985 (-4.07e+00) | 7,522 (-2.83e-02) | 3.34e-03 | 118/118 | Pass | **FAIL** |
+
+- **PDE gate: 9/9 pass.** The largest slice RMS is `3.49e-03`, against a limit of `5e-03`.
+- **Shape gate: 0/9 pass.** Between 107 and 118 of the 118 slices fail. A small PDE residual does not guarantee monotone or convex prices.
+- **Do not use the raw second-order Greeks near depleted accounts or just before an anniversary.** That is where the extreme Γ values sit.
+- The older single-slice check ($t = 0.5$, 512 points) also fails in all three dimensions. See [docs/methodology.md](docs/methodology.md#162-sr-26-2-validator).
+
+### 4. IFRS 17 with a Non-Financial Risk Adjustment
+
+`1,000` synthetic policies and `500` scenarios, valued with PINO v4 at a 75% confidence level. IFRS 17 paragraphs 37 and B86–B92 define the risk adjustment as compensation for **non-financial** risk, so the headline now uses mortality and lapse shocks. The old market-shock figure is kept as an illustration only.
+
+| Component ($) | In-Force (headline) | New Business, 5% Load (headline) | New Business, No Load | In-Force, Illustrative Proxy | New Business, Illustrative Proxy |
 |---|---:|---:|---:|---:|---:|
-| True | 0.04000 | 2.00000 | 0.04000 | 0.30000 | -0.70000 |
-| Calibrated | 0.03999 | 2.00083 | 0.04000 | 0.29884 | -0.70197 |
+| RA basis | Mortality + lapse | Mortality + lapse | Mortality + lapse | Market shocks | Market shocks |
+| Premium | 104,090.96 | 105,000.00 | 100,000.00 | 104,090.96 | 105,000.00 |
+| Best Estimate Liability (BEL) | 100,151.05 | 96,483.81 | 96,483.81 | 100,151.05 | 96,483.81 |
+| **Risk Adjustment (RA)** | 90.69 | 110.08 | 110.08 | 3,860.46 | 6,961.09 |
+| **CSM** | 3,849.22 | 8,406.11 | 3,406.11 | 401.47 | 1,555.10 |
+| Loss component | 0.00 | 0.00 | 0.00 | 322.02 | 0.00 |
+| Profitable / onerous groups | 9 / 0 | 6 / 0 | 6 / 0 | 5 / 4 | 6 / 0 |
+| Cost-of-capital RA | 84.78 | 104.36 | not stored | 11,779.34 | 18,293.28 |
+| `relative_identity_error` | 0e+00 | 0e+00 | not stored | 0e+00 | 0e+00 |
 
-Parity against a full Heston + HW1F simulation (`60,000` antithetic paths, `24` substeps/yr, at-the-money, implied vols in bps). "Uplift" is the vol added by stochastic rates.
+- **New business is profitable even with a `$0` load.** The fee margin of `$3,516.19` exceeds the non-financial RA of `$110.08`, which leaves a CSM of `$3,406.11`. The earlier opposite conclusion came from using market risk as the RA.
+- **The CSM is released group by group**, each on its own coverage units. The identity `BEL + RA + CSM − Loss = Premium` holds with relative error `0`, by construction.
+- **Limits:** shock sizes are illustrative and not calibrated to experience, expense risk and acquisition costs are missing, and eligibility for the Variable Fee Approach is not assessed.
 
-| Maturity (yr) | Pure Heston IV | Hybrid IV | MC IV ± SE | Hybrid − MC | Formula Uplift | MC Uplift ± SE |
-|---:|---:|---:|---:|---:|---:|---:|
-| 1 | 1955.8 | 1968.9 | 1978.1 ± 7.6 | -9.2 | 13.1 | 12.6 ± 0.4 |
-| 3 | 1976.3 | 2007.9 | 2000.0 ± 7.5 | +7.9 | 31.7 | 30.4 ± 1.0 |
-| 5 | 1990.5 | 2033.3 | 2027.8 ± 7.1 | +5.5 | 42.9 | 42.2 ± 1.2 |
+### 5. Solvency II: QMC Importance Sampling, Forward Run and FP32 Parity
 
-- **Parity holds within sampling error:** every Hybrid − MC difference is below `1.3` SE. The check covers one parameter set and one strike.
-- **The parameter fit is a round trip.** The same formula generates and fits the quotes, so it measures noise and identifiability, not market accuracy.
-- **Constant `theta_r`.** This calibrator's rate curve is Vasicek and cannot fit an arbitrary yield curve. The next module can.
-
-### 2. Brigo–Mercurio `TimeDependentHW1F` Yield-Curve Fit
-
-| Quantity | Value |
-|---|---:|
-| Curve nodes | 12 synthetic zero rates, 0 to 30 years |
-| Max discount-factor error | `0.00e+00` (tolerance `1e-13`) |
-| Caplet RMSE vs 18 noisy quotes | 0.0694 bps |
-| Caplet RMSE vs noise-free prices | 0.0036 bps |
-| `kappa_r` fitted / true | 0.11986 / 0.12000 |
-| `sigma_r` fitted / true | 0.01100 / 0.01100 |
-| Effective constant `theta_r`, 5-year horizon | 5.4959% |
-| Effective constant `theta_r`, 10-year horizon | 4.1574% |
-| Constant-`theta_r` zero-rate error at 10 years | 0.0 bps |
-| Constant-`theta_r` zero-rate error, worst maturity | **57.5 bps** |
-
-- **Exact curve reproduction holds by construction.** It checks the implementation, not predictive accuracy.
-- **The 4D solvers still use a constant `theta_r`.** Projecting the curve onto one number matches the 10-year rate but misses other maturities by up to `57.5 bps`.
-
-### 3. SR 11-7 PDE Validation & Hessian Cross-Greeks: All Three Models `FAIL`
-
-Each LM model is checked at `512` interior points at $t = 0.5$. The check requires $V \ge 0$, and `delta`, `gamma` and $V_a \ge -10^{-3}$, at **every** point.
-
-| Dimension | Basic Bounds | RMS Residual | Max Abs Residual | Points OK: `delta` / `gamma` / `V_a` |
-|---|:---:|---:|---:|---:|
-| 2D BS | **`FAIL`** | 4.336e-04 | 2.212e-03 | 98.8% / 89.5% / 79.1% |
-| 4D Heston+HW | **`FAIL`** | 7.754e-04 | 3.812e-03 | 98.4% / 96.7% / 85.7% |
-| 5D Mortality | **`FAIL`** | 1.265e-03 | 8.861e-03 | 100.0% / 96.7% / 89.1% |
-
-Worst violations: minimum value, number of violating points, and location $(w, a)$ of the minimum.
-
-| Dimension | `delta` | `gamma` | `V_a` |
-|---|---|---|---|
-| 2D BS | -1.5535e-03 (6 pts) at (0.264, 0.800) | -5.9430e-02 (54 pts) at (0.228, 0.551) | -9.6916e-03 (107 pts) at (2.609, 0.267) |
-| 4D Heston+HW | -7.1763e-03 (8 pts) at (0.398, 0.730) | -9.5963e-02 (17 pts) at (0.362, 0.815) | -1.2758e-02 (73 pts) at (1.448, 0.261) |
-| 5D Mortality | 1.5874e-03 (0 pts) at (0.223, 0.672) | -9.4065e-02 (17 pts) at (0.342, 0.714) | -6.8822e-03 (56 pts) at (3.795, 0.309) |
-
-- **The `FAIL` is genuine and is kept.** The 5D model has no `delta` violations but fails on `gamma` and `V_a`.
-- **It is not an operator bug.** The 2D FD solver passed at the audit's 2D points (*audit*), so the constraints are valid and the error is local approximation error in the networks. Small PDE residuals do not guarantee arbitrage-free Greeks.
-- v4 trains with `w_no_arb=0.0`, so nothing in the loss penalizes these violations.
-
-Full-Hessian Greeks at $w = a = 1$, $t = 0.5$ (normalized units):
-
-| Dimension | `value` | `delta` | `gamma` | `cross_wa` | `vega_v` | `vanna` | `volga` | `rho` | `cross_wr` | `cross_vr` | `mort_sens` |
-|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| 2D BS | 1.0235 | 0.5523 | 0.9891 | -1.0070 | — | — | — | — | — | — | — |
-| 4D Heston+HW | 1.0275 | 0.5826 | 0.9239 | -0.9277 | 0.2175 | -0.1550 | -0.3835 | -0.7022 | 1.0033 | 0.2802 | — |
-| 5D Mortality | 1.0230 | 0.5987 | 0.9367 | -0.9228 | 0.2250 | -0.1584 | -0.3436 | -0.6296 | 0.9006 | 0.1534 | -0.0186 |
-
-### 4. IFRS 17 Variable Fee Approach (C5)
-
-`1,000` synthetic policies and `500` scenarios, valued with PINO v4 and a 75% VaR risk adjustment. The in-force book is the audit's portfolio with the corrected premium and cohort edges. The new-business cohort has $w_0 = a_0 = 1$ and a `5%` front-end load.
-
-| Component | In-Force Book | New Business, 5% Load | Same New Business, No Load |
-|---|---:|---:|---:|
-| Premium | 104,090.96 | 105,000.00 | 100,000.00 |
-| Best Estimate Liability (BEL) | 100,151.05 | 96,483.81 | 96,483.81 |
-| Risk Adjustment (RA) | 3,860.46 | 6,961.09 | 6,961.09 |
-| **Contractual Service Margin (CSM)** | 401.47 | 1,555.10 | 0.00 |
-| **Loss component** | 322.02 | 0.00 | 3,444.90 |
-| Profitable / onerous groups | 5 / 4 | 6 / 0 | 0 / 6 |
-| Identity residual | `0.000e+00` | `0.000e+00` | not stored |
-| Closing CSM, year 10 | 0.00 | 0.00 | not stored |
-
-- **The new business is profitable only because of the load.** Without it, the fee margin of `3,516.19` does not cover the RA of `6,961.09`, and every group is onerous. Acquisition costs are not modelled, so the CSM is before commission.
-- **The zero identity residual holds by construction.** `BEL + RA + CSM − Loss = Premium` is how CSM and loss are defined.
-- **The in-force CSM is close to model noise.** It is about `39 bps` of premium, similar to PINO v4's `25.2 bps` mean pricing error, so do not rely on individual group classifications.
-- **The result depends on the RA method.** The cost-of-capital RA would be `11,779.34` (in-force) and `18,293.28` (new business).
-
-### 5. `fltorch` 2D Architecture & Solver Ablation (`11/11 ok`)
-
-Errors are against `FD2DSolver` on the final contract period (`1,769` grid points) after 25 LM steps. By median error the best run is **`rwf_mlp`**; the fastest per step is **`lm_exact`**.
-
-| Run | Architecture | Params | Time (s) | ms/step | Final Loss | Median (bps) | Mean (bps) | Max (bps) |
-|---|---|---:|---:|---:|---:|---:|---:|---:|
-| `rwf_mlp` | RWF MLP | 2,370 | 1.054 | 42.2 | 2.59e-05 | 9.7 | 15.9 | 186.4 |
-| `mlp` | MLP | 2,273 | 1.357 | 54.3 | 3.34e-05 | 10.5 | 17.2 | 195.6 |
-| `lm_exact` | MLP | 521 | 0.658 | 26.3 | 7.83e-05 | 21.4 | 33.9 | 284.2 |
-| `modified_mlp` | Modified MLP | 2,529 | 1.344 | 53.8 | 1.88e-04 | 34.0 | 53.0 | 370.5 |
-| `lm_auto` | Modified MLP | 2,529 | 1.348 | 53.9 | 1.88e-04 | 34.0 | 53.0 | 370.5 |
-| `lm_woodbury` | Modified MLP | 2,529 | 1.347 | 53.9 | 1.88e-04 | 34.0 | 53.0 | 370.5 |
-| `lm_geodesic` | Modified MLP | 2,529 | 2.328 | 93.1 | 2.39e-04 | 40.0 | 62.9 | 424.8 |
-| `lm_cg_nystrom` | Modified MLP | 2,529 | 4.608 | 184.3 | 4.11e-04 | 45.1 | 80.7 | 548.9 |
-| `lm_cg_kfac` | Modified MLP | 2,529 | 5.996 | 239.8 | 5.10e-04 | 83.9 | 124.9 | 646.3 |
-| `lm_ntk_balance` | Modified MLP | 2,529 | 1.497 | 59.9 | 1.53e-03 | 177.1 | 240.1 | 1106.1 |
-| `fourier_mlp` | Fourier MLP | 3,201 | 0.945 | 37.8 | 1.13e-05 | 977.8 | 2141.2 | 15125.7 |
-
-- **Limited scope:** one seed, 25 steps, final period only. `rwf_mlp` is the v4 production choice, but its lead over plain `mlp` is under `1 bps` in the median.
-- **Nine distinct results, not eleven:** `lm_auto`, `lm_woodbury` and `modified_mlp` differ only in timing.
-- **`lm_exact` is not a clean solver comparison**, because it also uses a smaller `521`-parameter network.
-- **Low loss can mislead:** `fourier_mlp` has the lowest training loss and by far the worst error.
-
-### 6. Whalley–Wilmott No-Trade Band Hedging
-
-Trading cost is `10 bps`. The 2D FD hedge rebalances daily on `500` paths, and the 4D PINN delta–vega–rho hedge weekly on `400` paths.
-
-| Hedge | Band Scale | Mean Cost (bps) | P&L Std (bps) | P&L RMSE (bps) |
+| Measure | Large book, 8 scrambles | Showcase book, 32 scrambles | Equal-budget plain MC, measured | Measured SE Reduction |
 |---|---:|---:|---:|---:|
-| 2D FD delta | 0.0 | 105.19 | 64.22 | 121.96 |
-| 2D FD delta | 0.1 | 52.53 | 53.87 | 75.08 |
-| 4D PINN delta–vega–rho | 0.0 | 100.29 | 97.59 | 137.60 |
-| 4D PINN delta–vega–rho | 0.1 | 86.39 | 97.91 | 128.99 |
+| Policies × scenarios | 10,000 × 8,192 | 1,000 × 32,768 | 1,000 × 32,768 | — |
+| 99.5% VaR ± SE ($) | 241,291 ± 1,639 | **24,205 ± 71** | 24,345 ± 365 | **5.2×** |
+| 99.5% ES ± SE ($) | 289,066 ± 1,106 | 28,993 ± 88 | 28,874 ± 508 | **5.8×** |
+| 95% Student-$t$ interval for VaR ($) | not stored | `[24,056, 24,344]` | `[23,392, 24,879]` | — |
+| Effective sample size | 272 (3.3%) | 758 (2.3%) | — | — |
 
-The band halves the 2D cost and also lowers risk. In 4D it saves `13.9 bps` of cost with essentially unchanged P&L std. Only the equity leg has a band.
+The first column is the earlier 10,000-policy run, the others use the 1,000-policy showcase book (AUM `$104,091`). Dollar amounts are therefore not comparable between columns 1 and 2. The SE reduction is now **measured** against a separate plain-MC run of the same size.
 
-### 7. Second-Order Hedging with a Gamma Leg (`dvr + gamma`)
+**One-year forward run (corrected).** `1,000` policies × `50,000` scenarios, `200M` valuations in `6.2 s`:
 
-Weekly rebalancing on `400` common paths with the 4D LM model. `pinn_dvr_gamma` adds a rolling at-the-money straddle sized to the liability's gamma.
+| 99.5% VaR ($) | % of AUM | Bootstrap SE ($) | 99.5% ES ($) | First-year death benefits ($) | Surrender at $t = 1$ |
+|---:|---:|---:|---:|---:|---:|
+| **26,501** | 25.46% | 355 | 31,435 | 731.3 | 11.53% |
 
-| Cost (bps) | Band | Strategy | RMSE (bps) | CVaR 99% (bps) | Mean Cost (bps) | Residual Gamma | Residual Vanna | Residual Volga | Max Ledger Error (bps) |
-|---:|---:|---|---:|---:|---:|---:|---:|---:|---:|
-| 0 | 0 | `pinn_dvr` | 88.82 | 296.96 | 0.00 | 6.1917 | 0.1758 | 0.1628 | 8.9e-11 |
-| 0 | 0 | `pinn_dvr_gamma` | 28.17 | 76.86 | 0.00 | 5.6565 | 0.1659 | 0.4640 | 9.4e-11 |
-| 10 | 0.1 | `pinn_dvr` | 100.12 | 372.76 | 35.20 | 6.1917 | 0.1758 | 0.1628 | 8.3e-11 |
-| 10 | 0.1 | `pinn_dvr_gamma` | 58.55 | 162.87 | 36.47 | 5.6565 | 0.1659 | 0.4640 | 1.0e-10 |
+- **What was fixed:** the old code aged policies twice, which raised the hazard by 8.87%. Death benefits are now paid within the year, and the bootstrap resamples antithetic pairs.
+- **Scope:** one rider portfolio under pricing dynamics. It is not an undertaking-level Article 101 calculation.
+- **FP32 vs FP64:** the largest price error over `1,000 × 1,000` valuations is `0.0237 bps`.
 
-- **The gamma leg cuts RMSE by `68%` without costs and by `42%` with costs.** The cost model charges only equity turnover. **Trading the straddle, bond and variance swap is free here**, so the cost-adjusted gain is optimistic, and these costs are not comparable with §6.
-- **Residual gamma stays high** because the straddle position is capped (`h_max = 10` contracts). It is a mean absolute value dominated by the points where the cap binds.
-- **Vanna and volga are not hedged.** One option cannot offset all three curvatures, and mean residual volga rises when the straddle is added.
-- **The option is marked by a local second-order approximation**, not by a full Heston repricing.
-- **The ledger check** compares two independent P&L accounts. The code includes Gompertz survival and death benefits in both, but this run used a checkpoint without mortality, so survival was 1 throughout. The error above therefore does not test the survival terms.
+### 6. How Accurate Is the 2D FD Reference?
 
-### 8. Newton Fair-Fee Frontier on `pino_4d_v4.pt`
+| Grid $n_w \times n_a \times n_\tau$ | Inception price | Change (bps) | Observed order | Kink offset (cells) | Seconds |
+|---|---:|---:|---:|---:|---:|
+| 41×14×10 | 1.021757064 | — | — | 0.50 | 0.06 |
+| 81×26×20 | 1.021929385 | +1.7232 | — | 0.50 | 0.15 |
+| 161×51×40 | 1.022123168 | +1.9378 | -0.17 | 0.00 | 0.50 |
+| 321×101×80 | 1.022135986 | +0.1282 | 3.92 | 0.00 | 3.03 |
+| 641×201×160 | 1.022139349 | +0.0336 | 1.93 | 0.00 | 53.08 |
 
-Fair fees $\alpha^*$ solve $V(0; \alpha^*) = 1$ by Newton iteration, with sensitivities from the implicit function theorem. **`12/12` roots converged** in at most `5` iterations (penalty `10%`, $\rho_{Sv} = -0.7$).
+- The standard `161×51×40` grid differs by `-0.173 bps` from a second-order Richardson extrapolation. This is a sensitivity, **not a proven error bound**.
+- Over the inception surface it differs from the `641×201×160` grid by at most `0.780 bps`.
+- **The observed order is erratic** (`3.92`, then `1.93`). The two coarsest grids do not align with the withdrawal kinks at multiples of $G$, so part of their change is a kink-alignment effect rather than truncation error.
 
-| Fair Fee (bps) | $x_0 = 60$ | $x_0 = 65$ | $x_0 = 70$ | $d\alpha^*/dg$ at $x_0 = 65$ | $d\alpha^*/d\kappa$ at $x_0 = 65$ |
+### 7. Hedging with a Gamma Leg: the Benefit Reverses Under Costs
+
+Weekly rebalancing on **50,000 common paths**. `pinn_dvr` hedges delta, vega and rho. `pinn_dvr_gamma` adds a rolling at-the-money straddle. Costs are now charged on all four legs: 10 bps on equity, 2 on bonds, 5 on variance swaps and 20 on option premium. A no-trade band of 0.1 applies when costs are on.
+
+| Model | Cost (bps) | Strategy | RMSE (bps) | CVaR 99% (bps) | Equity cost | Bond cost | Var-swap cost | Option cost | Total cost (bps) |
+|---|---:|---|---:|---:|---:|---:|---:|---:|---:|
+| 4D, mortality off | 0 | `pinn_dvr` | **85.8** | 260.0 | 0.0 | 0.0 | 0.0 | 0.0 | 0.0 |
+| 4D, mortality off | 0 | `pinn_dvr_gamma` | **33.1** | 71.9 | 0.0 | 0.0 | 0.0 | 0.0 | 0.0 |
+| 4D, mortality off | 10 | `pinn_dvr` | **104.2** | 355.7 | 35.1 | 6.1 | 15.1 | 0.0 | 56.3 |
+| 4D, mortality off | 10 | `pinn_dvr_gamma` | **142.7** | 361.8 | 36.3 | 6.0 | 12.7 | 77.1 | 132.2 |
+| 5D, expected hazard | 0 | `pinn_dvr` | **90.1** | 264.9 | 0.0 | 0.0 | 0.0 | 0.0 | 0.0 |
+| 5D, expected hazard | 0 | `pinn_dvr_gamma` | **38.8** | 81.7 | 0.0 | 0.0 | 0.0 | 0.0 | 0.0 |
+| 5D, expected hazard | 10 | `pinn_dvr` | **104.9** | 365.4 | 35.8 | 5.7 | 15.9 | 0.0 | 57.4 |
+| 5D, expected hazard | 10 | `pinn_dvr_gamma` | **141.7** | 377.3 | 37.2 | 5.7 | 13.5 | 78.7 | 135.1 |
+| 4D, Gompertz | 0 | `pinn_dvr` | **83.0** | 258.4 | 0.0 | 0.0 | 0.0 | 0.0 | 0.0 |
+| 4D, Gompertz | 0 | `pinn_dvr_gamma` | **31.7** | 67.7 | 0.0 | 0.0 | 0.0 | 0.0 | 0.0 |
+| 4D, Gompertz | 10 | `pinn_dvr` | **97.3** | 342.7 | 34.7 | 5.5 | 9.2 | 0.0 | 49.4 |
+| 4D, Gompertz | 10 | `pinn_dvr_gamma` | **132.4** | 342.5 | 35.9 | 5.5 | 6.6 | 74.6 | 122.6 |
+
+- **Without costs the straddle cuts RMSE by 57–62%:** `85.8→33.1`, `90.1→38.8` and `83.0→31.7 bps`.
+- **With costs it makes the hedge worse on every model:** `104.2→142.7`, `104.9→141.7` and `97.3→132.4 bps`. Option trading alone costs `75–79 bps`. The earlier positive result charged only the equity leg.
+- **The straddle is synthetic**, with no smile or quote risk, and the cost ratios are illustrative.
+- **The ledger closes** to between `1.5e-10` and `1.8e-10 bps`.
+
+A Whalley–Wilmott no-trade band on the equity leg does save costs:
+
+| Hedge at 10 bps cost | Band Scale | Mean Cost (bps) | P&L Std (bps) | P&L RMSE (bps) |
+|---|---:|---:|---:|---:|
+| 2D FD delta, daily, 500 paths | 0.0 | 105.19 | 64.22 | 121.96 |
+| 2D FD delta, daily, 500 paths | 0.1 | 52.53 | 53.87 | 75.08 |
+| 4D PINN delta–vega–rho, weekly, 400 paths | 0.0 | 125.81 | 100.08 | 150.75 |
+| 4D PINN delta–vega–rho, weekly, 400 paths | 0.1 | 111.81 | 100.63 | 141.53 |
+
+### 8. Fair-Fee Frontier, Checked by Monte Carlo
+
+Fair fees $\alpha^*$ solve $V(0; \alpha^*) = 1$ by Newton iteration on PINO v4. `12/12` roots converged (penalty `10%`, $\rho_{Sv} = -0.7$).
+
+| Fair Fee (bp) | $x_0 = 60$ | $x_0 = 65$ | $x_0 = 70$ | $d\alpha^*/dg$ at $x_0 = 65$ | $d\alpha^*/d\kappa$ at $x_0 = 65$ |
 |---|---:|---:|---:|---:|---:|
 | $g = 6\%$ | 193.72 | 193.81 | 191.66 | 0.0394 | -0.0772 |
 | $g = 8\%$ | 202.96 | 202.88 | 200.21 | 0.0537 | -0.0947 |
 | $g = 10\%$ | 217.22 | 216.76 | 212.44 | 0.0888 | -0.1579 |
 | $g = 12\%$ | 239.21 | 238.57 | 232.84 | 0.1284 | -0.1731 |
 
-The fee rises with the guarantee rate and falls with the surrender penalty. The age effect is small and not monotone: at $g = 6\%$ the fee is marginally higher at 65 than at 60. Convergence means the root of the *network* was found; the fees inherit PINO v4's pricing error.
+Each root was repriced with `50,000` paths under the PINO's own policy. The largest price error is `|ε| = 17.3 bps`, which implies a fee error of at most `|Δα*| = 5.87 bp`. The largest price error and the largest fee error belong to different contracts. Implicit-function sensitivities match re-solved finite differences to a relative `1.0e-4`. The simulated value is a lower bound, so the implied corrections tend to be one-sided.
 
 ### 9. 4D Surrender Free Boundary
 
-$w^*$ is the wealth above which surrender beats the best withdrawal, scanned over $w \in [0.05, 4]$ with the 4D LM model at $a = 1$.
+$w^*$ is the wealth above which surrender beats the best withdrawal, scanned over $w \in [0.05, 4]$ with the current 4D checkpoint at $a = 1$.
 
-| Anniversary | Remaining Fee Drag | Surrender Penalty | Boundary Found | $w^*$ at $v = 0.04$, $r = 0.03$ | Range of $w^*$ over $(v, r)$ |
-|---:|---:|---:|:---:|---:|---:|
-| `k = 5` | 7.2% | 10.0% | 0/9 | — | — |
-| `k = 1` | 12.6% | 10.0% | 9/9 | 2.1347 | 2.0518 to 2.2500 |
+| $w^*$ at $k=1$, $a=1$ | $r = 0.01$ | $r = 0.03$ | $r = 0.05$ |
+|---|---:|---:|---:|
+| $v = 0.02$ | 2.1352 | 2.0725 | 2.0091 |
+| $v = 0.04$ | 2.1629 | 2.0992 | 2.0353 |
+| $v = 0.08$ | 2.2188 | 2.1528 | 2.0878 |
 
-- **The economics explain the difference.** For large wealth the guarantee is nearly worthless, so surrender pays only when the remaining fees exceed the penalty. That holds at `k = 1` but not at `k = 5`.
-- **At `k = 1`** the boundary rises with variance and falls with the short rate.
+- **At `k = 1`** a boundary exists at 9/9 points. In the base state ($v = 0.04$, $r = 0.03$) it is $w^* = $ **`2.0992`**. It rises with variance and falls with the short rate.
+- **At `k = 5`** no boundary exists, as expected: remaining fees cost `7.2%` of wealth, less than the `10%` penalty.
+- No independent 4D reference for the boundary is available.
+
+### 10. `fltorch` 2D Architecture & Solver Ablation (`11/11 ok`)
+
+Errors are against `FD2DSolver` on the final contract period after 25 LM steps, one seed.
+
+| Run | Architecture | Params | ms/step | Final Loss | Median (bps) | Mean (bps) | Max (bps) |
+|---|---|---:|---:|---:|---:|---:|---:|
+| `rwf_mlp` | `rwf_mlp` | 2,370 | 41.6 | 2.59e-05 | 9.68 | 15.9 | 186.4 |
+| `mlp` | `mlp` | 2,273 | 38.2 | 3.34e-05 | 10.55 | 17.2 | 195.6 |
+| `lm_exact` | `mlp` | 521 | 25.6 | 7.83e-05 | 21.41 | 33.9 | 284.2 |
+| `modified_mlp` | `modified_mlp` | 2,529 | 53.1 | 1.88e-04 | 33.98 | 53.0 | 370.5 |
+| `lm_auto` | `modified_mlp` | 2,529 | 53.6 | 1.88e-04 | 33.98 | 53.0 | 370.5 |
+| `lm_woodbury` | `modified_mlp` | 2,529 | 53.9 | 1.88e-04 | 33.98 | 53.0 | 370.5 |
+| `lm_geodesic` | `modified_mlp` | 2,529 | 92.4 | 2.39e-04 | 40.03 | 62.9 | 424.8 |
+| `lm_cg_nystrom` | `modified_mlp` | 2,529 | 180.7 | 4.11e-04 | 45.08 | 80.7 | 548.9 |
+| `lm_cg_kfac` | `modified_mlp` | 2,529 | 236.8 | 5.10e-04 | 83.94 | 124.9 | 646.3 |
+| `lm_ntk_balance` | `modified_mlp` | 2,529 | 59.1 | 1.53e-03 | 177.09 | 240.1 | 1,106.1 |
+| `fourier_mlp` | `fourier_mlp` | 3,201 | 37.9 | 1.13e-05 | 977.82 | 2141.2 | 15,125.7 |
+
+- `rwf_mlp`, the production choice, is best by median, but its lead over `mlp` is under `1 bps`.
+- `lm_auto`, `lm_woodbury` and `modified_mlp` are the same computation, so there are nine distinct results. `lm_exact` also uses a smaller network.
+- `fourier_mlp` has the lowest training loss and by far the worst error.
 
 ---
 
@@ -720,84 +816,98 @@ $w^*$ is the wealth above which surrender beats the best withdrawal, scanned ove
 Before the v2 results were frozen, an independent quantitative audit identified and resolved five subtle modeling and benchmarking issues:
 
 1. **Net Guarantee Liability SCR ($V - W$):** Solvency II SCR was moved from gross contract value $V$ to insurer net rider liability $V - W$ (segregated fund assets $W$ offset policyholder account value), locking in the economically required loss–equity correlation of `-0.955` (`-0.954` at `50k` scenarios, `-0.958` on 1-year forward BOF).
-2. **Exact Boundary Invariants under Mortality:** Enforced the exhausted-contract zero-continuation condition $(w, a) = (0, 0) \implies V = 0$ in both impulse operators and training pools (`w_zero = 20.0`), and replaced the zero-mortality $a = 0$ closed form with exact 1-homogeneity $V - w V_w = 0$ whenever mortality $> 0$.
+2. **Boundary Invariants under Mortality:** Enforced the exhausted-contract zero-continuation condition $(w, a) = (0, 0) \implies V = 0$ in both impulse operators and training pools (`w_zero = 20.0`), and replaced the zero-mortality $a = 0$ closed form with exact 1-homogeneity $V - w V_w = 0$ whenever mortality $> 0$.
 3. **Degenerate Zero-Wealth Surrender Guard:** Added `w > 1e-6` to surrender eligibility alongside tie-break tolerance `1e-6`, eliminating spurious zero-wealth surrender classification.
 4. **Passive Fund Hedging Baseline:** Added `separate_account` ($E_t = W_t$, $\Delta = 1$) alongside cash-only `unhedged` across 2D, 4D, 5D, and FiLM-PINO portfolio backtests so active dynamic hedging gains are benchmarked honestly against holding the underlying fund.
 5. **Fair Batched Nested MC & End-to-End Speedup:** Upgraded Nested MC to GPU-batched outer evaluation (`outer_batch_size=100`, `1,000` inner paths) and reported both measured inference-only (`111,271.0×`) and measured end-to-end including training (`622.3×`) speedups alongside explicit `Measured` vs `Extrapolated` disclosure.
 
-### v3 Audit and v4 Remediation (C1–C6)
+### v3 Audit and Later Reviews
 
-A second audit covered the v3 upgrade and returned **PASS WITH CAVEATS**: see [docs/v3_audit_report.md](docs/v3_audit_report.md). The report describes the state *before* the fixes below, so its numbers differ from those in this README. All six findings have been addressed in code or wording and re-run on CUDA, **but re-running did not remove every underlying problem.**
+A second audit covered the v3 upgrade: see [docs/v3_audit_report.md](docs/v3_audit_report.md). That report is a historical record, so its numbers differ from those above. A later hostile review of v4 (14 major findings) led to the Phase 2 code fixes and the Phase 3 re-runs. Current status:
 
-| Finding | What changed | Result after the re-run |
+| Finding | What changed | Status |
 |---|---|---|
-| **C1:** 4D ratchet price biased high | `4096/4096/512` collocation, 3 seeds, `300,000` CV-OOS paths per seed, 2D-FD-policy lower bound, dual upper bound | **Protocol fixed, bias remains.** PINN price is `+55.0 ± 39.9 bps` above the better lower bound. |
-| **C2:** ratchet LM block weighting | Extra `sqrt(n)` scaling removed from the LM objective | **Fixed.** |
-| **C3:** PINO v3 not better than v2 | Claim reworded; new direct-LM v4 operator | **v3 is still indistinguishable from v2** (`-0.4 ± 7.1 bps`). v4 beats v3 but not v2 at 95%. |
-| **C4:** calibrator ignored stochastic-rate variance | Hybrid H1-HW formula, MC parity check, separate `TimeDependentHW1F` curve fit | **Fixed for the tested case.** The 4D solvers still use a constant `theta_r`. |
-| **C5:** IFRS 17 premium and cohort edges | Premium is `w0 * notional`, edges cover `0.05–0.15`, clipped policies are counted, new-business cohort added | **Fixed.** `0` policies clipped. |
-| **C6:** SR 11-7 diagnostics | Worst violation listed per check | **Reporting fixed. The `FAIL` is genuine and remains** in 2D, 4D and 5D. |
+| **Ratchet price biased high, policy worse than 2D FD** | Exact depleted-account recursion, retrained on 3 seeds | **Policy fixed. Bias reduced** from `+84.7` to `+30.7 bps`, dominance violations remain |
+| **5D price outside its bracket** | Shape penalty, protected inception rows, 3 seeds, tighter penalty in the dual | **Fixed for the primary seed.** Seed 2028 still misses |
+| **PINO claims based on 20 contracts** | 60 contracts, own-policy decomposition, 60 aligned certificates | **Claims corrected.** v4 vs v2 fails Bonferroni |
+| **Forward 1-year run aged policies twice** | Issue age kept fixed, substep death benefits, pair bootstrap | **Fixed** |
+| **Variance swap had a spurious drift** | Centered on $E[Y^+]$ of the truncated Euler step | **Fixed.** v1/v2 hedging tables have not been re-run |
+| **Gamma hedge charged only equity costs** | Costs on all four legs, 50,000 paths | **Fixed.** The conclusion reversed |
+| **IFRS 17 RA used market risk** | Mortality and lapse shocks, release per group | **Fixed**, shock sizes are illustrative |
+| **PDE checks covered one time slice** | 118-slice SR 26-2 sweep over all nine checkpoints | **Reporting fixed. All nine fail the shape gate** |
 
-Other open points:
-
-- **Single seed:** every v4 result except the ratchet study.
-- **Silent fallbacks:** the benchmark runner still drops unknown arguments, and NaN Greeks still become 0 in the hedging backtest.
-- **Unverified scope:** no 4D GLWB has been trained or benchmarked.
-
-**Test suite:** `308/308` tests pass on RTX 2080 CUDA in `124.4 s`.
+**Test suite:** `398` tests, all passing in the last full CUDA run (`146.7 s`, console result, not stored in JSON).
 
 ---
 
 ## Quickstart & Reproducibility (PowerShell)
 
 ```powershell
-# 1. Editable install (Python >= 3.11, PyTorch with CUDA recommended)
-#    This also installs forward-laplacian-torch, which is imported as fltorch.
+# 1. Editable install (Python >= 3.11, PyTorch with CUDA recommended).
+#    Installs forward-laplacian-torch>=0.4.1,<0.5, which is imported as fltorch.
 pip install -e .
 
-# 2. Run the full 308-test unit suite (~125 s on RTX 2080)
-$env:PYTHONPATH = "src"
-python -m unittest discover -s tests -p "test_*.py" -v
+# 2. Run the 398 unit tests (~150 s on RTX 2080)
+$env:PYTHONPATH = "src;tests"
+python -m unittest discover -s tests -v
 
-# 3. Reproduce each core --mode standard stage (< 5 min per stage on RTX 2080)
-python scripts/run_all_experiments.py --mode standard --stages 1
-python scripts/run_all_experiments.py --mode standard --stages 2a
-python scripts/run_all_experiments.py --mode standard --stages 2b
-python scripts/run_all_experiments.py --mode standard --stages 3 plots
+# 3. Core v1/v2 stages
+python scripts/run_all_experiments.py --mode standard --stages 1 2a 2b 3 plots
+# The dual stage passes method="nested_mc" explicitly, so it still reproduces the v2 estimator.
+python scripts/run_upgrades.py --mode standard --stages dual solvency2 hedging extensions plots dashboard
 
-# 4. Reproduce all v2 upgrades (dual bounds, 500M Solvency II, hedging stress lab,
-#    Ratchet/GLWB, sensitivities, behavioral lapse, Fig 5-7 & HTML5 dashboard; ~2.5 min total)
-python scripts/run_upgrades.py --mode standard --stages dual solvency2
-python scripts/run_upgrades.py --mode standard --stages hedging extensions plots dashboard
+# 4. Plain PINNs, 3 seeds. Read the note below first, and never write to results/.
+python scripts/run_fltorch_benchmarks.py --mode standard --stages pinn2d pinn4d pinn5d --pinn-seeds 2026 2027 2028 --out-dir results_repro
 
-# 5. Reproduce the v3/v4 fltorch LM benchmarks, Fig 8 & dashboard (~32 min of stage time on RTX 2080)
-python scripts/run_fltorch_benchmarks.py --mode standard --stages pinn2d pinn4d pinn5d dual_fl
-python scripts/run_fltorch_benchmarks.py --mode standard --stages pino_v3 pino_v4
+# 5. Standard dual brackets for the saved checkpoints
+python scripts/run_fltorch_benchmarks.py --mode standard --stages dual_fl
+
+# 6. High-budget brackets and discretization sensitivity (~13 min). Writes to results_exp_gap/.
+python scripts/run_gap_tightening.py
+
+# 7. Ratchet, 3 seeds (~18 min). Stored seeds are reused, so use a new --out-dir to retrain them.
 python scripts/run_fltorch_benchmarks.py --mode standard --stages ratchet4d --ratchet-seeds 2026 2027 2028
-python scripts/run_fltorch_benchmarks.py --mode standard --stages plots dashboard
 
-# 6. Run the extended modules (~55 s): calibration, yield curve, SR 11-7, IFRS 17, ablation,
-#    hedging bands, gamma hedge, fair fees & free boundary.
-#    Needs the fl_pinn_*.pt and pino_4d_v4.pt checkpoints written by step 5.
-python scripts/run_v3_modules.py --ablation-mode standard
+# 8. PINO: full training, then the 60-contract evaluation with 60 certificates (~29 min)
+python scripts/run_fltorch_benchmarks.py --mode standard --stages pino_v3 pino_v4 --out-dir results_repro_pino
+python scripts/run_fltorch_benchmarks.py --mode standard --stages pino_v4 --pino-eval-only --pino-refresh-certs
 
-# 7. Smoke test: pass a separate --out-dir
-python scripts/run_fltorch_benchmarks.py --mode quick --out-dir results_smoke
-python scripts/run_v3_modules.py --ablation-mode quick --out-dir results_smoke
+# 9. Extended modules (~8 min). Needs the fl_*.pt and pino_4d_v4.pt checkpoints.
+python scripts/run_v3_modules.py --sr-points 4096
 
-# 8. Regenerate core CSV tables and Markdown summary from results/metrics.json
+# 10. Figure 8 and dashboard, core tables, and the documentation check
+python scripts/run_fltorch_benchmarks.py --stages plots dashboard
 python scripts/generate_report.py --metrics results/metrics.json --out-dir results/tables
+python scripts/verify_docs_consistency.py
 ```
 
-> **Quick runs can overwrite your standard results.** `run_all_experiments.py`, `run_upgrades.py` and `run_v3_modules.py` write to `results/` by default, so always add `--out-dir results_smoke` to a quick run. `run_fltorch_benchmarks.py --mode quick` is protected: it defaults to `results_quick` and refuses `results/` unless you pass `--force-overwrite`.
+Step 8 trains in `results_repro_pino`, which first needs a copy of `results/metrics.json` and `results/checkpoints/`.
 
-> **Ratchet seeds are cached.** Seeds already stored in `fltorch_metrics.json` are kept, so use a new `--out-dir` to retrain them from scratch.
+**Why `src;tests`?** An installed package can shadow the local `tests` folder, so `python -m unittest tests.test_x` may pick up the wrong module. `unittest discover -s tests` and a `PYTHONPATH` with both folders avoid that.
 
-> **Installing `fltorch`:** the PyPI distribution is named `forward-laplacian-torch` and the import name is `fltorch`. `pyproject.toml` requires `forward-laplacian-torch>=0.4.1`, so `pip install -e .` installs it. To install it alone, run `pip install "forward-laplacian-torch>=0.4.1"`.
+### Reproducing the Plain 2D/4D/5D Results
 
-- Pass `--mode quick` with a separate `--out-dir` to `run_all_experiments.py`, `run_upgrades.py` or `run_fltorch_benchmarks.py` for a fast smoke test. `run_v3_modules.py` has no `--mode`; it takes `--ablation-mode quick`.
-- Open **[results/dashboard/pinnsurance_dashboard.html](results/dashboard/pinnsurance_dashboard.html)** in any browser for interactive exploration of all results.
-- `run_all_experiments.py` also has a heavier `--mode paper` preset. Optional follow-up runs, such as a higher-resolution 4D ratchet and more seeds for the 2D/4D/5D models, are listed in **[RUN_QUEUE.md](RUN_QUEUE.md)** (in Norwegian).
+**The current `standard` preset is not the one behind the headline plain results.** The preset in `run_fltorch_benchmarks.py` still holds the stronger, unpromoted settings of the shape-penalty pilot. The checkpoints in `results/` were trained with these settings, which are stored per seed under `config`:
+
+| Setting | Headline checkpoints | Current `standard` preset | Command-line override |
+|---|---|---|---|
+| Shape states `n_no_arb` | 1,024 | 2,048 | `--pinn-n-no-arb 1024` |
+| Collocation passes | 2 | 3 | `--pinn-n-rad-passes 2` |
+| Inception share, 2D / 4D / 5D | 0.10 | 0.10 / 0.12 / 0.15 | `--pinn-inception-frac 0.10` |
+| Shape weights (Δ, Γ, $V_a$) | (1.0, 0.5, 6.0) | (2, 2, 8) in 2D, (2, 1.5, 8) in 4D/5D | None, edit the preset |
+| Shape margin | 0 | 1e-4 | None, edit the preset |
+
+- **Step 4 as written reproduces the pilot configuration.** For the headline configuration, edit the last two rows in the preset and add the three flags.
+- **Even then the match is not exact.** The shape sampler and the best-iterate restore changed after these checkpoints were trained. The saved checkpoints are the record: their SHA-256 hashes are in `run_manifest`.
+- **Do not run step 4 without `--out-dir`.** Stored seeds are reused only if their preset matches, so the run would replace the headline checkpoints.
+
+### Safeguards and Provenance
+
+- **Quick runs cannot overwrite `results/` by accident.** `run_fltorch_benchmarks.py --mode quick` and `run_v3_modules.py --ablation-mode quick` write to `results_quick/` and refuse `results/` unless `--force-overwrite` is given. `run_all_experiments.py` and `run_upgrades.py` have no such guard, so always pass `--out-dir results_smoke` to their quick runs.
+- **`run_manifest`** in the metrics files records the command, versions, GPU, git commit and checkpoint hashes. `stage_runs` names the run behind each stage. The stored runs used Python `3.13.5`, PyTorch `2.11.0+cu128`, `fltorch 0.4.1` and a working tree with uncommitted changes (`git_dirty = true`).
+- **Unknown options now raise an error** in the benchmark runner instead of being dropped.
+- **`verify_docs_consistency.py`** compares the numbers in this README, the methodology and the run queue with the JSON files.
+- Open work is listed in **[RUN_QUEUE.md](RUN_QUEUE.md)** (in Norwegian).
 
 ---
 
@@ -805,29 +915,34 @@ python scripts/generate_report.py --metrics results/metrics.json --out-dir resul
 
 ```text
 PinnSurance/
-├── README.md                                  # Project overview & verified empirical results
-├── RUN_QUEUE.md                               # Completed log & optional follow-up runs (Norwegian)
+├── README.md                                  # Project overview & empirical results
+├── RUN_QUEUE.md                               # Completed runs & open work (Norwegian)
+├── AUTONOMOUS_LOG.md                          # Timeline of the Phase 0-3 review and re-runs
 ├── pyproject.toml                             # Package configuration
 ├── docs/
-│   ├── methodology.md                         # Complete mathematical & algorithmic derivation
-│   └── v3_audit_report.md                     # Independent v3 audit (state before the v4 fixes)
+│   ├── methodology.md                         # Numerical methods & full results
+│   ├── theory_derivations.md                  # 15 theorems with proofs
+│   ├── pinnsurance_report.tex / .pdf          # Technical report
+│   └── v3_audit_report.md                     # Historical v3 audit (unchanged)
 ├── scripts/
 │   ├── run_all_experiments.py                 # Core staged CLI runner (quick / standard / paper)
 │   ├── run_upgrades.py                        # v2 upgrades CLI (dual, solvency2, hedging, extensions, plots, dashboard)
 │   ├── run_fltorch_benchmarks.py              # fltorch LM CLI (PINN, Ito dual, PINO v3/v4, ratchet, Fig 8, dashboard)
-│   ├── run_v3_modules.py                      # Extended modules CLI (calibration, SR 11-7, IFRS 17, hedging, fair fee, ...)
+│   ├── run_v3_modules.py                      # Extended modules CLI (calibration, SR 26-2, IFRS 17, hedging, fair fee, ...)
+│   ├── run_gap_tightening.py                  # High-budget dual brackets & discretization sensitivity
+│   ├── verify_docs_consistency.py             # Checks the docs against the metrics files
 │   └── generate_report.py                     # Core CSV + Markdown report generator
 ├── src/pinnsurance/
 │   ├── specs.py                               # Unified contract, market, payoff & domain specs
 │   ├── sim/paths.py                           # GPU SDE simulator (2D BS, 4D Heston+HW, 5D CIR)
 │   ├── solvers/
-│   │   ├── fd_2d.py                           # Exact 2D Rannacher + CN + PCHIP FD solver
+│   │   ├── fd_2d.py                           # Fine-grid 2D Rannacher + CN + PCHIP FD solver
 │   │   ├── fd_2d_ratchet.py                   # 2D FD solver for High-Water-Mark Ratchet GMWB & Lifetime GLWB
 │   │   ├── lsm.py                             # Control-Randomized LSM & OOS policy evaluator
 │   │   ├── nested_mc.py                       # Batched CRN Nested MC pricer & bump Greeks
-│   │   ├── dual_bounds.py                     # Brown-Smith-Sun (2010) dual bounds: nested MC & Ito penalty
+│   │   ├── dual_bounds.py                     # Brown-Smith-Sun (2010) dual estimates: nested MC & Ito penalty
 │   │   ├── ratchet_dual.py                    # Ito dual bounds & CV-OOS policy values for the ratchet
-│   │   └── pino_certificate.py                # Per-contract primal-dual certificates for PINO
+│   │   └── pino_certificate.py                # Per-contract primal-dual brackets for PINO
 │   ├── models/
 │   │   ├── networks.py                        # Single-GEMM residual SiLU & FiLM networks
 │   │   ├── pde_ops.py                         # Autograd PDE residuals, Greeks & put baseline
@@ -838,14 +953,14 @@ PinnSurance/
 │   │   ├── pino_policy_polish.py              # On-policy LM polish for PINO v4
 │   │   ├── fl_pde_ops.py                      # fltorch forward-mode PDE operators
 │   │   ├── fl_qvi_pinn.py                     # FP64 LM QVI-PINN (2D/4D/5D)
-│   │   └── fl_ratchet_pinn.py                 # FP64 LM High-Water-Mark Ratchet GMWB (2D/4D)
+│   │   └── fl_ratchet_pinn.py                 # FP64 LM Ratchet GMWB (2D/4D) & exact DepletedGMWBDP
 │   ├── hedging/
 │   │   ├── backtest.py                        # Self-financing 2D & 4D DVR backtester with no-trade bands
-│   │   ├── second_order_hedge.py              # DVR + gamma hedge with a rolling straddle
+│   │   ├── second_order_hedge.py              # DVR + gamma hedge with a rolling straddle & four-leg costs
 │   │   └── stress_lab.py                      # TC frontier, misspecification, 5D/PINO book hedging & Ito attribution
 │   ├── benchmarks/
 │   │   ├── fltorch_ablation.py                # Architecture & solver ablation
-│   │   ├── ifrs17.py                          # IFRS 17 VFA valuation & CSM amortization
+│   │   ├── ifrs17.py                          # IFRS 17 valuation, non-financial RA & per-group CSM release
 │   │   └── solvency2.py                       # 500M streaming SCR, QMC+IS SCR, 1-yr forward BOF, attribution & heatmap
 │   ├── calibration/
 │   │   ├── market_calibrator.py               # Hybrid H1-HW Heston + Hull-White 1F calibrator
@@ -853,17 +968,20 @@ PinnSurance/
 │   ├── analysis/
 │   │   ├── fair_fee_surface.py                # Newton fair-fee frontier with IFT sensitivities
 │   │   ├── free_boundary.py                   # QVI surrender & withdrawal boundaries
-│   │   ├── higher_greeks.py                   # SR 11-7 validation & full Hessian Greeks
+│   │   ├── higher_greeks.py                   # SR 26-2 / SR 11-7 diagnostics & full Hessian Greeks
 │   │   └── sensitivity.py                     # rho_vr sweep, age-65 Gompertz-CIR bridge & behavioral lapse spectrum
 │   └── viz/
 │       ├── plots.py                           # Core 300 DPI publication figures (Fig 1-4)
 │       ├── plots_extended.py                  # Extended 300 DPI publication figures (Fig 5-7)
 │       ├── plots_fltorch.py                   # fltorch publication figure (Fig 8)
 │       └── dashboard.py                       # Self-contained offline HTML5 executive dashboard builder
-├── tests/                                     # 308 unit tests covering solvers, models, hedging, S2, extended modules & viz
+├── tests/                                     # 398 unit tests covering solvers, models, hedging, S2, extended modules & viz
+├── results_exp_gap/                           # Dual-gap and discretization study
+├── results_exp_plain/                         # Shape-penalty pilot (not promoted)
+├── results_exp_ratchet/                       # Ratchet counterfactual & pre-fix backup
 └── results/
-    ├── metrics.json                           # Core machine-readable verified metrics
-    ├── upgrades_metrics.json                  # v2 upgrades machine-readable verified metrics
+    ├── metrics.json                           # Core machine-readable metrics
+    ├── upgrades_metrics.json                  # v2 upgrades machine-readable metrics
     ├── fltorch_metrics.json                   # v3/v4 fltorch LM machine-readable metrics
     ├── v3_modules_metrics.json                # Extended-module machine-readable metrics
     ├── plot_data.npz                          # Saved core arrays for figure regeneration

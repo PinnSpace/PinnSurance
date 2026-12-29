@@ -1,10 +1,12 @@
-"""CPU unit tests for Figure 8 (fltorch FP64 Levenberg-Marquardt breakthrough)."""
+"""CPU unit tests for Figure 8 (fltorch Levenberg-Marquardt benchmark summary)."""
 
 from __future__ import annotations
 
 import contextlib
 import copy
 import io
+import json
+import math
 from pathlib import Path
 import sys
 import tempfile
@@ -274,8 +276,9 @@ class TestPinoV3Enrichment(unittest.TestCase):
         self.assertIn("statistically indistinguishable from v2", verdict(-0.3, 6.3))
         self.assertIn("-0.3 ± 6.3 bps", verdict(-0.3, 6.3))
         self.assertIn("7 of 20", verdict(-0.3, 6.3))
-        self.assertIn("more accurate than v2", verdict(-20.0, 3.0))
-        self.assertIn("less accurate than v2", verdict(20.0, 3.0))
+        self.assertIn("shows lower LSM-rel. err than v2", verdict(-20.0, 3.0))
+        self.assertIn("shows higher LSM-rel. err than v2", verdict(20.0, 3.0))
+        self.assertIn("fails 3-way Bonferroni", verdict(-6.6, 3.0))
         self.assertNotIn("indistinguishable", verdict(-0.3, 6.3, n=2))
         self.assertIn("no accuracy claim", format_pino_v3_verdict(None))
 
@@ -288,28 +291,70 @@ class TestPinoV4Reports(unittest.TestCase):
             rows, self.base["stage3"]["unseen_policies"], None
         )
         paired["n_v4_wins"] = paired.pop("n_v3_wins")
-        self.fl["pino_v4"] = {"unseen_policies": rows, "paired_vs_v2": paired}
-        self.fl["dual_fl"] = {"2d": {"method_used": "ito"}}
+        self.fl["pino_v4"] = {
+            "unseen_policies": rows,
+            "paired_vs_v2": paired,
+            "paired_vs_v3": {"n_pairs": 60, "paired_abs_diff_mean_bps": -9.5,
+                             "paired_abs_diff_se_bps": 3.8, "n_v4_wins": 42},
+        }
+        self.fl["dual_fl"] = {"2d": {"method_used": "ito", "lb_mean": 1.0, "lb_se": 0.001, "ub_mean": 1.002,
+                                     "ub_se": 0.0005, "point_estimate": 1.004}}
 
     def test_panel_c_v4(self) -> None:
         fig, ax = plt.subplots()
         try:
-            plots_fltorch._plot_panel_c_pino_unseen(ax, self.fl, self.base, {})
+            plots_fltorch._plot_panel_c_pino_unseen(ax, self.fl, self.base)
             self.assertEqual(len(ax.patches), 12)
-            self.assertIn("v2 / v3 / v4", ax.get_title())
+            self.assertEqual(ax.get_title(), "(c) 10D PINO (4 states + τ + 4 contract/holder + ρ_sv): Unseen (n=5)")
+            self.assertEqual(ax.get_ylabel(), "Observed LSM-relative error (bps)")
+            self.assertEqual(
+                [t.get_text() for t in ax.get_legend().get_texts()],
+                ["PINO v2 (Adam)", "PINO v3 (fltorch LM)", "PINO v4 (direct LM)"],
+            )
             self.assertAlmostEqual(ax.containers[2][1].get_height(), np.sqrt(825))
             notes = "\n".join(t.get_text() for t in ax.texts)
-            self.assertIn("v3 ≈ v2", notes)
-            self.assertIn("Δ|error| vs v2 = -5.0 ± 0.0 bps", notes)
-            self.assertIn("wins 5/5 (100%)", notes)
+            self.assertIn("v3 is statistically indistinguishable from v2", notes)
+            self.assertIn("v4 shows lower LSM-rel. err than v2: Δ|error| = -5.0 ± 0.0 bps (SE), wins 5/5 (100%)", notes)
+            self.assertIn("v4 shows lower LSM-rel. err than v3: Δ|error| = -9.5 ± 3.8 bps (SE), wins 42/60 (70%)", notes)
         finally:
             plt.close(fig)
+
+    def test_panel_c_title_follows_sample_size(self) -> None:
+        for block, n in (
+            ({"unseen_summary": {"n_unseen": 60, "median_err_bps": 20.0}}, 60),
+            ({"unseen_policies": _unseen_rows((5.0,) * 7)}, 7),
+        ):
+            with self.subTest(n=n):
+                fig, ax = plt.subplots()
+                try:
+                    plots_fltorch._plot_panel_c_pino_unseen(ax, {"pino_v4": block}, {})
+                    self.assertTrue(ax.get_title().endswith(f"(n={n})"), ax.get_title())
+                finally:
+                    plt.close(fig)
+
+    def test_panel_a_names_the_fine_grid_reference(self) -> None:
+        for mode in ("standard", "quick"):
+            fig, ax = plt.subplots()
+            try:
+                fl = {**_make_synthetic_fltorch_metrics(), "meta": {"mode": mode}}
+                plots_fltorch._plot_panel_a_2d_fd(ax, fl, {})
+                self.assertIn("2D Fine-Grid FD", ax.get_title())
+                self.assertEqual(ax.get_ylabel(), "Error vs Fine-Grid 2D FD (bps)")
+                # The quoted discretization error was measured on the standard grid only.
+                self.assertEqual("161×51×40" in ax.get_xlabel(), mode == "standard")
+            finally:
+                plt.close(fig)
 
     def test_summary_v4(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             path = runner.write_fltorch_summary_md(self.fl, self.base, Path(tmp) / "summary.md")
             md = path.read_text(encoding="utf-8")
         self.assertIn("| ito |", md)
+        # 95% limits [0.99804, 1.00298], so the estimate lies 10.2 bps above the interval.
+        self.assertIn("| 1.00000 +/- 0.00100 | 1.00200 +/- 0.00050 | 1.00400 | [0.99804, 1.00298] | "
+                      "+20.0 | 49.4 | No (PINN +10.2 bps vs UB_95) |", md)
+        for column in ("lb_se", "ub_se", "[lb_95, ub_95]", "mean_gap_bps", "ci95_gap_bps", "price_in_ci95"):
+            self.assertIn(column, md)
         self.assertIn("| FLParametricPINO v4 | 28.7 | 25.0 |", md)
         self.assertIn("statistically indistinguishable from v2", md)
         self.assertIn("wins 5/5", md)
@@ -334,7 +379,12 @@ def _find_layout_collisions(fig) -> list[str]:
     problems: list[str] = []
     for ax in fig.axes:
         frame = ax.get_window_extent(renderer)
-        boxes = []
+        label = ax.xaxis.get_label().get_window_extent(renderer)
+        if ax.get_xlabel() and (label.x0 < frame.x0 or label.x1 > frame.x1):
+            problems.append(f"{ax.get_title()}: x label is wider than the axes")
+        boxes = [
+            ("inset", child.get_tightbbox(renderer)) for child in ax.child_axes
+        ]
         for text in ax.texts:
             patch = text.get_bbox_patch()
             boxes.append((text.get_text(), (patch or text).get_window_extent(renderer)))
@@ -365,13 +415,16 @@ def _find_layout_collisions(fig) -> list[str]:
 def _make_full_v4_metrics() -> tuple[dict, dict, dict]:
     """All optional blocks at once: v2/v3/v4, Ito duals, certificates and the ratchet dual."""
     paired_fl, paired_base = _make_paired_pino_metrics()
-    fl = {**_make_synthetic_fltorch_metrics(), **paired_fl}
+    fl = {**_make_synthetic_fltorch_metrics(), **paired_fl, "meta": {"mode": "standard"}}
     rows = _unseen_rows((5.0, -15.0, 25.0, -35.0, 45.0))
     paired = plots_fltorch._paired_pino_comparison(rows, paired_base["stage3"]["unseen_policies"], None)
     paired["n_v4_wins"] = paired.pop("n_v3_wins")
     fl["pino_v4"] = {
         "unseen_policies": rows,
         "paired_vs_v2": paired,
+        # The longest verdict wording at the largest planned sample size
+        "paired_vs_v3": {"n_pairs": 60, "paired_abs_diff_mean_bps": -10.0,
+                         "paired_abs_diff_se_bps": 15.1, "n_v4_wins": 42},
         "dual_certificates": {
             "rows": [
                 # gap_bps is the UB - LB mean gap here, as in certify_pino_contract
@@ -407,6 +460,8 @@ class TestDualCertificateReports(unittest.TestCase):
 
         def audit_then_save(fig, out_path):
             problems.extend(_find_layout_collisions(fig))
+            texts["suptitle"] = fig.get_suptitle()
+            texts.update({f"{ax.get_title()[:3]} xlabel": ax.get_xlabel() for ax in fig.axes})
             texts.update({ax.get_title()[:3]: "\n".join(t.get_text() for t in ax.texts) for ax in fig.axes})
             return save(fig, out_path)
 
@@ -422,9 +477,17 @@ class TestDualCertificateReports(unittest.TestCase):
     def test_fig8_full_v4_has_no_warnings_or_overlaps(self) -> None:
         problems, texts = self._render_fig8(*_make_full_v4_metrics())
         self.assertEqual(problems, [])
-        self.assertIn("PINO v4 is", texts["(c)"])
-        self.assertIn("Primal-Dual 95% Gap:", texts["(c)"])
+        self.assertEqual(
+            texts["suptitle"], "fltorch Second-Order LM: 2D Fine-Grid FD, PDE Residuals, 10D PINO & 4D Ratchet"
+        )
+        self.assertIn("v4 is statistically indistinguishable from v3", texts["(c)"])
+        self.assertIn("v4 shows lower LSM-rel. err than v2", texts["(c)"])
+        # The plain QVI-PINN gaps belong to the panel that shows these models, not to the PINO panel.
+        self.assertNotIn("Primal-Dual", texts["(c)"])
+        self.assertIn("4D: 86.2 → 36.8", texts["(b) xlabel"])
         self.assertIn(f"4D Dual 95% Gap: {_RATCHET_DUAL_GAP} (seed 2026)", texts["(d)"])
+        # Seed 2026 is priced at 1.126, inside [1.12402, 1.13096]; the seed mean must not be used.
+        self.assertIn("INSIDE CI95", texts["(d)"])
         self.assertEqual(texts["(b)"].count("x lower"), 3)
 
     def test_fig8_layout_without_v4_and_with_v1(self) -> None:
@@ -447,6 +510,75 @@ class TestDualCertificateReports(unittest.TestCase):
                     self.assertEqual(_find_layout_collisions(fig), [])
                 finally:
                     plt.close(fig)
+
+    def test_panel_b_badge_direction_and_color(self) -> None:
+        palette = plots_fltorch.OKABE_ITO
+        badge = plots_fltorch._pde_change_badge
+        self.assertEqual(badge(9.71e-4, 1.106e-3), ("+13.9% higher", palette["vermillion"]))
+        self.assertEqual(badge(9.71e-4, 1.106e-3, -5.0), ("+13.9% higher\nmax PDE -5.0%", palette["vermillion"]))
+        self.assertEqual(badge(2.4e-3, 2.0e-3, -10.9), ("1.2x lower\nmax PDE -10.9%", palette["green"]))
+        self.assertEqual(badge(2.4e-3, 2.0e-3, 20.0), ("1.2x lower\nmax PDE +20.0%", palette["orange"]))
+        self.assertEqual(badge(1.0, 0.98), ("-2.0% lower", palette["green"]))
+        self.assertEqual(badge(1.0, 1.0), ("no change", palette["grey"]))
+
+        fig, ax = plt.subplots()
+        try:
+            fl = {"pinn2d": {"pinn_history": {"mean_pde_rmse": 1.106e-3, "max_pde_rmse": 2.42e-3}}}
+            base = {"stage1": {"pinn_history": {"mean_pde_rmse": 9.71e-4, "max_pde_rmse": 1.476e-3}}}
+            plots_fltorch._plot_panel_b_pde_residuals(ax, fl, base)
+            self.assertEqual(ax.get_title(), "(b) Interior PDE RMSE: Adam vs FL-LM")
+            badges = [t for t in ax.texts if "max PDE" in t.get_text()]
+            self.assertEqual([t.get_text() for t in badges], ["+13.9% higher\nmax PDE +64.0%"])
+            self.assertNotEqual(badges[0].get_color(), palette["green"])
+            self.assertNotIn("lower", "".join(t.get_text() for t in ax.texts))
+        finally:
+            plt.close(fig)
+
+    def test_panel_a_shows_primary_seed_and_spread(self) -> None:
+        def seed(*errors: float) -> dict:
+            return dict(zip(("pinn_vs_fd_bps", "surface_err_median_bps", "surface_err_max_bps"), errors))
+
+        pinn = {**seed(0.5, 5.8, 36.1), "primary_seed": 2026,
+                "per_seed": {"2026": seed(0.5, 5.8, 36.1), "2027": seed(2.5, 4.7, 25.7), "2028": seed(6.4, 2.7, 37.5)}}
+        with plt.rc_context(plots_fltorch._PUBLICATION_RC):
+            fig, axes = plt.subplots(2, 2, figsize=(13.2, 9.2), constrained_layout=True)
+            try:
+                ax = axes[0, 0]
+                fl = {"pinn2d": pinn, "meta": {"mode": "standard"}}
+                plots_fltorch._plot_panel_a_2d_fd(ax, fl, _make_synthetic_base_metrics())
+                self.assertEqual(_find_layout_collisions(fig), [])
+                legend = [t.get_text() for t in ax.get_legend().get_texts()]
+                self.assertIn("FLBackwardQVIPINN (fltorch LM, seed 2026)", legend)
+                self.assertIn("Min–max over 3 seeds", legend)
+                self.assertIn("0.50\n[0.50–6.40]", [t.get_text() for t in ax.texts])
+                self.assertIn("2nd order assumed", ax.get_xlabel())
+                self.assertIn("not a proven error bound", ax.get_xlabel())
+            finally:
+                plt.close(fig)
+
+    def test_panel_d_dominance_inset_and_inclusion(self) -> None:
+        r4d = _make_three_seed_ratchet()
+        slices = r4d["value_slices"]
+        slices["ratchet_4d"][3] = slices["plain_4d"][3] - 0.0012
+        dual = {"lb_mean": 1.12, "lb_se": 0.0, "ub_mean": 1.125, "ub_se": 0.0, "seed": 2026}
+        r4d["fl_4d_ratchet_dual"] = dual
+        for s, e in r4d["per_seed"].items():
+            e["fl_4d_ratchet_dual"] = {**dual, "seed": int(s), "ub_mean": 1.125 if s == "2026" else 1.13}
+        fig, ax = plt.subplots()
+        try:
+            plots_fltorch._plot_panel_d_ratchet_curves(ax, {"ratchet4d": r4d})
+            (inset,) = ax.child_axes
+            # w = 0 has a zero difference, which is not a violation.
+            self.assertIn("1/61 points < 0, worst -12.0", inset.get_title())
+            self.assertTrue(any(np.allclose(line.get_ydata(), 0.0) for line in inset.lines))
+            text = "\n".join(t.get_text() for t in ax.texts)
+            self.assertIn("PINN +10.0 bps vs UB_95 | 2/3 seeds inside", text)
+        finally:
+            plt.close(fig)
+        status = plots_fltorch.dual_inclusion_status
+        self.assertEqual(status({"point": 0.99, "lb_95": 1.0, "ub_95": 1.1}), "PINN -100.0 bps vs LB_95")
+        self.assertEqual(status({"point": 1.05, "lb_95": 1.0, "ub_95": 1.1}), "INSIDE CI95")
+        self.assertEqual(status({"point": None, "lb_95": 1.0, "ub_95": 1.1}), "")
 
     def test_ratchet_dual_interval_inputs(self) -> None:
         interval = plots_fltorch.ratchet_dual_interval
@@ -547,6 +679,13 @@ class TestMultiSeedRatchet(unittest.TestCase):
 
     def test_stored_seeds_need_a_matching_preset(self) -> None:
         existing = _make_three_seed_ratchet()
+        for source in ("config", "preset_config"):
+            entry = {k: v for k, v in existing["per_seed"]["2026"].items() if k != "config"}
+            with self.subTest(source=source), contextlib.redirect_stdout(io.StringIO()):
+                one = {"per_seed": {"2026": {**entry, source: {"n_oos": 300_000}}}}
+                self.assertEqual(sorted(runner._retained_ratchet_seeds(one, {"n_oos": 300_000})), ["2026"])
+                one["per_seed"]["2026"].pop(source)
+                self.assertEqual(runner._retained_ratchet_seeds(one, {"n_oos": 300_000}), {})
         kept = runner._retained_ratchet_seeds(existing, {"n_oos": 300_000})
         self.assertEqual(sorted(kept), ["2026", "2027", "2028"])
         with contextlib.redirect_stdout(io.StringIO()) as buf:
@@ -607,8 +746,280 @@ class TestRunnerCli(unittest.TestCase):
         cfg = runner.FLTORCH_PRESETS["standard"]["ratchet4d"]
         self.assertEqual(
             [cfg[k] for k in ("n_oos", "n_pde", "n_term", "n_bc", "first_period_steps", "warm_period_steps")],
-            [300_000, 4096, 4096, 512, 40, 20],
+            [300_000, 3584, 4096, 512, 48, 24],
         )
+
+
+class TestRunnerContracts(unittest.TestCase):
+    """Provenance, strict option passing and seed separation of the benchmark runner."""
+
+    def _args(self, *argv: str):
+        return runner.build_parser().parse_args(list(argv))
+
+    def test_standard_presets(self) -> None:
+        presets = runner.FLTORCH_PRESETS["standard"]
+        for stage, weights, inception in (
+            ("pinn2d", (2.0, 2.0, 8.0), 0.10), ("pinn4d", (2.0, 1.5, 8.0), 0.12), ("pinn5d", (2.0, 1.5, 8.0), 0.15),
+        ):
+            cfg = presets[stage]
+            self.assertEqual(
+                (cfg["n_no_arb"], cfg["n_rad_passes"], cfg["no_arb_margin"], cfg["w_no_arb"],
+                 cfg["no_arb_weights"], cfg["inception_fraction"]),
+                (2048, 3, 1e-4, 0.05, weights, inception), stage,
+            )
+        cfg = presets["ratchet4d"]
+        self.assertEqual(
+            [cfg[k] for k in ("w_term", "w_w0", "inception_fraction", "n_rad_passes", "n_gamma", "refine_steps")],
+            [10.0, 1.0, 0.10, 3, 41, 8],
+        )
+
+    def test_cli_overrides_do_not_touch_the_shared_presets(self) -> None:
+        before = copy.deepcopy(runner.FLTORCH_PRESETS)
+        preset = runner._resolve_preset(self._args(
+            "--pinn-w-no-arb", "0.2", "--pinn-n-no-arb", "99", "--pinn-n-rad-passes", "2",
+            "--pinn-inception-frac", "0.3",
+        ))
+        for stage in ("pinn2d", "pinn4d", "pinn5d"):
+            self.assertEqual(
+                [preset[stage][k] for k in ("w_no_arb", "n_no_arb", "n_rad_passes", "inception_fraction")],
+                [0.2, 99, 2, 0.3],
+            )
+        self.assertEqual(preset["pino_v4"], before["standard"]["pino_v4"])
+        args = self._args("--pino-refresh-certs")
+        self.assertEqual((args.pino_cert_n, args.pino_cert_outer, args.pino_cert_primal), (60, 64, 100_000))
+        cfg = runner._resolve_preset(args)["pino_v4"]
+        self.assertEqual([cfg[k] for k in ("cert_contracts", "cert_n_outer", "cert_n_oos")], [60, 64, 100_000])
+        self.assertEqual(runner.FLTORCH_PRESETS, before)
+
+    def test_every_forwarded_option_is_accepted_by_its_target(self) -> None:
+        import inspect
+
+        from pinnsurance.models.fl_qvi_pinn import FLBackwardQVIPINN
+        from pinnsurance.models.fl_ratchet_pinn import FLRatchetQVIPINN
+        from pinnsurance.solvers.dual_bounds import compute_dual_upper_bound
+
+        ratchet = ("inception_fraction", "n_rad_passes", "w_term", "w_w0", "n_gamma")
+        for fn, names in ((FLBackwardQVIPINN.fit, runner.PINN_FIT_KEYS), (FLRatchetQVIPINN.fit, ratchet),
+                          (compute_dual_upper_bound, ("use_mixed_innovations", "use_exact_terminal_hedge"))):
+            self.assertLessEqual(set(names), set(inspect.signature(fn).parameters), fn.__qualname__)
+
+    def test_call_adapted_never_drops_options_silently(self) -> None:
+        def target(value_model, params=None, seed=0):
+            return value_model, params, seed
+
+        call = runner._call_adapted
+        self.assertEqual(call(target, {"value_model": 1, "seed": 3}), (1, None, 3))
+        self.assertEqual(call(target, {"value_model": 1, "market": 2}, {"market": ("params",)}), (1, 2, 0))
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            self.assertEqual(call(target, {"value_model": 1, "model": 1, "pinn_model": 1}), (1, None, 0))
+        self.assertIn("dropped duplicate alias argument(s) model, pinn_model", out.getvalue())
+        with self.assertRaisesRegex(TypeError, "use_mixed_innovations"):
+            call(target, {"value_model": 1, "use_mixed_innovations": True})
+        # An alias is only a duplicate if its value was passed under another name.
+        with self.assertRaisesRegex(TypeError, "model"):
+            call(lambda seed=0: seed, {"model": 1})
+        self.assertEqual(call(lambda **kw: kw, {"anything": 1}), {"anything": 1})
+
+    def test_ratchet_simulation_streams_never_repeat(self) -> None:
+        # Offsets of the plain OOS, ratchet OOS and both duals, with the per-period and per-batch strides
+        # of the simulators.
+        used = [
+            runner._ratchet_sim_seed(s, off) + 1_000_003 * batch + 10_007 * k
+            for s in range(2020, 2036) for off in (621, 622, 631, 632) for batch in range(20) for k in range(10)
+        ]
+        self.assertEqual(len(used), len(set(used)))
+        self.assertEqual(runner._ratchet_sim_seed(2026, 622), 2648)
+        self.assertEqual(runner._ratchet_sim_seed(2027, 621), 2027 + 100_000 + 621)
+
+    def test_joint_option_value_and_dominance(self) -> None:
+        def bound(lb: float, ub: float, se: float) -> dict:
+            return {"seed": 7, "lb_mean": lb, "ub_mean": ub, "lb_95": lb - 1.96 * se, "ub_95": ub + 1.96 * se}
+
+        joint = runner._joint_option_value(bound(1.12, 1.13, 1e-3), bound(1.02, 1.03, 5e-4))
+        self.assertAlmostEqual(joint["mean_bps"][0], 900.0)
+        self.assertAlmostEqual(joint["mean_bps"][1], 1100.0)
+        self.assertAlmostEqual(joint["lower_minus_lower_bps"], 1000.0)
+        self.assertAlmostEqual(joint["ci95_bps"][0], 900.0 - 1.96 * 15.0)
+        self.assertAlmostEqual(joint["ci95_bps"][1], 1100.0 + 1.96 * 15.0)
+        check = plots_fltorch.ratchet_dominance([1.0, 1.1, 1.2], [1.0, 1.1005, 1.1])
+        self.assertEqual((check["n_violations"], check["n_grid"]), (1, 3))
+        self.assertAlmostEqual(check["worst_violation_bps"], -5.0)
+
+        res = _make_three_seed_ratchet()
+        for i, e in enumerate(res["per_seed"].values()):
+            e["ratchet_dominance"] = {"n_violations": i, "worst_violation_bps": -float(i), "n_grid": 10}
+            e["ratchet_option_value_joint"] = {**joint, "seed": e["seed"]}
+        res = runner._aggregate_ratchet4d(res["per_seed"], _STATIC_RATCHET)
+        self.assertEqual(
+            res["ratchet_dominance"],
+            {"n_violations": 3, "worst_violation_bps": -2.0, "n_grid": 30, "n_seeds": 3},
+        )
+        self.assertEqual(res["ratchet_option_value_joint"]["seed"], 2026)
+        md = "\n".join(runner._ratchet_summary_md_lines(res))
+        self.assertIn("| 2028 | 2 / 10 | -2.0 | +1000.0 | [+870.6, +1129.4] |", md)
+
+    def test_stored_lower_bound_must_match_the_checkpoint(self) -> None:
+        model = mock.Mock(price_at_inception=lambda: 1.02)
+        with tempfile.TemporaryDirectory() as tmp:
+            ckpt = Path(tmp) / "m.pt"
+            ckpt.write_bytes(b"weights")
+            digest = runner.sha256_file(ckpt)
+            matches = runner._lb_matches_checkpoint
+            self.assertTrue(matches({"checkpoint_sha256": digest}, ckpt, model))
+            # A recorded hash decides, even if the price agrees.
+            self.assertFalse(matches({"checkpoint_sha256": "0" * 64, "pinn_price": 1.02}, ckpt, model))
+            self.assertTrue(matches({"pinn_price": 1.02}, ckpt, model))
+            self.assertFalse(matches({"pinn_price": 1.0201}, ckpt, model))
+            self.assertFalse(matches({}, ckpt, model))
+
+    def test_run_manifest_records_this_run_and_archives_older_ones(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp, contextlib.redirect_stdout(io.StringIO()):
+            out = Path(tmp)
+            (out / "checkpoints").mkdir()
+            (out / "checkpoints" / "fl_pinn_2d.pt").write_bytes(b"abc")
+            argv = ["--mode", "quick", "--device", "cpu", "--stages", "dashboard", "--out-dir", tmp]
+            for _ in range(2):
+                self.assertEqual(runner.main(argv), 0)
+            metrics = json.loads((out / "fltorch_metrics.json").read_text(encoding="utf-8"))
+        manifest = metrics["run_manifest"]
+        self.assertEqual(manifest["argv"], argv)
+        self.assertEqual(manifest["completed_stages"], ["dashboard"])
+        self.assertTrue(manifest["started_utc"].endswith("+00:00"))
+        for key in ("python", "torch", "fltorch", "cuda", "gpu_name", "git_head"):
+            self.assertIn(key, manifest)
+        self.assertIsNone(manifest["gpu_name"])
+        self.assertEqual(manifest["checkpoints"], {"fl_pinn_2d.pt": {
+            "sha256": "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad", "status": "available",
+        }})
+        self.assertEqual(len(metrics["run_manifest_history"]), 1)
+        self.assertEqual(metrics["stage_runs"]["dashboard"], manifest["started_utc"])
+
+    def test_nonfinite_values_are_reported_when_saved(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp, contextlib.redirect_stdout(io.StringIO()) as out:
+            path = Path(tmp) / "m.json"
+            runner._save_json(path, {"a": {"b": math.nan, "c": [1.0, math.inf]}, "ok": None})
+            stored = runner._load_json(path)
+            self.assertEqual(stored["a"], {"b": None, "c": [1.0, None]})
+            self.assertEqual(stored["json_nonfinite_conversions"], {"count": 2, "paths": ["/a/b", "/a/c/1"]})
+            # A later save keeps the record of values that are still null and drops repaired ones.
+            stored["a"]["b"] = 2.0
+            runner._save_json(path, stored)
+            self.assertEqual(runner._load_json(path)["json_nonfinite_conversions"], {"count": 1, "paths": ["/a/c/1"]})
+        self.assertIn("WARNING: stored 2 non-finite value(s) as null: /a/b, /a/c/1", out.getvalue())
+
+
+def _own_oos_rows() -> dict[str, list[dict]]:
+    """v2-v4 rows whose signed differences from the v4 own-policy value 1.0 are known (SE 10 bps)."""
+    signed = {"v4": (5.0, -25.0, -60.0, 30.0), "v2": (40.0, 10.0, -30.0, 20.0), "v3": (0.0, 0.0, 0.0, 100.0)}
+    rows = {v: _unseen_rows(x) for v, x in signed.items()}
+    for v, x in rows.items():
+        for row in x:
+            row["lsm_norm"] = 0.99  # the LSM reference must not enter the comparison
+    for row in rows["v4"]:
+        row.update(pino_oos_norm=1.0, pino_oos_se_norm=0.001)
+    return rows
+
+
+class TestPinoOwnPolicyAndCertificates(unittest.TestCase):
+    def test_v4_vs_own_oos_decomposition(self) -> None:
+        out = plots_fltorch.pino_own_oos_comparison(_own_oos_rows())
+        own = out["v4_vs_own_oos"]
+        self.assertAlmostEqual(own["mean_bps"], -12.5)
+        self.assertAlmostEqual(own["mae_bps"], 30.0)
+        self.assertAlmostEqual(own["rmse_bps"], math.sqrt((25 + 625 + 3600 + 900) / 4))
+        # Two-sided Bonferroni limit for n = 4 is z = 2.498, so contract 1 (z = -2.5) just fails.
+        self.assertEqual((own["n_below_own_2se"], own["n_below_own_bonferroni"], own["n_above_own_2se"]), (2, 2, 1))
+        self.assertAlmostEqual(own["bonferroni_z"], 2.4977, places=3)
+        self.assertEqual(own["worst_policy_idx"], 2)
+        self.assertAlmostEqual(own["worst_diff_bps"], -60.0)
+        self.assertAlmostEqual(own["worst_z_score"], -6.0)
+        self.assertEqual(own["failing_2se_indices"], [1, 2])
+        self.assertEqual(own["failing_bonferroni_indices"], [1, 2])
+
+        common = out["common_reference"]
+        self.assertEqual(common["versions"]["v4"], own)
+        self.assertAlmostEqual(common["versions"]["v3"]["rmse_bps"], 50.0)
+        self.assertEqual(common["ranking_by_rmse"], ["v2", "v4", "v3"])
+        # |v4| - |v2| = [-35, 15, 30, 10]
+        self.assertAlmostEqual(common["paired"]["v4_vs_v2"]["paired_abs_diff_mean_bps"], 5.0)
+        self.assertEqual(common["paired"]["v4_vs_v2"]["n_wins"], 1)
+        self.assertEqual(plots_fltorch.pino_own_oos_comparison({"v4": _unseen_rows((1.0, 2.0))}), {})
+
+    def test_decomposition_reaches_every_report(self) -> None:
+        from pinnsurance.viz.dashboard import build_interactive_dashboard
+
+        rows = _own_oos_rows()
+        fl = {"pino_v4": {"unseen_policies": rows["v4"], "v2_unseen_policies": rows["v2"],
+                          "v3_unseen_policies": rows["v3"], "v2_ref": {"n_unseen": 4}, "eval_only": True,
+                          "eval_elapsed_sec": 12.0, "stage_elapsed_sec": 400.0}}
+        _, base = _make_paired_pino_metrics()
+        with tempfile.TemporaryDirectory() as tmp:
+            md = runner.write_fltorch_summary_md(fl, base, Path(tmp) / "s.md").read_text(encoding="utf-8")
+            page = build_interactive_dashboard(base, {}, tmp, Path(tmp) / "d.html", fl).read_text(encoding="utf-8")
+        self.assertIn("| 2 | v4 vs v4_own_OOS | 4 | -12.5 | 30.0 | 35.9 | 2 | 2 | 1 | 2 | -60.0 | -6.0 |", md)
+        self.assertIn("priced more than 2 SE below their own policy: 1, 2.", md)
+        for token in (
+            'id="tbl-fl-pino-own"',
+            "<td>2 (-60.0 bps, z = -6.0)</td>",
+            "3 stochastic: W, v, r + piecewise-constant A",
+            "Current: PINO v2 / v3 / v4 on the Same Unseen Contracts (n=4)",
+            "Historical: PINO v2 Original Run on Its Own Contracts (n=5)",
+            "10D PINO v2 Unseen Med. Err (historical run)",
+            "<td>400.0 s (historical run)</td>",
+            "<td>fltorch LM: PINO v2/v3/v4 refreshed evaluation</td>",
+            "<td>12.0 s</td>",
+        ):
+            self.assertIn(token, page)
+
+    def test_certificate_contract_selection(self) -> None:
+        rows = _own_oos_rows()["v4"]
+        self.assertEqual(runner._select_certificate_contracts(rows, 2), [2, 1])
+        self.assertEqual(runner._select_certificate_contracts(rows, 3), [2, 1, 0])
+        for n in (4, 60):
+            self.assertEqual(runner._select_certificate_contracts(rows, n), [0, 1, 2, 3])
+        self.assertEqual(runner._select_certificate_contracts(rows, 0), [])
+
+    def test_refreshed_certificates_carry_their_provenance(self) -> None:
+        rows = _own_oos_rows()["v4"]
+        seen = {}
+
+        def certify(pino_model, psi_matrix, **kwargs):
+            seen.update(psi=np.array(psi_matrix), **kwargs)
+            out = [{"lb_mean": 1.0, "ub_mean": 1.001, "lb_95": 0.999, "ub_95": 1.003, "point_in_interval": True}
+                   for _ in psi_matrix]
+            return {"rows": out, "n_contracts": len(out), "point_in_interval_rate": 1.0}
+
+        cfg = runner._resolve_preset(self._refresh_args("2"))["pino_v4"]
+        with mock.patch.object(runner, "_load_optional", return_value=certify), \
+                contextlib.redirect_stdout(io.StringIO()):
+            cert = runner._certify_pino_v4(None, rows, cfg, None, None, None, None, 2026, "f" * 64)
+        keys = ("alpha", "g", "kappa", "x0", "rho_sv")
+        np.testing.assert_array_equal(seen["psi"], [[rows[i][k] for k in keys] for i in (2, 1)])
+        self.assertEqual((seen["n_outer"], seen["n_oos"]), (64, 100_000))
+        first = cert["rows"][0]
+        self.assertEqual(first["eval_index"], 2)
+        self.assertEqual(first["psi"], [rows[2][k] for k in keys])
+        self.assertEqual(first["checkpoint_sha256"], "f" * 64)
+        self.assertEqual(first["source_eval_population"], "current_eval")
+        self.assertAlmostEqual(first["mean_gap_bps"], 10.0)
+        self.assertAlmostEqual(first["ci95_gap_bps"], 40.0)
+
+        provenance = plots_fltorch.pino_certificate_provenance
+        v4 = {"unseen_policies": rows, "dual_certificates": cert, "checkpoint_sha256": "f" * 64}
+        info = provenance(v4)
+        self.assertTrue(info["is_current"])
+        self.assertEqual((info["n_certs"], info["n_eval"], info["n_outer"]), (2, 4, 64))
+        self.assertIn("not a representative sample", info["text"])
+        # A new checkpoint, other contracts, or a missing index all make the cohort historical.
+        self.assertIn("checkpoint has changed", provenance({**v4, "checkpoint_sha256": "0" * 64})["text"])
+        moved = [{**r, "alpha": r["alpha"] + 1e-3} for r in rows]
+        self.assertIn("parameters differ", provenance({**v4, "unseen_policies": moved})["text"])
+        old = {"rows": [{k: v for k, v in r.items() if k != "eval_index"} for r in cert["rows"]]}
+        self.assertIn("eval_index is absent", provenance({**v4, "dual_certificates": old})["text"])
+        self.assertEqual(provenance({"unseen_policies": rows}), {})
+
+    def _refresh_args(self, n: str):
+        return runner.build_parser().parse_args(["--pino-eval-only", "--pino-refresh-certs", "--pino-cert-n", n])
 
 
 class TestPlotsFlTorch(unittest.TestCase):
@@ -684,10 +1095,10 @@ class TestPlotsFlTorch(unittest.TestCase):
 
         fig, (ax_c, ax_d) = plt.subplots(1, 2)
         try:
-            plots_fltorch._plot_panel_c_pino_unseen(ax_c, fl_metrics, base_metrics, {})
+            plots_fltorch._plot_panel_c_pino_unseen(ax_c, fl_metrics, base_metrics)
             plots_fltorch._plot_panel_d_ratchet_curves(ax_d, fl_metrics)
             self.assertEqual(
-                [t.get_text() for t in ax_c.get_xticklabels()], ["Median", "RMSE", "Bias", "Max"]
+                [t.get_text() for t in ax_c.get_xticklabels()], ["Median", "RMSE", "Mean signed diff\nvs LSM", "Max"]
             )
             text_c = "\n".join(t.get_text() for t in ax_c.texts)
             text_d = "\n".join(t.get_text() for t in ax_d.texts)

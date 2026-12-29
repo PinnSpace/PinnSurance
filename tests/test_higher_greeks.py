@@ -13,7 +13,10 @@ from pinnsurance.analysis.higher_greeks import (
     compute_full_hessian_greeks,
     format_sr11_7_report,
     validate_model_pde_sr11_7,
+    validate_sr11_7_interior,
+    validate_sr11_7_multi_period,
 )
+from pinnsurance.models.fl_qvi_pinn import FLBackwardQVIPINN
 from pinnsurance.models.pde_ops import (
     bs_2d_pde_residual,
     heston_hw_4d_pde_residual,
@@ -686,6 +689,128 @@ class TestHigherGreeks(unittest.TestCase):
             )
         self.assertIn("**FAIL**", report)
         self.assertNotIn("**PASS**", report)
+
+
+class _AnalyticModel:
+    """Period "networks" given by one closed-form value function."""
+
+    def __init__(self, fn, dim=2, residual=0.0):
+        self.dim, self.contract = dim, GMWBContract(maturity=3.0, n_periods=3)
+        self.period_nets = {str(k): fn for k in (1, 2, 3)}
+        if residual is not None:
+            self._residual = lambda k, net, x, create_graph: (torch.full_like(x[:, 0], residual), None, None)
+
+    def eval_value(self, t, w, a, v=None, r=None, mu=None, side="minus"):
+        assert side == "minus"
+        return self.period_nets["1"](torch.zeros_like(w), w, a)
+
+
+class TestModelRiskGates(unittest.TestCase):
+    def test_pde_gate(self) -> None:
+        def value(t, state):  # increasing and convex, but no solution of the PDE
+            return 1.0 + state[:, 0] + 0.1 * state[:, 0] ** 2 + state[:, 1]
+
+        self.assertIs(validate_sr11_7_interior, validate_model_pde_sr11_7)
+        run = lambda **kw: validate_model_pde_sr11_7(value, 2, t_eval=0.5, n_points=64, **kw)  # noqa: E731
+        plain = run()
+        self.assertTrue(plain["passed_basic_bounds"] and plain["passed_all_gates"])
+        self.assertIsNone(plain["passed_pde_residual"])
+        self.assertNotIn("PDE residual gate", format_sr11_7_report(plain))
+        rms = plain["pde_residual_rms"]
+        for limit, ok in ((1.01 * rms, True), (0.99 * rms, False)):
+            diag = run(pde_rms_max=limit)
+            for key in ("passed_pde_residual", "passed_basic_bounds", "passed_all_gates"):
+                self.assertIs(diag[key], ok)
+            self.assertIn("PASS" if ok else "FAIL", format_sr11_7_report(diag))
+        for bad in (0.0, -1.0, math.nan):
+            with self.assertRaises(ValueError):
+                run(pde_rms_max=bad)
+
+    def test_multi_period_flags(self) -> None:
+        def good(tau, w, a, *z):
+            return w + 0.5 * a + 0.05 * w**2
+
+        res = validate_sr11_7_multi_period(_AnalyticModel(good), 2, n_points=32)
+        json.dumps(res)
+        self.assertEqual(len(res["slices"]), 3 * 5 * 2)
+        self.assertEqual(len(res["anniversary_checks"]), 2 * 2)  # t_1 and t_2, two regions
+        for key in ("passed_99pct", "passed_strict", "passed_pde_residual",
+                    "passed_all_gates_99pct", "passed_all_gates"):
+            self.assertIs(res[key], True)
+        self.assertNotIn("gamma", " ".join(res["anniversary_checks"][0]["greeks"]))
+
+        # Decreasing in `a` in the depleted corner only: invisible without that slice.
+        def corner(tau, w, a, *z):
+            return good(tau, w, a) - 2.0 * a * torch.exp(-((w / 0.1) ** 2))
+
+        full = validate_sr11_7_multi_period(_AnalyticModel(corner), 2, n_points=128, periods=[2])
+        self.assertFalse(full["passed_99pct"])
+        self.assertEqual(full["summary"]["va"]["worst_at"]["region"], "depleted_corner")
+        coords = full["summary"]["va"]["worst_at"]
+        self.assertTrue(0.01 <= coords["w"] <= 0.3 and 0.01 <= coords["a"] <= 0.25)
+        self.assertLess(full["summary"]["va"]["worst_value"], -1.0)
+
+        # A residual above the limit, and one that cannot be evaluated, both close the gate.
+        large = validate_sr11_7_multi_period(_AnalyticModel(good, residual=6e-3), 2, n_points=16)
+        self.assertTrue(large["passed_strict"])
+        self.assertIs(large["passed_pde_residual"], False)
+        self.assertFalse(large["passed_all_gates"] or large["passed_all_gates_99pct"])
+        self.assertEqual(large["summary"]["n_slices_failing_pde"], 30)
+        missing = validate_sr11_7_multi_period(_AnalyticModel(good, residual=None), 2, n_points=16)
+        self.assertIsNone(missing["passed_pde_residual"])
+        self.assertFalse(missing["passed_all_gates"])
+        ungated = validate_sr11_7_multi_period(
+            _AnalyticModel(good, residual=None), 2, n_points=16, pde_rms_max=None)
+        self.assertTrue(ungated["passed_all_gates"])
+
+    def test_multi_period_99pct_rule_and_nan(self) -> None:
+        def few(tau, w, a, *z):  # V_a = -1 for the largest a only
+            return w - 2.0 * torch.relu(a - 0.944) + 1.0 * a
+
+        options = dict(n_points=512, periods=[3], tau_slices=(0.5,), include_depleted_corner=False)
+        res = validate_sr11_7_multi_period(_AnalyticModel(few), 2, **options)
+        count = res["slices"][0]["greeks"]["va"]["n_violations"]
+        self.assertTrue(1 <= count <= 5, count)
+        self.assertTrue(res["passed_99pct"])
+        self.assertFalse(res["passed_strict"])
+
+        def broken(tau, w, a, *z):
+            return w * torch.where(w > 2.0, math.nan, 1.0)
+
+        res = validate_sr11_7_multi_period(_AnalyticModel(broken), 2, **options)
+        self.assertGreater(res["slices"][0]["greeks"]["delta"]["n_violations"], 100)
+        self.assertTrue(math.isnan(res["summary"]["delta"]["worst_value"]))
+
+    def test_multi_period_on_networks(self) -> None:
+        """All dimensions and periods; Greeks and residual agree with the forward-mode operators."""
+        for dim in (2, 4, 5):
+            torch.manual_seed(3)
+            model = FLBackwardQVIPINN(
+                dim, GMWBContract(maturity=2.0, n_periods=2), hidden_dim=8, num_layers=2, device="cpu"
+            )
+            res = validate_sr11_7_multi_period(model, dim, n_points=32, tau_slices=(0.25, 0.75))
+            json.dumps(res)
+            self.assertEqual(len(res["slices"]), 8)
+            self.assertEqual({r["side"] for r in res["anniversary_checks"]}, {"minus"})
+            for row in res["slices"]:
+                self.assertTrue(math.isfinite(row["pde_rms"]))
+                for name, key in (("delta", "delta"), ("gamma", "gamma")):
+                    worst = row["greeks"][name]
+                    g = model.eval_value_and_greeks(row["t"], **worst["worst_coords"])
+                    self.assertAlmostEqual(g[key], worst["worst_value"], places=8)
+            if dim == 2:  # the put ansatz of the last period is the exact solution
+                last = [r for r in res["slices"] if r["period"] == 2]
+                self.assertTrue(all(r["passed_strict"] and r["pde_rms"] < 1e-12 for r in last))
+
+    def test_multi_period_arguments(self) -> None:
+        model = _AnalyticModel(lambda tau, w, a: w)
+        for kwargs in (dict(periods=[4]), dict(periods=[]), dict(tau_slices=(0.0,)), dict(n_points=0)):
+            with self.subTest(kwargs=kwargs), self.assertRaises(ValueError):
+                validate_sr11_7_multi_period(model, 2, **kwargs)
+        with self.assertRaises(ValueError):
+            validate_sr11_7_multi_period(model, 4)
+        with self.assertRaises(TypeError):
+            validate_sr11_7_multi_period(object(), 2)
 
 
 if __name__ == "__main__":

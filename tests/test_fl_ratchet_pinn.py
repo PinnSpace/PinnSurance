@@ -13,6 +13,7 @@ import numpy as np
 import torch
 
 from pinnsurance.models.fl_ratchet_pinn import (
+    DepletedGMWBDP,
     FLRatchetPeriodNet,
     FLRatchetQVIPINN,
     REGIME_EXCESS,
@@ -23,12 +24,16 @@ from pinnsurance.models.fl_ratchet_pinn import (
     evaluate_ratchet_policy_oos,
 )
 from pinnsurance.models.pde_ops import compute_greeks
+from pinnsurance.sim.paths import simulate_one_period
 from pinnsurance.solvers.fd_2d_ratchet import FD2DRatchetSolver
 from pinnsurance.specs import (
     BlackScholesParams,
     GMWBContract,
     HestonHWParams,
+    gompertz_mortality,
 )
+
+CHECKPOINT_4D = Path(__file__).resolve().parents[1] / "results" / "checkpoints" / "fl_ratchet_4d.pt"
 
 
 class TestRatchetImpulseOperator(unittest.TestCase):
@@ -274,7 +279,7 @@ class TestLMObjectiveParity(unittest.TestCase):
     BLOCK_WEIGHTS = {"w0": 1.0, "wmax": 1.0, "term": 4.0, "zero": 4.0, "a0": 2.0}
     # Every per-row batch field of each boundary / data block
     BLOCK_FIELDS = {
-        "w0": ("x_w0", "A_w0", "b_w0", "disc_w0", "src_w0"),
+        "w0": ("x_w0", "A_w0", "b_w0", "disc_w0", "src_w0", "tgt_w0"),
         "wmax": ("x_wmax", "A_wmax", "src_wmax"),
         "term": ("x_term", "tgt_term"),
         "zero": ("x_zero",),
@@ -375,6 +380,13 @@ class TestLMObjectiveParity(unittest.TestCase):
                         self.BLOCK_WEIGHTS["zero"] * float(raw_zero.square().mean()),
                         f"{label} raw zero",
                     )
+                    self.assertIsNotNone(batch.tgt_w0)
+                    raw_w0 = net.correction_from_x(batch.x_w0)[:, 0] - batch.tgt_w0
+                    self._assert_rel(
+                        means["w0"],
+                        self.BLOCK_WEIGHTS["w0"] * float(raw_w0.square().mean()),
+                        f"{label} raw w0",
+                    )
                     if "term" in blocks:
                         raw_term = net.correction_from_x(batch.x_term)[:, 0] - batch.tgt_term
                         self._assert_rel(
@@ -392,6 +404,7 @@ class TestLMObjectiveParity(unittest.TestCase):
                         **{
                             f: torch.cat([getattr(batch, f)] * reps, dim=0)
                             for f in self.BLOCK_FIELDS[name]
+                            if getattr(batch, f) is not None  # w0 holds PDE rows or exact values
                         },
                     )
                     with torch.no_grad():
@@ -422,6 +435,237 @@ class TestLMObjectiveParity(unittest.TestCase):
                 )
 
         print(f"\n[C2 parity] max relative error LM vs _eval_metrics = {max_rel:.3e}", flush=True)
+
+
+class TestDepletedGMWBDP(unittest.TestCase):
+    """The depleted-account table against brute force, closed forms and Monte Carlo."""
+
+    @staticmethod
+    def _brute_force(contract: GMWBContract, cap: float, discount, refine: int = 4):
+        """Maximize over a lattice that contains every kink. Returns it and ``Z_1(dt)`` on it."""
+        n = round(cap * refine / contract.g_step)
+        a = np.arange(n + 1) * contract.g_step / refine
+        cash = a - contract.surrender_penalty * np.maximum(a - contract.g_step, 0.0)
+        value = cash
+        for k in range(contract.n_periods, 0, -1):
+            cont = discount(k) * value
+            if k > 1:
+                value = np.array([max(cash[g] + cont[i - g] for g in range(i + 1)) for i in range(n + 1)])
+        return a, cont, value
+
+    def test_2d_matches_brute_force(self) -> None:
+        def gompertz(k: int, tau: float) -> float:
+            x, w = np.polynomial.legendre.leggauss(20)
+            return math.exp(-0.5 * tau * float(w @ gompertz_mortality(k - tau * (1.0 - x) / 2.0, 70.0)))
+
+        cases = [
+            # A negative rate makes deferral valuable, a high one makes excess withdrawals optimal.
+            (BlackScholesParams(r=0.03), 70.0, 2.0, 0.10),
+            (BlackScholesParams(r=-0.02), None, 2.0, 0.10),
+            (BlackScholesParams(r=0.09), None, 1.25, 0.10),  # the last bucket is half full
+            (BlackScholesParams(r=0.03, mortality_rate=0.02), None, 1.0, 0.01),
+        ]
+        for bs, age, cap, kappa in cases:
+            with self.subTest(r=bs.r, age=age, cap=cap):
+                contract = GMWBContract(maturity=6.0, n_periods=6, surrender_penalty=kappa)
+                dp = DepletedGMWBDP(2, contract, bs, a_max=cap, mortality_age_x0=age)
+                self.assertEqual(dp.n_slopes, math.ceil(cap / 0.1 - 1e-9))
+
+                def discount(k: int, tau: float = 1.0) -> float:
+                    alive = gompertz(k, tau) if age is not None else math.exp(-bs.mortality_rate * tau)
+                    return alive * math.exp(-bs.r * tau)
+
+                a, cont, post = self._brute_force(contract, cap, discount)
+                np.testing.assert_allclose(dp.eval_continuation(0, a).numpy(), cont, rtol=0, atol=1e-10)
+                np.testing.assert_allclose(dp.eval(1, 1.0, a).numpy(), cont, rtol=0, atol=1e-10)
+                np.testing.assert_allclose(dp.eval(1, 0.0, a).numpy(), post, rtol=0, atol=1e-10)
+                np.testing.assert_allclose(
+                    dp.eval(1, 0.37, a).numpy(), discount(1, 0.37) * post, rtol=0, atol=1e-10
+                )
+
+    def test_4d_discrete_ou_bond_price(self) -> None:
+        """With one bucket and no anniversary maximum the value is a bond of the simulated OU scheme."""
+        r = torch.linspace(0.0, 0.08, 33, dtype=torch.float64)
+        for hhw in (HestonHWParams(), HestonHWParams(kappa_r=0.0, theta_r=0.0, sigma_r=0.004)):
+            contract = GMWBContract(maturity=10.0, n_periods=10, surrender_penalty=0.0)
+            dp = DepletedGMWBDP(4, contract, hhw, a_max=0.1)
+            h, n_sub = 1.0 / 24, 24
+            rho = math.exp(-hhw.kappa_r * h)
+            std = hhw.sigma_r * math.sqrt((1 - rho**2) / (2 * hhw.kappa_r) if hhw.kappa_r else h)
+
+            def bond(n: int) -> torch.Tensor:
+                # Loadings of h * sum_{l < n} r_l on r_0 and on the shock of every step.
+                load = np.array([h * sum(rho**l for l in range(n - i)) for i in range(n)])
+                mean = n * h * hhw.theta_r + load[0] * (r - hhw.theta_r)
+                return torch.exp(-mean + 0.5 * std**2 * float(load[1:] @ load[1:]))
+
+            # One period, including times off the substep grid of the simulation.
+            one = dp.eval(10, 1.0, 0.1, r) / 0.1
+            self.assertLess((one - bond(n_sub)).abs().max().item(), 1e-10)
+            for steps in (1, 7, 23):
+                part = dp.eval(10, steps * h, 0.1, r) / 0.1
+                self.assertLess((part - bond(steps)).abs().max().item(), 1e-10)
+            # Compound ten periods through the rate grid, without the anniversary maximum.
+            tau = torch.ones_like(dp.r_grid)
+            for k in range(10, 1, -1):
+                dp._post[k - 1] = dp._propagate(k, tau, dp.r_grid)[0]
+            ten = dp._propagate(1, torch.ones_like(r), r)[0][:, 0]
+            err = (ten - bond(10 * n_sub)).abs().max().item()
+            print(f"\n[Depleted DP] 10Y bond error {err:.2e} (kappa_r={hhw.kappa_r})", flush=True)
+            self.assertLess(err, 1e-5)
+
+    def test_4d_shape_time_and_rate_derivatives(self) -> None:
+        contract = GMWBContract()
+        dp = DepletedGMWBDP(4, contract, HestonHWParams(), a_max=2.0, mortality_age_x0=65.0)
+        r = torch.linspace(-0.02, 0.12, 15, dtype=torch.float64)
+        kinks = dp.breakpoints
+        for k in (1, 6, 10):
+            for tau in (0.0, 1e-4, 0.31, 1.0):
+                v = dp.eval(k, tau, kinks[:, None], r)
+                self.assertEqual(float(v[0].abs().max()), 0.0)
+                slopes = v.diff(dim=0) / contract.g_step
+                self.assertGreater(slopes.min().item(), 0.0)
+                self.assertLess(slopes.diff(dim=0).max().item(), 1e-12)  # concave
+                mid = dp.eval(k, tau, kinks[:-1, None] + 0.03, r)
+                torch.testing.assert_close(mid, v[:-1] + 0.03 * slopes, atol=1e-12, rtol=0)
+                grads = dp.eval_with_grads(k, tau, kinks[:-1, None], r)
+                torch.testing.assert_close(grads["V_a"], slopes, atol=1e-11, rtol=0)
+        # The anniversary value is the maximum over withdrawals of cash plus continuation.
+        a = torch.tensor([0.07, 0.4, 1.23, 2.0], dtype=torch.float64)
+        g = torch.linspace(0, 1, 2001, dtype=torch.float64) * a[:, None]
+        g = torch.cat((g, (a[:, None] - kinks).clamp(min=0), a[:, None].clamp(max=0.1)), dim=1)
+        cash = g - 0.1 * (g - 0.1).clamp(min=0)
+        for rate in (-0.01, 0.03, 0.1):
+            brute = (cash + dp.eval_continuation(4, a[:, None] - g, rate)).amax(1)
+            torch.testing.assert_close(dp.eval(4, 0.0, a, rate), brute, atol=1e-12, rtol=0)
+        # Continuity at both ends of the period and over the substeps, and V_r by differences.
+        for tau, limit in ((1e-9 * 1.01, 0.0), (1.0 - 2e-9, 1.0)):
+            gap = dp.eval(5, tau, a[:, None], r) - dp.eval(5, limit, a[:, None], r)
+            self.assertLess(gap.abs().max().item(), 1e-6)
+        for tau in (0.2, 0.37):
+            up, down = (dp.eval(5, tau, a[:, None], r + e) for e in (1e-5, -1e-5))
+            v_r = dp.eval_with_grads(5, tau, a[:, None], r)["V_r"]
+            self.assertLess((v_r - (up - down) / 2e-5).abs().max().item(), 1e-5)
+        # Many rows at one time take the tabulated route, which must agree with the direct one.
+        rates = torch.linspace(-0.02, 0.12, 700, dtype=torch.float64)
+        table = dp.eval(5, 0.37, 1.23, rates)
+        direct = torch.cat([dp.eval(5, 0.37, 1.23, part) for part in rates.split(100)])
+        self.assertLess((table - direct).abs().max().item(), 1e-6)
+        with self.assertRaises(ValueError):
+            dp.eval(0, 0.5, 1.0)
+        with self.assertRaises(ValueError):
+            dp.eval_continuation(10, 1.0)
+
+    def test_4d_matches_simulated_rates(self) -> None:
+        contract, hhw = GMWBContract(), HestonHWParams()
+        dp = DepletedGMWBDP(4, contract, hhw, a_max=2.0, mortality_age_x0=65.0)
+        n = 40_000
+        for k, r0, tau in ((3, 0.03, 1.0), (7, -0.01, 1.0), (7, 0.09, 1.0), (4, 0.06, 0.5)):
+            zero = torch.zeros(n, dtype=torch.float64)
+            sim = simulate_one_period(
+                4, zero, zero, k - tau, tau, hhw, r=zero + r0, n_substeps=round(24 * tau),
+                seed=99 + k, device="cpu", dtype=torch.float64, mortality_age_x0=65.0,
+            )
+            for a in (0.35, 1.0, 2.0):
+                pv = sim["discount_survival"] * dp.eval(k, 0.0, a, sim["r"])
+                z = float((pv.mean() - dp.eval(k, tau, a, r0)) / (pv.std() / math.sqrt(n)))
+                self.assertLess(abs(z), 3.0, f"k={k} r0={r0} tau={tau} a={a}")
+
+    def test_policy_attains_the_depleted_value(self) -> None:
+        """From w = 0 the policy of an untrained model is optimal: OOS equals the table."""
+        for dim, market in ((2, BlackScholesParams()), (4, HestonHWParams())):
+            contract = GMWBContract(maturity=5.0, n_periods=5, w0=0.0)
+            model = FLRatchetQVIPINN(dim=dim, contract=contract, market_params=market, hidden_dim=8,
+                                     num_layers=2, device="cpu")
+            oos = evaluate_ratchet_policy_oos(model.policy_fn, dim, contract, market, n_paths=4_000, device="cpu")
+            price = model.price_at_inception()
+            self.assertAlmostEqual(price, float(model.depleted_dp.eval_continuation(0, 1.0)), places=14)
+            # The simulation takes the hazard at substep midpoints, the table integrates it exactly.
+            self.assertLess(abs(oos["price"] - price), 3 * oos["std_err"] + 1e-7)
+
+    def test_model_uses_the_table_only_for_depleted_gmwb(self) -> None:
+        contract = GMWBContract(maturity=3.0, n_periods=3)
+        torch.manual_seed(3)
+        model = FLRatchetQVIPINN(dim=4, contract=contract, hidden_dim=8, num_layers=2, device="cpu")
+        dp = model.depleted_dp
+        w = torch.tensor([0.0, 1e-8, -0.1, 0.0, 1e-3, 0.8], dtype=torch.float64)
+        a = torch.tensor([1.0, 0.45, 1.3, 0.0, 1.0, 1.0], dtype=torch.float64)
+        r = torch.full_like(a, 0.05)
+        v = torch.full_like(a, 0.04)
+        on, on_cont = model.eval_value(1.6, w, a, v, r), model._continuation(1)(w, a, v, r)
+        greeks = model.eval_value_and_greeks(1.6, w, a, v, r)
+        model.use_depleted_dp = False
+        off, off_cont = model.eval_value(1.6, w, a, v, r), model._continuation(1)(w, a, v, r)
+        torch.testing.assert_close(on[:3], dp.eval(2, 0.4, a[:3], r[:3]), atol=1e-9, rtol=0)
+        torch.testing.assert_close(on_cont[:3], dp.eval_continuation(1, a[:3], r[:3]), atol=0, rtol=0)
+        self.assertEqual([on[3].item(), on_cont[3].item()], [0.0, 0.0])
+        self.assertTrue(torch.equal(on[4:], off[4:]) and torch.equal(on_cont[4:], off_cont[4:]))
+        self.assertGreater((on[:3] - off[:3]).abs().min().item(), 1e-3)
+        torch.testing.assert_close(greeks["V"], on, atol=1e-12, rtol=0)
+        exact = dp.eval_with_grads(2, 0.4, a[:3], r[:3])["V_r"]
+        torch.testing.assert_close(greeks["rho"][:3], exact, atol=1e-6, rtol=0)
+        self.assertEqual(greeks["gamma"][:3].tolist() + greeks["vega_v"][:3].tolist(), [0.0] * 6)
+        self.assertEqual(float(greeks["delta"][2]), 0.0)
+
+        glwb = FLRatchetQVIPINN(dim=2, contract=contract, glwb_mode=True, hidden_dim=8, num_layers=2, device="cpu")
+        self.assertIsNone(glwb.depleted_dp)
+        gen = torch.Generator().manual_seed(1)
+        x = glwb._sample_sobol_states(32, 1, gen)
+        batch = glwb._build_collocation_batch(1, x, x, 32, 7, 1, gen)
+        self.assertIsNone(batch.tgt_w0)
+        self.assertIsNotNone(batch.A_w0)
+        self.assertEqual(len(batch.x_term), 32)
+
+    def test_boundary_and_anchor_rows(self) -> None:
+        for dim, ratchet in ((2, True), (4, True), (2, False)):
+            contract = GMWBContract(maturity=2.0, n_periods=2)
+            model = FLRatchetQVIPINN(
+                dim=dim, contract=contract, enable_ratchet=ratchet, hidden_dim=8, num_layers=2, device="cpu"
+            )
+            gen = torch.Generator().manual_seed(5)
+            x = model._sample_sobol_states(128, 9, gen)
+            batch = model._build_collocation_batch(1, x, x, 128, 9, 4, gen)
+            net = model.period_nets["1"]
+            tau, w, a = batch.x_w0[:, :3].unbind(1)
+            rate = batch.x_w0[:, 4] if dim == 4 else None
+            target = batch.tgt_w0 + net.baseline_from_x(batch.x_w0)[:, 0]
+            torch.testing.assert_close(target, model.depleted_dp.eval(1, tau, a, rate), atol=1e-14, rtol=0)
+            self.assertEqual(float(w.abs().max()), 0.0)
+            self.assertTrue(bool((tau == 0).any() and (tau == 1).any() and ((tau > 0) & (tau < 1)).any()))
+            # Structural anniversary rows; the exact ones carry the exact target.
+            self.assertEqual(len(batch.x_term), 128 + 16)
+            w, a = batch.x_term[128:, 1], batch.x_term[128:, 2]
+            on_kink = (a / 0.1 - (a / 0.1).round()).abs() < 1e-9
+            exact = (w == 0) & on_kink
+            self.assertGreaterEqual(int(exact.sum()), 4)
+            self.assertGreaterEqual(int(((w > 0) & (w <= 0.05)).sum()), 3)
+            self.assertGreaterEqual(int((w == a).sum()), 4)
+            if ratchet:
+                self.assertGreaterEqual(int((w == model.ratchet_cap).sum()), 4)
+            rows = batch.x_term[128:][exact]
+            target = (batch.tgt_term[128:] + net.baseline_from_x(batch.x_term[128:])[:, 0])[exact]
+            rate = rows[:, 4] if dim == 4 else None
+            torch.testing.assert_close(
+                target, model.depleted_dp.eval(1, 0.0, rows[:, 2], rate), atol=1e-12, rtol=0
+            )
+
+    @unittest.skipUnless(CHECKPOINT_4D.exists(), "needs the stored 4D ratchet checkpoint")
+    def test_legacy_checkpoint_counterfactual(self) -> None:
+        prices = {}
+        for flag in (False, None):
+            model = FLRatchetQVIPINN.load(CHECKPOINT_4D, device="cpu", use_depleted_dp=flag)
+            self.assertEqual(model.use_depleted_dp, flag is None)
+            prices[flag] = evaluate_ratchet_policy_oos(
+                model.policy_fn, 4, model.contract, model.market_params, ratchet_cap=model.ratchet_cap,
+                mortality_age_x0=model.mortality_age_x0, n_paths=1_024, device="cpu",
+            )["price"]
+            exact = float(model.depleted_dp.eval(4, 0.5, 0.8, 0.03))
+            if flag is None:
+                self.assertAlmostEqual(model.eval_value(3.5, 0.0, 0.8), exact, places=9)
+        lift = 1e4 * (prices[None] - prices[False])
+        print(f"\n[Depleted DP] {CHECKPOINT_4D.name}: paired OOS {prices[False]:.6f} -> {prices[None]:.6f}, "
+              f"lift {lift:+.1f} bps on 1,024 paths", flush=True)
+        self.assertGreater(lift, 0.0)
 
 
 class TestFLRatchet2DAccuracy(unittest.TestCase):

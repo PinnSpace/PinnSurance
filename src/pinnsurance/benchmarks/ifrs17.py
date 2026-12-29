@@ -12,6 +12,10 @@ Variable Annuity Guaranteed Minimum Withdrawal Benefit (GMWB) portfolios:
    (``ra_var_based = max(0, VaR_alpha(V - E[V]))``) and Cost-of-Capital present value
    (``ra_coc_based`` over survival-weighted coverage units), allocated to policies
    non-negatively (``RA_i >= 0``, ``sum_i RA_i == RA``) via tail-contribution weights.
+   ``ra_risk_type`` selects what drives the scenarios. ``"market_proxy"`` (default) uses the
+   financial market shocks as an illustration only: IFRS 17 B86-B92 define the risk adjustment as
+   compensation for *non-financial* risk. ``"non_financial"`` holds the market at its base state
+   and uses mortality and lapse/withdrawal shocks.
 3. **Non-Offsetting Grouping & Inception Identity**:
    Policies are grouped into 2D cohorts ``(age_edges x g_edges)``. For every cohort ``g``:
        ``FCF_g = BEL_g + RA_g``
@@ -22,9 +26,14 @@ Variable Annuity Guaranteed Minimum Withdrawal Benefit (GMWB) portfolios:
    accounting identity holds at both cohort and portfolio levels:
        ``BEL + RA + CSM - Loss_Component == Premium``
 4. **CSM Amortization Schedule**:
-   Profitable-group CSM is released over ``year = 1..horizon_years`` in proportion to
-   expected in-force survival-weighted coverage units ``CU_t = sum_{i in profitable} A_{0,i} S_i(t)``,
-   with optional interest accretion via ``discount_rates``.
+   Each profitable cohort ``g`` releases its own CSM over ``year = 1..horizon_years`` in proportion
+   to its own in-force survival-weighted coverage units ``CU_{g,t} = sum_{i in g} A_{0,i} S_i(t)``,
+   with optional interest accretion via ``discount_rates``. The portfolio schedule is the sum of
+   the group schedules.
+
+This is an illustrative bridge. It does not test eligibility for the Variable Fee Approach
+(IFRS 17 B101-B109) or adjust the CSM for the entity's share of underlying items, so accretion and
+release follow general measurement model mechanics.
 """
 
 from __future__ import annotations
@@ -39,7 +48,7 @@ from typing import Any
 import numpy as np
 import torch
 
-from pinnsurance.specs import GMWBContract, HestonHWParams, gompertz_mortality
+from pinnsurance.specs import GMWBContract, HestonHWParams, gompertz_mortality, surrender_payoff
 
 
 # 8-point Gauss-Legendre nodes/weights on [0, 1] for integrating custom mortality_fn.
@@ -267,6 +276,85 @@ def _normalize_scenarios(
     }
 
 
+def generate_nonfinancial_scenarios(
+    n_scenarios: int = 1_000,
+    seed: int = 2029,
+    mortality_vol: float = 0.15,
+    mean_lapse: float = 0.03,
+    lapse_vol: float = 0.50,
+) -> dict[str, np.ndarray]:
+    """Draw mortality and lapse shocks for ``ra_risk_type="non_financial"``.
+
+    ``mortality_mult`` is a lognormal multiplier of the Gompertz hazard with mean one, and
+    ``lapse_fraction`` an independent lognormal fraction of the contract surrendered at once,
+    capped at one. The default sizes are illustrative and not calibrated to experience data.
+    """
+    if n_scenarios < 1:
+        raise ValueError("n_scenarios must be positive")
+    if min(mortality_vol, mean_lapse, lapse_vol) < 0.0:
+        raise ValueError("Shock sizes must be nonnegative")
+    z = np.random.default_rng(int(seed)).standard_normal((2, int(n_scenarios)))
+    return {
+        "mortality_mult": np.exp(mortality_vol * z[0] - 0.5 * mortality_vol**2),
+        "lapse_fraction": np.minimum(
+            mean_lapse * np.exp(lapse_vol * z[1] - 0.5 * lapse_vol**2), 1.0
+        ),
+    }
+
+
+def _normalize_nonfinancial_shocks(scenarios: Any) -> tuple[np.ndarray, np.ndarray, bool]:
+    """Return ``(mortality_mult, lapse_fraction, supplied)``, with neutral values when absent."""
+    keys = ("mortality_mult", "lapse_fraction")
+    given = {
+        key: np.atleast_1d(np.asarray(scenarios[key], dtype=np.float64)).reshape(-1)
+        for key in keys
+        if isinstance(scenarios, dict) and scenarios.get(key) is not None
+    }
+    if given:
+        n_s = max(arr.size for arr in given.values())
+        if isinstance(scenarios.get("s_mult"), (np.ndarray, torch.Tensor, list, tuple)):
+            n_s = len(scenarios["s_mult"])
+    elif isinstance(scenarios, dict):
+        n_s = int(np.size(scenarios["s_mult"]))
+    else:
+        n_s = len(scenarios)
+    mult = _as_1d_float(given.get(keys[0], 1.0), n_s, keys[0])
+    lapse = _as_1d_float(given.get(keys[1], 0.0), n_s, keys[1])
+    if not np.all(np.isfinite(mult) & (mult > 0.0)):
+        raise ValueError("mortality_mult must be finite and strictly positive")
+    if not np.all((lapse >= 0.0) & (lapse <= 1.0)):
+        raise ValueError("lapse_fraction must be in [0, 1]")
+    return mult, lapse, bool(given)
+
+
+def _amortize_group_csm(
+    csm: float, coverage_units: np.ndarray, accretion_rates: np.ndarray
+) -> dict[str, np.ndarray]:
+    """Release one group's CSM over its own coverage units ``CU_1..CU_H``.
+
+    Each year accretes interest, then releases ``CU_t / sum_{s >= t} CU_s`` of the balance. The
+    last year releases whatever is left.
+    """
+    h_years = len(coverage_units)
+    out = {key: np.zeros(h_years) for key in ("opening", "accretion", "released", "closing")}
+    remaining = np.cumsum(coverage_units[::-1])[::-1]
+    balance = float(csm)
+    for yr in range(h_years):
+        out["opening"][yr] = balance
+        out["accretion"][yr] = balance * accretion_rates[yr]
+        before = balance + out["accretion"][yr]
+        if yr == h_years - 1:
+            frac = 1.0
+        elif remaining[yr] > 1e-12:
+            frac = float(np.clip(coverage_units[yr] / remaining[yr], 0.0, 1.0))
+        else:
+            frac = 0.0
+        out["released"][yr] = before * frac
+        balance = 0.0 if yr == h_years - 1 else before - out["released"][yr]
+        out["closing"][yr] = balance
+    return out
+
+
 def _invoke_pricer(
     pino_model: Any,
     pricer_fn: Callable[..., Any] | None,
@@ -486,6 +574,7 @@ def run_ifrs17_vfa_valuation(
     pricer_fn: Callable[..., Any] | None = None,
     seed: int = 2026,
     clip_out_of_range: bool = False,
+    ra_risk_type: str = "market_proxy",
 ) -> dict[str, Any]:
     """Run IFRS 17 Variable Fee Approach (VFA) valuation, cohort grouping, and CSM amortization.
 
@@ -514,6 +603,15 @@ def run_ifrs17_vfa_valuation(
         clip_out_of_range: When ``False`` (default), raise ``ValueError`` if any policy's ``x0`` or
             ``g`` lies strictly outside its cohort edges. When ``True``, place such policies in the
             nearest end cohort; their count is reported as ``n_policies_clipped``.
+        ra_risk_type: ``"market_proxy"`` (default) computes the RA from the financial shocks in
+            ``scenarios``. ``"non_financial"`` ignores ``s_mult``, ``v`` and ``r`` and uses the
+            optional scenario keys ``mortality_mult`` (multiplier of the Gompertz hazard) and
+            ``lapse_fraction`` (fraction of each contract surrendered at once for its surrender
+            value; by homogeneity also a proportional excess withdrawal). See
+            :func:`generate_nonfinancial_scenarios`. Without these keys the RA is zero and
+            ``nonfinancial_shocks_supplied`` is False. A hazard multiplier ``m`` is priced as the
+            equivalent age shift ``log(m) / 0.085``, limited to the model's trained age range. The
+            number of policy-scenario pairs limited this way is ``n_mortality_shifts_clipped``.
 
     Returns:
         JSON-serializable dictionary with portfolio IFRS 17 bridge, Risk Adjustment details,
@@ -525,6 +623,9 @@ def run_ifrs17_vfa_valuation(
         raise ValueError(f"confidence_level must be in (0, 1), got {confidence_level}.")
     if ra_method not in ("var_coc", "var", "coc"):
         raise ValueError(f"ra_method must be 'var_coc', 'var', or 'coc', got {ra_method!r}.")
+    if ra_risk_type not in ("market_proxy", "non_financial"):
+        raise ValueError(f"ra_risk_type must be 'market_proxy' or 'non_financial', got {ra_risk_type!r}.")
+    non_financial = ra_risk_type == "non_financial"
     if float(coc_rate) < 0.0:
         raise ValueError(f"coc_rate must be >= 0, got {coc_rate}.")
     if int(horizon_years) < 1:
@@ -541,7 +642,13 @@ def run_ifrs17_vfa_valuation(
     hhw = getattr(pino_model, "hhw_params", None) or HestonHWParams()
 
     pol = _normalize_policies(policies, contract=c, hhw=hhw)
-    scn = _normalize_scenarios(scenarios, hhw=hhw)
+    shocks_supplied = False
+    if non_financial:
+        # The market stays at its base state: financial shocks never reach the pricer.
+        mort_mult, lapse_frac, shocks_supplied = _normalize_nonfinancial_shocks(scenarios)
+        scn = _normalize_scenarios(np.ones(mort_mult.size), hhw=hhw)
+    else:
+        scn = _normalize_scenarios(scenarios, hhw=hhw)
 
     n_p = int(pol["w0"].shape[0])
     n_s = int(scn["s_mult"].shape[0])
@@ -603,20 +710,53 @@ def run_ifrs17_vfa_valuation(
     store_full_matrix = (n_s * n_p) <= 2_000_000
     l_scn_matrix = np.empty((n_s, n_p), dtype=np.float64) if store_full_matrix else None
 
-    for s0 in range(0, n_s, scn_chunk):
-        s1 = min(s0 + scn_chunk, n_s)
-        scn_slice = {k: v[s0:s1] for k, v in scn.items()}
+    n_age_clipped = 0
+    if non_financial:
+        # A hazard multiplier is a shift of the Gompertz issue age. Each distinct multiplier gets
+        # its own pricer call, so callables always see the original portfolio size.
+        ranges = getattr(pino_model, "param_ranges", None) if pricer_fn is None else None
+        surrender_i = notional * surrender_payoff(pol["w0"], pol["a0"], pol["g"] * c.dt, pol["kappa"])
+        unique_mult, mult_idx = np.unique(mort_mult, return_inverse=True)
+        v_by_mult = np.empty((unique_mult.size, n_p), dtype=np.float64)
+        for u, mult in enumerate(unique_mult):
+            if mult == 1.0:
+                v_by_mult[u] = bel_i
+                continue
+            target = pol["x0"] + math.log(mult) / _GOMPERTZ_SLOPE_DEFAULT
+            shifted = target
+            if ranges is not None:
+                # Never move a policy that already lies outside the range further from its base.
+                shifted = np.clip(
+                    target,
+                    np.minimum(pol["x0"], ranges.x0[0]),
+                    np.maximum(pol["x0"], ranges.x0[1]),
+                )
+                n_age_clipped += int(np.sum(shifted != target)) * int(np.sum(mult_idx == u))
+            pol_u = dict(pol, x0=shifted, psi=pol["psi"].copy())
+            pol_u["psi"][:, 3] = shifted
+            v_by_mult[u] = notional * _invoke_pricer(
+                pino_model, pricer_fn, pol_u, base_scenario,
+                batch_size=min(int(chunk_size), max(n_p, 1)), period_k=period_k,
+            )[0]
+
+    def _scenario_values(rows: Any) -> tuple[np.ndarray, np.ndarray]:
+        """Contract values and net liabilities in dollars, both ``(len(rows), N_p)``."""
+        if non_financial:
+            # Work with changes from the base value, so unshocked scenarios are exactly zero.
+            lapse = lapse_frac[rows][:, None]
+            v_dollars = v_by_mult[mult_idx[rows]]
+            v_dollars = v_dollars + lapse * (surrender_i[None, :] - v_dollars)
+            return v_dollars, v_dollars - bel_i[None, :]
+        scn_part = {k: v[rows] for k, v in scn.items()}
         p_norm = _invoke_pricer(
-            pino_model,
-            pricer_fn,
-            pol,
-            scn_slice,
-            batch_size=int(chunk_size),
-            period_k=period_k,
+            pino_model, pricer_fn, pol, scn_part, batch_size=int(chunk_size), period_k=period_k
         )
         v_dollars = p_norm * notional[None, :]
-        w_dollars = scn_slice["s_mult"][:, None] * w0_dollars[None, :]
-        l_dollars = v_dollars - w_dollars
+        return v_dollars, v_dollars - scn_part["s_mult"][:, None] * w0_dollars[None, :]
+
+    for s0 in range(0, n_s, scn_chunk):
+        s1 = min(s0 + scn_chunk, n_s)
+        v_dollars, l_dollars = _scenario_values(slice(s0, s1))
         v_port_scn[s0:s1] = np.sum(v_dollars, axis=1)
         l_port_scn[s0:s1] = np.sum(l_dollars, axis=1)
         sum_l_policy += np.sum(l_dollars, axis=0)
@@ -674,17 +814,7 @@ def run_ifrs17_vfa_valuation(
             n_tail = int(tail_idx.size)
             for t0_i in range(0, n_tail, scn_chunk):
                 idx_c = tail_idx[t0_i : min(t0_i + scn_chunk, n_tail)]
-                scn_c = {k: v[idx_c] for k, v in scn.items()}
-                p_c = _invoke_pricer(
-                    pino_model,
-                    pricer_fn,
-                    pol,
-                    scn_c,
-                    batch_size=int(chunk_size),
-                    period_k=period_k,
-                )
-                w_c = scn_c["s_mult"][:, None] * w0_dollars[None, :]
-                tail_sum += np.sum(p_c * notional[None, :] - w_c, axis=0)
+                tail_sum += np.sum(_scenario_values(idx_c)[1], axis=0)
             tail_mean_policy = tail_sum / float(n_tail)
 
         contrib = np.maximum(tail_mean_policy - mean_l_policy, 0.0)
@@ -725,7 +855,7 @@ def run_ifrs17_vfa_valuation(
     mat_is_onerous = np.zeros((n_age_bins, n_g_bins), dtype=bool)
 
     cohorts: list[dict[str, Any]] = []
-    profitable_policy_mask = np.zeros(n_p, dtype=bool)
+    profitable_groups: list[tuple[int, int, float, np.ndarray]] = []
     profitable_group_count = 0
     onerous_group_count = 0
 
@@ -758,7 +888,7 @@ def run_ifrs17_vfa_valuation(
                 onerous_group_count += 1
             else:
                 profitable_group_count += 1
-                profitable_policy_mask |= mask
+                profitable_groups.append((a_b, g_b, csm_g, mask))
 
             mat_n[a_b, g_b] = cnt
             mat_prem[a_b, g_b] = prem_g
@@ -804,61 +934,80 @@ def run_ifrs17_vfa_valuation(
 
     # 5) CSM Amortization Schedule over year = 1..horizon_years
     accretion_rates = _resolve_discount_rates(discount_rates, h_years, default_rate=0.0)
-    if np.any(profitable_policy_mask):
-        cu_prof_all = np.sum(
-            pol["a0_dollars"][profitable_policy_mask, None] * surv_mat[profitable_policy_mask],
-            axis=0,
-        )
-    else:
-        cu_prof_all = np.zeros(h_years + 1, dtype=np.float64)
-
-    # Coverage units provided in year t = 1..horizon_years: CU_t = sum_{i in profitable} A_{0,i} S_i(t)
-    cu_years = cu_prof_all[1 : h_years + 1]
-
-    csm_schedule: list[dict[str, Any]] = []
-    opening_csm = csm_total
-    total_accretion = 0.0
-    total_released = 0.0
-    pv_released = 0.0
-    cum_acc_factor = 1.0
-
-    for yr_idx in range(h_years):
-        year = yr_idx + 1
-        r_t = float(accretion_rates[yr_idx])
-        accretion = opening_csm * r_t
-        csm_before_release = opening_csm + accretion
-
-        cu_t = float(cu_years[yr_idx])
-        cu_rem = float(np.sum(cu_years[yr_idx:]))
-        if year == h_years:
-            release_frac = 1.0
-        elif cu_rem > 1e-12:
-            release_frac = float(np.clip(cu_t / cu_rem, 0.0, 1.0))
-        else:
-            release_frac = 0.0
-
-        csm_released = csm_before_release * release_frac
-        closing_csm = 0.0 if year == h_years else float(csm_before_release - csm_released)
-
-        cum_acc_factor *= 1.0 + r_t
-        total_accretion += accretion
-        total_released += csm_released
-        if abs(cum_acc_factor) > 1e-12:
-            pv_released += csm_released / cum_acc_factor
-
-        csm_schedule.append(
+    pv_factors = np.cumprod(1.0 + accretion_rates)
+    totals = {key: np.zeros(h_years) for key in ("opening", "accretion", "released", "closing")}
+    cu_years = np.zeros(h_years, dtype=np.float64)
+    group_schedules: list[dict[str, Any]] = []
+    group_pv = 0.0
+    for a_b, g_b, csm_g, mask in profitable_groups:
+        cu_g = np.sum(pol["a0_dollars"][mask, None] * surv_mat[mask, 1 : h_years + 1], axis=0)
+        sched = _amortize_group_csm(csm_g, cu_g, accretion_rates)
+        # Two independent identities: undiscounted roll-forward and present value of releases.
+        errors = [abs(csm_g + sched["accretion"].sum() - sched["released"].sum() - sched["closing"][-1])]
+        if np.all(np.abs(pv_factors) > 1e-12):
+            pv_g = float(np.sum(sched["released"] / pv_factors))
+            group_pv += pv_g
+            errors.append(abs(pv_g - csm_g))
+        group_schedules.append(
             {
-                "year": int(year),
-                "opening_csm": float(opening_csm),
-                "interest_accretion": float(accretion),
-                "accretion_rate": float(r_t),
-                "coverage_units": float(cu_t),
-                "release_fraction": float(release_frac),
-                "csm_released": float(csm_released),
-                "closing_csm": float(closing_csm),
+                "age_bin_index": int(a_b),
+                "g_bin_index": int(g_b),
+                "initial_csm": float(csm_g),
+                "coverage_units": cu_g.tolist(),
+                "opening_csm": sched["opening"].tolist(),
+                "interest_accretion": sched["accretion"].tolist(),
+                "csm_released": sched["released"].tolist(),
+                "closing_csm": sched["closing"].tolist(),
+                "reconciliation_err": float(max(errors) / max(csm_g, 1.0)),
             }
         )
-        opening_csm = closing_csm
+        cu_years += cu_g
+        for key, total in totals.items():
+            total += sched[key]
+
+    max_group_err = max((grp["reconciliation_err"] for grp in group_schedules), default=0.0)
+    total_accretion = float(totals["accretion"].sum())
+    total_released = float(totals["released"].sum())
+    before_release = totals["opening"] + totals["accretion"]
+    csm_schedule: list[dict[str, Any]] = [
+        {
+            "year": yr + 1,
+            "opening_csm": float(totals["opening"][yr]),
+            "interest_accretion": float(totals["accretion"][yr]),
+            "accretion_rate": float(accretion_rates[yr]),
+            "coverage_units": float(cu_years[yr]),
+            # Effective portfolio release; each group has its own fraction.
+            "release_fraction": (
+                float(totals["released"][yr] / before_release[yr])
+                if abs(before_release[yr]) > 1e-12
+                else float(yr == h_years - 1)
+            ),
+            "csm_released": float(totals["released"][yr]),
+            "closing_csm": float(totals["closing"][yr]),
+        }
+        for yr in range(h_years)
+    ]
+    portfolio_err = abs(csm_total + total_accretion - total_released - totals["closing"][-1]) / max(
+        csm_total, 1.0
+    )
+
+    if non_financial:
+        ra_classification = "non_financial_mortality_lapse_ra"
+        ra_disclosure = (
+            "Uses mortality and lapse/withdrawal shocks at the base market state; financial shocks "
+            "are excluded. Expense risk is not modelled."
+        )
+        if not shocks_supplied:
+            ra_disclosure += (
+                " No mortality or lapse shocks were supplied, so the RA is zero by construction. "
+                "This does not mean that non-financial risk is absent."
+            )
+    else:
+        ra_classification = "illustrative_market_risk_proxy"
+        ra_disclosure = (
+            "Uses financial market shocks as an illustrative proxy; IFRS 17 B86-B92 requires "
+            "non-financial risk."
+        )
 
     elapsed_sec = time.perf_counter() - t0
 
@@ -871,6 +1020,12 @@ def run_ifrs17_vfa_valuation(
         "horizon_years": h_years,
         "confidence_level": float(confidence_level),
         "ra_method": str(ra_method),
+        "ra_risk_type": str(ra_risk_type),
+        "ra_classification": ra_classification,
+        "ra_disclosure": ra_disclosure,
+        "nonfinancial_shocks_supplied": bool(shocks_supplied),
+        "n_mortality_shifts_clipped": n_age_clipped,
+        "vfa_eligibility": "not_assessed_illustrative_gmm_bridge",
         "coc_rate": float(coc_rate),
         "seed": int(seed),
         "elapsed_sec": float(elapsed_sec),
@@ -907,12 +1062,15 @@ def run_ifrs17_vfa_valuation(
             "is_onerous": mat_is_onerous.tolist(),
         },
         # CSM Amortization Schedule
+        "csm_amortization_mode": "per_group",
+        "max_group_reconciliation_err": float(max(max_group_err, portfolio_err)),
+        "csm_group_schedules": group_schedules,
         "csm_schedule": csm_schedule,
         "csm_amortization_summary": {
             "initial_csm": float(csm_total),
             "total_interest_accretion": float(total_accretion),
             "total_csm_released": float(total_released),
-            "pv_csm_released": float(pv_released),
+            "pv_csm_released": float(group_pv),
             "final_closing_csm": float(csm_schedule[-1]["closing_csm"]) if csm_schedule else 0.0,
         },
     }
@@ -936,6 +1094,13 @@ def format_ifrs17_markdown(report: dict[str, Any]) -> str:
         f"**Identity Residual:** `{float(report.get('offset_check_err', 0.0)):.3e}` "
         f"(rel `{float(report.get('relative_identity_error', 0.0)):.3e}`)"
     )
+    if "ra_disclosure" in report:
+        lines.append(f"- **RA basis:** `{report['ra_classification']}`. {report['ra_disclosure']}")
+    if "vfa_eligibility" in report:
+        lines.append(
+            f"- **VFA eligibility:** `{report['vfa_eligibility']}` | "
+            f"**CSM amortization:** `{report.get('csm_amortization_mode', 'n/a')}`"
+        )
     n_clipped = int(report.get("n_policies_clipped", 0))
     if n_clipped > 0:
         lines.append(
@@ -1008,6 +1173,7 @@ def format_ifrs17_markdown(report: dict[str, Any]) -> str:
 
 __all__ = [
     "compute_survival_coverage_units",
+    "generate_nonfinancial_scenarios",
     "run_ifrs17_vfa_valuation",
     "format_ifrs17_markdown",
 ]

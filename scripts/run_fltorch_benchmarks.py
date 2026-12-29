@@ -4,13 +4,16 @@ Stages:
     pinn2d    : 2D Black-Scholes FP64 LM QVI-PINN vs FD2DSolver, OOS, and 2D hedging
     pinn4d    : 4D Heston + Hull-White FP64 LM QVI-PINN, OOS, and 4D DVR hedging
     pinn5d    : 5D Heston + Hull-White + CIR Mortality FP64 LM QVI-PINN and OOS
+                (all three: multi-seed via --pinn-seeds; sequential runs accumulate per seed)
     dual_fl   : Certified Brown-Smith-Sun primal-dual bounds for 2D/4D/5D fltorch models
     pino_v3   : FiLM-PINO v3 (Adam + fltorch Krylov-CG LM polish), 20 LHS unseen & S2 SCR
     pino_v4   : Direct LM parametric PINO with on-policy polish, paired CV-LSM, primal-dual
-                certificates and importance-sampled SCR
+                certificates and importance-sampled SCR (--pino-eval-only reprices the
+                unseen contracts with the saved checkpoints, without training; adding
+                --pino-refresh-certs also certifies contracts of that same evaluation)
     ratchet4d : 2D FD Ratchet parity & 4D Heston+HW Plain vs High-Water-Mark Ratchet GMWB
-                (multi-seed via --ratchet-seeds; sequential runs accumulate per seed),
-                with a dual upper bound on the primary seed
+                (multi-seed via --ratchet-seeds; sequential runs accumulate per seed), with dual
+                upper bounds and ratchet-minus-plain dominance checks for every seed
     plots     : Generate Fig 8 fltorch breakthrough publication figure
     dashboard : Build offline HTML5 executive dashboard with fltorch 2nd-Order LM tab
 
@@ -21,7 +24,9 @@ Quick mode refuses to write into ``results/`` unless ``--force-overwrite`` is gi
 from __future__ import annotations
 
 import argparse
+import copy
 from dataclasses import replace
+from datetime import datetime, timezone
 import gc
 import importlib
 import inspect
@@ -43,6 +48,12 @@ matplotlib.use("Agg")
 import numpy as np
 import torch
 
+from pinnsurance.benchmarks.fltorch_ablation import (
+    build_run_manifest,
+    json_sanitize as _json_sanitize,
+    sha256_file,
+    stamp_nonfinite_conversions,
+)
 from pinnsurance.specs import (
     BlackScholesParams,
     DomainBounds,
@@ -54,8 +65,10 @@ from pinnsurance.specs import (
     set_seed,
 )
 from pinnsurance.viz.plots_fltorch import (
-    _paired_pino_comparison, enrich_pino_v3_metrics, format_pino_v3_verdict,
-    format_pino_v4_verdict, pino_comparison_blocks, pino_unseen_error_stats,
+    _paired_note, _paired_pino_comparison, dual_inclusion_status, enrich_pino_v3_metrics,
+    format_pino_v3_verdict, format_pino_v4_verdict, pino_certificate_provenance,
+    pino_comparison_blocks, pino_own_oos_comparison, pino_unseen_error_stats, primal_dual_interval,
+    ratchet_dominance, ratchet_dual_by_seed,
 )
 
 
@@ -76,7 +89,13 @@ FLTORCH_PRESETS: dict[str, dict[str, Any]] = {
     "quick": {
         "pinn2d": {
             "arch": "rwf_mlp",
-            "w_no_arb": 1.0,
+            "w_no_arb": 0.05,
+            "n_no_arb": 32,
+            "no_arb_weights": (1.0, 0.5, 6.0),
+            "no_arb_margin": 0.0,
+            "no_arb_beta": None,
+            "inception_fraction": 0.10,
+            "n_rad_passes": 2,
             "control_variate": True,
             "refine_steps": 2,
             "hidden_dim": 16,
@@ -100,7 +119,13 @@ FLTORCH_PRESETS: dict[str, dict[str, Any]] = {
         },
         "pinn4d": {
             "arch": "rwf_mlp",
-            "w_no_arb": 1.0,
+            "w_no_arb": 0.05,
+            "n_no_arb": 32,
+            "no_arb_weights": (1.0, 0.5, 6.0),
+            "no_arb_margin": 0.0,
+            "no_arb_beta": None,
+            "inception_fraction": 0.10,
+            "n_rad_passes": 2,
             "control_variate": True,
             "refine_steps": 2,
             "hidden_dim": 16,
@@ -121,7 +146,13 @@ FLTORCH_PRESETS: dict[str, dict[str, Any]] = {
         },
         "pinn5d": {
             "arch": "rwf_mlp",
-            "w_no_arb": 1.0,
+            "w_no_arb": 0.05,
+            "n_no_arb": 32,
+            "no_arb_weights": (1.0, 0.5, 6.0),
+            "no_arb_margin": 0.0,
+            "no_arb_beta": None,
+            "inception_fraction": 0.10,
+            "n_rad_passes": 2,
             "control_variate": True,
             "refine_steps": 2,
             "hidden_dim": 16,
@@ -143,6 +174,8 @@ FLTORCH_PRESETS: dict[str, dict[str, Any]] = {
             "n_inner": 0,
             "method": "ito",
             "antithetic": True,
+            "use_mixed_innovations": True,
+            "use_exact_terminal_hedge": True,
             "outer_chunk": 2,
             "n_w": 17,
             "n_a": 11,
@@ -194,6 +227,7 @@ FLTORCH_PRESETS: dict[str, dict[str, Any]] = {
             "log_every": 5,
             "polish_paths": 64,
             "polish_steps": 2,
+            "polish_test_paths": 256,
             "polish_on_policy_fraction": 0.5,
             "cert_contracts": 1,
             "cert_n_outer": 4,
@@ -214,6 +248,11 @@ FLTORCH_PRESETS: dict[str, dict[str, Any]] = {
             "arch": "rwf_mlp",
             "scaling": "identity",
             "w_no_arb": 1.0,
+            "w_term": 10.0,
+            "w_w0": 1.0,
+            "inception_fraction": 0.10,
+            "n_rad_passes": 2,
+            "n_gamma": 17,
             "control_variate": True,
             "refine_steps": 2,
             "fd_nw": 41,
@@ -242,7 +281,13 @@ FLTORCH_PRESETS: dict[str, dict[str, Any]] = {
     "standard": {
         "pinn2d": {
             "arch": "rwf_mlp",
-            "w_no_arb": 0.0,
+            "w_no_arb": 0.05,
+            "n_no_arb": 2048,
+            "no_arb_weights": (2.0, 2.0, 8.0),
+            "no_arb_margin": 1e-4,
+            "no_arb_beta": None,
+            "inception_fraction": 0.10,
+            "n_rad_passes": 3,
             "control_variate": True,
             "refine_steps": 6,
             "hidden_dim": 48,
@@ -252,8 +297,8 @@ FLTORCH_PRESETS: dict[str, dict[str, Any]] = {
             "warm_period_steps": 50,
             "scaling": "identity",
             "log_every": 25,
-            "n_pde": 2048,
-            "n_term": 1536,
+            "n_pde": 3584,
+            "n_term": 2048,
             "n_bc": 256,
             "fd_nw": 161,
             "fd_na": 51,
@@ -266,18 +311,24 @@ FLTORCH_PRESETS: dict[str, dict[str, Any]] = {
         },
         "pinn4d": {
             "arch": "rwf_mlp",
-            "w_no_arb": 0.0,
+            "w_no_arb": 0.05,
+            "n_no_arb": 2048,
+            "no_arb_weights": (2.0, 1.5, 8.0),
+            "no_arb_margin": 1e-4,
+            "no_arb_beta": None,
+            "inception_fraction": 0.12,
+            "n_rad_passes": 3,
             "control_variate": True,
             "refine_steps": 6,
-            "hidden_dim": 64,
+            "hidden_dim": 48,
             "num_layers": 3,
             "activation": "silu",
             "first_period_steps": 110,
             "warm_period_steps": 45,
             "scaling": "identity",
             "log_every": 25,
-            "n_pde": 2048,
-            "n_term": 1536,
+            "n_pde": 3584,
+            "n_term": 2048,
             "n_bc": 256,
             "n_oos": 60_000,
             "oos_substeps": 24,
@@ -287,18 +338,24 @@ FLTORCH_PRESETS: dict[str, dict[str, Any]] = {
         },
         "pinn5d": {
             "arch": "rwf_mlp",
-            "w_no_arb": 0.0,
+            "w_no_arb": 0.05,
+            "n_no_arb": 2048,
+            "no_arb_weights": (2.0, 1.5, 8.0),
+            "no_arb_margin": 1e-4,
+            "no_arb_beta": None,
+            "inception_fraction": 0.15,
+            "n_rad_passes": 3,
             "control_variate": True,
             "refine_steps": 6,
-            "hidden_dim": 64,
+            "hidden_dim": 48,
             "num_layers": 3,
             "activation": "silu",
             "first_period_steps": 100,
             "warm_period_steps": 45,
             "scaling": "identity",
             "log_every": 25,
-            "n_pde": 2048,
-            "n_term": 1536,
+            "n_pde": 3584,
+            "n_term": 2048,
             "n_bc": 256,
             "n_oos": 60_000,
             "oos_substeps": 24,
@@ -309,6 +366,8 @@ FLTORCH_PRESETS: dict[str, dict[str, Any]] = {
             "n_inner": 0,
             "method": "ito",
             "antithetic": True,
+            "use_mixed_innovations": True,
+            "use_exact_terminal_hedge": True,
             "outer_chunk": 16,
             "n_w": 51,
             "n_a": 21,
@@ -361,15 +420,16 @@ FLTORCH_PRESETS: dict[str, dict[str, Any]] = {
             "log_every": 10,
             "polish_paths": 4096,
             "polish_steps": 20,
+            "polish_test_paths": 16_384,
             "polish_on_policy_fraction": 0.65,
             "cert_contracts": 3,
             "cert_n_outer": 32,
             "cert_n_oos": 30_000,
             "cert_n_w": 31,
             "cert_n_a": 15,
-            "n_unseen": 20,
-            "lsm_n_reg": 30_000,
-            "lsm_n_oos": 50_000,
+            "n_unseen": 60,
+            "lsm_n_reg": 25_000,
+            "lsm_n_oos": 40_000,
             "substeps_per_year": 24,
             "s2_policies": 10_000,
             "s2_scenarios": 1_000,
@@ -381,6 +441,11 @@ FLTORCH_PRESETS: dict[str, dict[str, Any]] = {
             "arch": "rwf_mlp",
             "scaling": "identity",
             "w_no_arb": 0.0,
+            "w_term": 10.0,
+            "w_w0": 1.0,
+            "inception_fraction": 0.10,
+            "n_rad_passes": 3,
+            "n_gamma": 41,
             "control_variate": True,
             "refine_steps": 8,
             "fd_nw": 121,
@@ -391,10 +456,10 @@ FLTORCH_PRESETS: dict[str, dict[str, Any]] = {
             "hidden_dim": 48,
             "num_layers": 3,
             "activation": "silu",
-            "first_period_steps": 40,
-            "warm_period_steps": 20,
+            "first_period_steps": 48,
+            "warm_period_steps": 24,
             "log_every": 25,
-            "n_pde": 4096,
+            "n_pde": 3584,
             "n_term": 4096,
             "n_bc": 512,
             "n_oos": 300_000,
@@ -418,27 +483,6 @@ def _resolve_device(arg: str) -> torch.device:
     return torch.device(arg)
 
 
-def _json_sanitize(obj: Any) -> Any:
-    if obj is None or isinstance(obj, (bool, str)):
-        return obj
-    if isinstance(obj, (int, np.integer)):
-        return int(obj)
-    if isinstance(obj, (float, np.floating)):
-        val = float(obj)
-        return val if math.isfinite(val) else None
-    if isinstance(obj, np.ndarray):
-        return _json_sanitize(obj.tolist())
-    if isinstance(obj, torch.Tensor):
-        return _json_sanitize(obj.detach().cpu().tolist())
-    if isinstance(obj, Path):
-        return str(obj)
-    if isinstance(obj, dict):
-        return {str(k): _json_sanitize(v) for k, v in obj.items()}
-    if isinstance(obj, (list, tuple)):
-        return [_json_sanitize(v) for v in obj]
-    return str(obj)
-
-
 def _load_json(path: Path) -> dict[str, Any]:
     if path.exists():
         with path.open("r", encoding="utf-8") as f:
@@ -449,7 +493,7 @@ def _load_json(path: Path) -> dict[str, Any]:
 def _save_json(path: Path, data: Mapping[str, Any]) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     with path.open("w", encoding="utf-8") as f:
-        json.dump(_json_sanitize(data), f, indent=2)
+        json.dump(stamp_nonfinite_conversions(data, "fltorch"), f, indent=2)
 
 
 def _cleanup_memory() -> None:
@@ -469,41 +513,48 @@ def _stratified_lhs(ranges: PINOParamRanges, n: int, seed: int) -> np.ndarray:
     return low[None, :] + u * (high - low)[None, :]
 
 
+# Older call sites passed one object under several names. Dropping the extra names is harmless.
+_LEGACY_ALIAS_GROUPS: tuple[frozenset[str], ...] = (
+    frozenset({"model", "pinn_model", "value_model"}),
+    frozenset({"params", "market_params", "bs_params", "hhw_params"}),
+)
+
+
 def _call_adapted(
     fn: Callable[..., Any],
     candidates: Mapping[str, Any],
     aliases: Mapping[str, tuple[str, ...]] | None = None,
 ) -> Any:
-    """Invoke ``fn`` matching parameter names cleanly against ``inspect.signature``.
+    """Invoke ``fn`` with ``candidates``, renaming arguments through ``aliases`` where needed.
 
-    ``candidates`` holds canonical keyword arguments; ``aliases`` optionally maps
-    a canonical key to alternative parameter names accepted by parallel modules.
+    ``aliases`` maps a canonical key to alternative parameter names. A candidate that ``fn`` does
+    not accept raises ``TypeError``, so a requested option can never be ignored silently. The only
+    exception is a duplicate name from ``_LEGACY_ALIAS_GROUPS`` whose value was already passed,
+    which is dropped with a message.
     """
-    sig = inspect.signature(fn)
-    params = sig.parameters
-    accepts_var_kw = any(p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values())
+    params = inspect.signature(fn).parameters
+    if any(p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values()):
+        return fn(**candidates)
 
-    # Build lookup from alias -> canonical value
-    alias_lookup: dict[str, Any] = {}
-    if aliases:
-        for canon, alt_names in aliases.items():
-            if canon in candidates:
-                for alt in alt_names:
-                    alias_lookup.setdefault(alt, candidates[canon])
-
-    if accepts_var_kw:
-        kwargs = {k: v for k, v in candidates.items() if not k.startswith("_alias_")}
-        for pname in params:
-            if pname not in kwargs and pname in alias_lookup:
-                kwargs[pname] = alias_lookup[pname]
-        return fn(**kwargs)
-
-    kwargs = {}
-    for pname in params:
-        if pname in candidates:
-            kwargs[pname] = candidates[pname]
-        elif pname in alias_lookup:
-            kwargs[pname] = alias_lookup[pname]
+    kwargs: dict[str, Any] = {}
+    unmatched: list[str] = []
+    for key, value in candidates.items():
+        names = (key, *(aliases or {}).get(key, ()))
+        target = next((name for name in names if name in params and name not in kwargs), None)
+        if target is None:
+            unmatched.append(key)
+        else:
+            kwargs[target] = value
+    duplicates = [
+        key for key in unmatched
+        if any(key in group and any(name in kwargs for name in group) for group in _LEGACY_ALIAS_GROUPS)
+    ]
+    unexpected = sorted(set(unmatched) - set(duplicates))
+    fn_name = getattr(fn, "__qualname__", repr(fn))
+    if unexpected:
+        raise TypeError(f"{fn_name} does not accept the requested argument(s): {', '.join(unexpected)}")
+    if duplicates:
+        print(f"[fltorch] {fn_name}: dropped duplicate alias argument(s) {', '.join(duplicates)}", flush=True)
     return fn(**kwargs)
 
 
@@ -670,6 +721,66 @@ def _refined_policy(policy: Callable[..., Any], steps: int) -> Callable[..., Any
     return policy
 
 
+PINN_FIT_KEYS: tuple[str, ...] = (
+    "first_period_steps",
+    "warm_period_steps",
+    "n_pde",
+    "n_term",
+    "n_bc",
+    "w_no_arb",
+    "n_no_arb",
+    "no_arb_weights",
+    "no_arb_margin",
+    "no_arb_beta",
+    "inception_fraction",
+    "n_rad_passes",
+    "refine_steps",
+    "solver",
+    "scaling",
+    "log_every",
+)
+
+
+def _pinn_market(dim: int) -> tuple[Any, MortalityParams | None]:
+    """Default market and mortality parameters of the ``dim``-dimensional benchmark."""
+    if dim == 2:
+        return BlackScholesParams(), None
+    if dim == 4:
+        return HestonHWParams(), None
+    if dim == 5:
+        return HestonHWParams(), MortalityParams()
+    raise ValueError(f"Unsupported dim={dim}")
+
+
+def _fit_fl_qvipinn(
+    dim: int, cfg: Mapping[str, Any], device: torch.device, seed: int
+) -> tuple[Any, dict[str, Any]]:
+    """Build and train one fltorch QVI-PINN. Returns the model and its compact history."""
+    market, mort = _pinn_market(dim)
+    model = _call_adapted(
+        _load_fl_qvipinn_cls(),
+        {
+            "dim": dim,
+            "contract": GMWBContract(),
+            "market_params": market,
+            "mortality_params": mort,
+            "bounds": DomainBounds(),
+            "hidden_dim": cfg["hidden_dim"],
+            "num_layers": cfg["num_layers"],
+            "activation": cfg["activation"],
+            "arch": cfg["arch"],
+            "dtype": torch.float64,
+            "device": device,
+        },
+        aliases={"market_params": ("params", "bs_params", "hhw_params")},
+    )
+    started = time.perf_counter()
+    hist = _call_adapted(model.fit, {"seed": seed, **{k: cfg[k] for k in PINN_FIT_KEYS}})
+    elapsed = time.perf_counter() - started
+    price = float(model.price_at_inception())
+    return model, _compact_pinn_history(hist, fallback_elapsed=elapsed, fallback_price=price)
+
+
 def _load_or_fit_fl_qvipinn(
     dim: int,
     ckpt_path: Path,
@@ -690,389 +801,266 @@ def _load_or_fit_fl_qvipinn(
             f"Checkpoint not found: {ckpt_path}. Run --stages pinn{dim}d first or pass --mode quick."
         )
 
-    cfg = preset[f"pinn{dim}d"]
-    contract = GMWBContract()
-    bounds = DomainBounds()
-    if dim == 2:
-        market: Any = BlackScholesParams()
-        mort = None
-    elif dim == 4:
-        market = HestonHWParams()
-        mort = None
-    elif dim == 5:
-        market = HestonHWParams()
-        mort = MortalityParams()
-    else:
-        raise ValueError(f"Unsupported dim={dim}")
-
-    model = _call_adapted(
-        FLBackwardQVIPINN,
-        {
-            "dim": dim,
-            "contract": contract,
-            "market_params": market,
-            "mortality_params": mort,
-            "bounds": bounds,
-            "hidden_dim": cfg["hidden_dim"],
-            "num_layers": cfg["num_layers"],
-            "activation": cfg["activation"],
-            "arch": cfg["arch"],
-            "dtype": torch.float64,
-            "device": device,
-        },
-        aliases={"market_params": ("params", "bs_params", "hhw_params")},
-    )
-    _call_adapted(
-        model.fit,
-        {
-            "first_period_steps": cfg["first_period_steps"],
-            "warm_period_steps": cfg["warm_period_steps"],
-            "n_pde": cfg["n_pde"],
-            "n_term": cfg["n_term"],
-            "n_bc": cfg["n_bc"],
-            "w_no_arb": cfg["w_no_arb"],
-            "refine_steps": cfg["refine_steps"],
-            "solver": cfg["solver"],
-            "scaling": cfg.get("scaling", "identity"),
-            "log_every": cfg.get("log_every", 25),
-            "seed": seed,
-        },
-    )
+    model, _ = _fit_fl_qvipinn(dim, preset[f"pinn{dim}d"], device, seed)
     ckpt_path.parent.mkdir(parents=True, exist_ok=True)
     model.save(ckpt_path)
     return model
 
 
 # ---------------------------------------------------------------------------
-# Stage 1: pinn2d
+# Stages 1-3: pinn2d, pinn4d, pinn5d
 # ---------------------------------------------------------------------------
+PINN_SEED_METRICS: tuple[str, ...] = (
+    "pinn_price",
+    "oos_price",
+    "mean_pde_rmse",
+    # 2D only
+    "pinn_vs_fd_bps",
+    "surface_err_median_bps",
+)
+
+
+def _pinn_primary_seed(per_seed: Mapping[str, Mapping[str, Any]], dim: int) -> int | None:
+    """Seed whose model is stored in the unsuffixed ``fl_pinn_{dim}d.pt``, if any."""
+    name = f"fl_pinn_{dim}d.pt"
+    return next((int(k) for k, e in per_seed.items() if str(e.get("checkpoint", "")).endswith(name)), None)
+
+
+def _aggregate_pinn_seeds(
+    per_seed: Mapping[str, Mapping[str, Any]], dim: int, static_fields: Mapping[str, Any]
+) -> dict[str, Any]:
+    """Build a ``pinn{dim}d`` metrics block from all accumulated seeds.
+
+    Unlike ``ratchet4d``, the top-level results are not seed means: they belong to the primary
+    seed, so later stages that load ``fl_pinn_{dim}d.pt`` see the metrics of that exact model.
+    """
+    ordered = {str(s): dict(per_seed[str(s)]) for s in sorted(int(k) for k in per_seed)}
+    primary_seed = _pinn_primary_seed(ordered, dim)
+    if primary_seed is None:
+        raise ValueError(f"No stored seed owns fl_pinn_{dim}d.pt")
+    per_seed_only = ("seed", "config", "preset_config", "oos_price", "mean_pde_rmse")
+    res = dict(static_fields)
+    res.update({k: v for k, v in ordered[str(primary_seed)].items() if k not in per_seed_only})
+    res["primary_seed"] = primary_seed
+    res["per_seed"] = ordered
+    res["multi_seed_summary"] = _summarize_seeds(ordered, PINN_SEED_METRICS)
+    res["stage_elapsed_sec"] = float(static_fields.get("fd_elapsed_sec", 0.0)) + sum(
+        _finite_or_none(e.get("stage_elapsed_sec")) or 0.0 for e in ordered.values()
+    )
+    return res
+
+
+def _run_pinn_seeds(
+    dim: int,
+    preset: Mapping[str, Any],
+    device: torch.device,
+    pinn_seeds: list[int],
+    out_dir: Path,
+    existing: Mapping[str, Any] | None,
+    oos_seed_offset: int,
+    static_fields: Mapping[str, Any] | None = None,
+    extras: Callable[[Any, float, int, bool], dict[str, Any]] | None = None,
+) -> dict[str, Any]:
+    """Train and evaluate a QVI-PINN for each seed, merged with stored seeds.
+
+    ``extras(model, price, seed, is_primary)`` adds dimension-specific results to a seed.
+    """
+    from pinnsurance.solvers.lsm import evaluate_policy_oos
+
+    seeds = sorted({int(s) for s in pinn_seeds})
+    if not seeds:
+        raise ValueError("pinn_seeds must contain at least one seed")
+    stage = f"pinn{dim}d"
+    cfg = preset[stage]
+    config = _json_sanitize({k: v for k, v in cfg.items() if k != "log_every"})
+    contract = GMWBContract()
+    market, mort = _pinn_market(dim)
+    ckpt_dir = out_dir / "checkpoints"
+    ckpt_dir.mkdir(parents=True, exist_ok=True)
+
+    if existing and not existing.get("per_seed"):
+        print(f"[fltorch: {stage}] Replacing a stored result that has no per-seed data.", flush=True)
+    per_seed = _retained_seeds(existing, config, stage)
+    for s in seeds:
+        started = time.perf_counter()
+        # A seed never takes over the unsuffixed checkpoint of a different stored seed.
+        is_primary = _pinn_primary_seed(per_seed, dim) in (None, s)
+        ckpt_path = ckpt_dir / f"fl_pinn_{dim}d{'' if is_primary else f'_s{s}'}.pt"
+        model, hist = _fit_fl_qvipinn(dim, cfg, device, s)
+        model.save(ckpt_path)
+        price = float(model.price_at_inception())
+        oos = _call_adapted(evaluate_policy_oos, dict(
+            policy_fn=_refined_policy(model.policy_fn, cfg["refine_steps"]),
+            control_variate=cfg["control_variate"],
+            dim=dim,
+            contract=contract,
+            params=market,
+            mortality_params=mort,
+            n_paths=cfg["n_oos"],
+            substeps_per_year=cfg["oos_substeps"],
+            seed=s + oos_seed_offset,
+            device=device,
+        ))
+        entry: dict[str, Any] = {
+            "seed": s,
+            "config": config,
+            "preset_config": config,
+            "pinn_price": price,
+            "pinn_history": hist,
+            "mean_pde_rmse": hist["mean_pde_rmse"],
+            "oos": {"pinn": oos},
+            "oos_price": float(oos["price"]),
+            **(extras(model, price, s, is_primary) if extras is not None else {}),
+            "checkpoint": str(ckpt_path),
+            "checkpoint_sha256": sha256_file(ckpt_path),
+        }
+        entry["stage_elapsed_sec"] = float(time.perf_counter() - started)
+        per_seed[str(s)] = entry
+        fd_note = (
+            f" ({entry['pinn_vs_fd_bps']:.2f} bps vs FD, SurfMed={entry['surface_err_median_bps']:.2f} bps)"
+            if "pinn_vs_fd_bps" in entry
+            else ""
+        )
+        print(
+            f"[fltorch: {stage}] seed={s}{' (primary)' if is_primary else ''} | FL-PINN={price:.5f}{fd_note}, "
+            f"OOS={oos['price']:.5f} +/- {oos['std_err']:.5f}, train={hist['total_elapsed_sec']:.1f}s, "
+            f"total={entry['stage_elapsed_sec']:.1f}s",
+            flush=True,
+        )
+        del model
+        _cleanup_memory()
+
+    res = _aggregate_pinn_seeds(per_seed, dim, {"a0_dollars": float(contract.a0), **(static_fields or {})})
+    summary = res["multi_seed_summary"]
+    if summary["n_seeds"] >= 2:
+        print(
+            f"[fltorch: {stage}] {summary['n_seeds']} seeds (primary {res['primary_seed']}), mean +/- std: "
+            + ", ".join(
+                f"{key}={summary[key]['mean']:{spec}} +/- {summary[key]['std']:{spec}}"
+                for key, spec in (("pinn_price", ".5f"), ("oos_price", ".5f"), ("mean_pde_rmse", ".2e"))
+                if key in summary
+            ),
+            flush=True,
+        )
+    return res
+
+
 def run_stage_pinn2d(
     preset: Mapping[str, Any],
     device: torch.device,
-    seed: int,
+    pinn_seeds: list[int],
     out_dir: Path,
+    existing: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
     from pinnsurance.hedging.backtest import run_2d_hedging_backtest, strip_pnl_arrays
     from pinnsurance.solvers.fd_2d import FD2DSolver
-    from pinnsurance.solvers.lsm import evaluate_policy_oos
 
-    FLBackwardQVIPINN = _load_fl_qvipinn_cls()
-
-    t0 = time.perf_counter()
     cfg = preset["pinn2d"]
     contract = GMWBContract()
     bs = BlackScholesParams()
-    bounds = DomainBounds()
 
-    # 1) Exact 2D FD reference
+    # Fine-grid 2D FD reference, shared by every seed
     t_fd0 = time.perf_counter()
     fd = FD2DSolver(
         contract=contract,
         bs_params=bs,
-        bounds=bounds,
+        bounds=DomainBounds(),
         n_w=cfg["fd_nw"],
         n_a=cfg["fd_na"],
         n_tau=cfg["fd_ntau"],
     ).solve()
     fd_elapsed = time.perf_counter() - t_fd0
     fd_price = float(fd.price_at_inception())
+    print(f"[fltorch: pinn2d] Fine-grid 2D FD={fd_price:.5f}, {fd_elapsed:.1f}s", flush=True)
 
-    # 2) 2D fltorch FP64 LM QVI-PINN
-    model = _call_adapted(
-        FLBackwardQVIPINN,
-        {
-            "dim": 2,
-            "contract": contract,
-            "market_params": bs,
-            "bounds": bounds,
-            "hidden_dim": cfg["hidden_dim"],
-            "num_layers": cfg["num_layers"],
-            "activation": cfg["activation"],
-            "arch": cfg["arch"],
-            "dtype": torch.float64,
-            "device": device,
-        },
-        aliases={"market_params": ("params", "bs_params")},
-    )
-    t_fit0 = time.perf_counter()
-    hist = _call_adapted(
-        model.fit,
-        {
-            "first_period_steps": cfg["first_period_steps"],
-            "warm_period_steps": cfg["warm_period_steps"],
-            "n_pde": cfg["n_pde"],
-            "n_term": cfg["n_term"],
-            "n_bc": cfg["n_bc"],
-            "w_no_arb": cfg["w_no_arb"],
-            "refine_steps": cfg["refine_steps"],
-            "solver": cfg["solver"],
-            "scaling": cfg.get("scaling", "identity"),
-            "log_every": cfg.get("log_every", 25),
-            "seed": seed,
-        },
-    )
-    fit_elapsed = time.perf_counter() - t_fit0
-    ckpt_path = out_dir / "checkpoints" / "fl_pinn_2d.pt"
-    ckpt_path.parent.mkdir(parents=True, exist_ok=True)
-    model.save(ckpt_path)
-    pinn_price = float(model.price_at_inception())
-
-    # 3) 51x31 surface error on [0, 3] x [0, 1]
+    # 51x31 surface error grid on [0, 3] x [0, 1]
     ew = np.linspace(0.0, 3.0, 51, dtype=np.float64)
     ea = np.linspace(0.0, 1.0, 31, dtype=np.float64)
     ww, aa = np.meshgrid(ew, ea, indexing="ij")
-    v_fd_hm = np.asarray(fd.eval_value(0.0, ww, aa), dtype=np.float64)
-    v_pinn_hm = np.asarray(model.eval_value(0.0, ww, aa), dtype=np.float64)
-    err_bps_hm = 1e4 * np.abs(v_pinn_hm - v_fd_hm)
+    v_fd = np.asarray(fd.eval_value(0.0, ww, aa), dtype=np.float64)
 
-    # 4) 2D OOS policy lower bound
-    oos_pinn = _call_adapted(evaluate_policy_oos, dict(
-        policy_fn=_refined_policy(model.policy_fn, cfg["refine_steps"]),
-        control_variate=cfg["control_variate"],
-        dim=2,
-        contract=contract,
-        params=bs,
-        n_paths=cfg["n_oos"],
-        substeps_per_year=cfg["oos_substeps"],
-        seed=seed + 102,
-        device=device,
-    ))
+    def _extras(model: Any, price: float, s: int, is_primary: bool) -> dict[str, Any]:
+        err_bps = 1e4 * np.abs(np.asarray(model.eval_value(0.0, ww, aa), dtype=np.float64) - v_fd)
+        out: dict[str, Any] = {
+            "pinn_vs_fd_bps": price_error_bps(price, fd_price),
+            "surface_err_median_bps": float(np.median(err_bps)),
+            "surface_err_mean_bps": float(np.mean(err_bps)),
+            "surface_err_max_bps": float(np.max(err_bps)),
+        }
+        if is_primary:
+            out["hedging"] = strip_pnl_arrays(run_2d_hedging_backtest(
+                fd_solver=fd,
+                pinn_model=model,
+                contract=contract,
+                bs_params=bs,
+                n_paths=cfg["hedge_paths"],
+                substeps_per_year=cfg["hedge_substeps"],
+                seed=s + 201,
+                device=device,
+                initial_price=fd_price,
+            ))
+        return out
 
-    # 5) 2D Dynamic Hedging Backtest
-    hedge_2d = run_2d_hedging_backtest(
-        fd_solver=fd,
-        pinn_model=model,
-        contract=contract,
-        bs_params=bs,
-        n_paths=cfg["hedge_paths"],
-        substeps_per_year=cfg["hedge_substeps"],
-        seed=seed + 201,
-        device=device,
-        initial_price=fd_price,
+    return _run_pinn_seeds(
+        2, preset, device, pinn_seeds, out_dir, existing, oos_seed_offset=102,
+        static_fields={"fd_price": fd_price, "fd_elapsed_sec": float(fd_elapsed)}, extras=_extras,
     )
 
-    elapsed = time.perf_counter() - t0
-    compact_hist = _compact_pinn_history(hist, fallback_elapsed=fit_elapsed, fallback_price=pinn_price)
-    res = {
-        "a0_dollars": float(contract.a0),
-        "fd_price": fd_price,
-        "fd_elapsed_sec": float(fd_elapsed),
-        "pinn_price": pinn_price,
-        "pinn_vs_fd_bps": price_error_bps(pinn_price, fd_price),
-        "surface_err_median_bps": float(np.median(err_bps_hm)),
-        "surface_err_mean_bps": float(np.mean(err_bps_hm)),
-        "surface_err_max_bps": float(np.max(err_bps_hm)),
-        "pinn_history": compact_hist,
-        "oos": {"pinn": oos_pinn},
-        "hedging": strip_pnl_arrays(hedge_2d),
-        "checkpoint": str(ckpt_path),
-        "stage_elapsed_sec": float(elapsed),
-    }
-    print(
-        f"[fltorch: pinn2d] FD={fd_price:.5f}, FL-PINN={pinn_price:.5f} ({res['pinn_vs_fd_bps']:.2f} bps), "
-        f"SurfMed={res['surface_err_median_bps']:.2f} bps, OOS={oos_pinn['price']:.5f} +/- {oos_pinn['std_err']:.5f}, "
-        f"train={compact_hist['total_elapsed_sec']:.1f}s, total={elapsed:.1f}s",
-        flush=True,
-    )
-    return res
 
-
-# ---------------------------------------------------------------------------
-# Stage 2: pinn4d
-# ---------------------------------------------------------------------------
 def run_stage_pinn4d(
     preset: Mapping[str, Any],
     device: torch.device,
-    seed: int,
+    pinn_seeds: list[int],
     out_dir: Path,
+    existing: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
     from pinnsurance.hedging.backtest import run_4d_hedging_backtest, strip_pnl_arrays
-    from pinnsurance.solvers.lsm import evaluate_policy_oos
 
-    FLBackwardQVIPINN = _load_fl_qvipinn_cls()
-
-    t0 = time.perf_counter()
     cfg = preset["pinn4d"]
-    contract = GMWBContract()
-    hhw = HestonHWParams()
-    bounds = DomainBounds()
 
-    model = _call_adapted(
-        FLBackwardQVIPINN,
-        {
-            "dim": 4,
-            "contract": contract,
-            "market_params": hhw,
-            "bounds": bounds,
-            "hidden_dim": cfg["hidden_dim"],
-            "num_layers": cfg["num_layers"],
-            "activation": cfg["activation"],
-            "arch": cfg["arch"],
-            "dtype": torch.float64,
-            "device": device,
-        },
-        aliases={"market_params": ("params", "hhw_params")},
-    )
-    t_fit0 = time.perf_counter()
-    hist = _call_adapted(
-        model.fit,
-        {
-            "first_period_steps": cfg["first_period_steps"],
-            "warm_period_steps": cfg["warm_period_steps"],
-            "n_pde": cfg["n_pde"],
-            "n_term": cfg["n_term"],
-            "n_bc": cfg["n_bc"],
-            "w_no_arb": cfg["w_no_arb"],
-            "refine_steps": cfg["refine_steps"],
-            "solver": cfg["solver"],
-            "scaling": cfg.get("scaling", "identity"),
-            "log_every": cfg.get("log_every", 25),
-            "seed": seed,
-        },
-    )
-    fit_elapsed = time.perf_counter() - t_fit0
-    ckpt_path = out_dir / "checkpoints" / "fl_pinn_4d.pt"
-    ckpt_path.parent.mkdir(parents=True, exist_ok=True)
-    model.save(ckpt_path)
-    pinn_price = float(model.price_at_inception())
+    def _extras(model: Any, price: float, s: int, is_primary: bool) -> dict[str, Any]:
+        if not is_primary:
+            return {}
+        return {"hedging": strip_pnl_arrays(run_4d_hedging_backtest(
+            pinn_model=model,
+            contract=GMWBContract(),
+            hhw_params=HestonHWParams(),
+            policy_fn=_refined_policy(model.policy_fn, cfg["refine_steps"]),
+            n_paths=cfg["hedge_paths"],
+            substeps_per_year=cfg["hedge_substeps"],
+            seed=s + 350,
+            device=device,
+            initial_price=price,
+        ))}
 
-    oos_pinn = _call_adapted(evaluate_policy_oos, dict(
-        policy_fn=_refined_policy(model.policy_fn, cfg["refine_steps"]),
-        control_variate=cfg["control_variate"],
-        dim=4,
-        contract=contract,
-        params=hhw,
-        n_paths=cfg["n_oos"],
-        substeps_per_year=cfg["oos_substeps"],
-        seed=seed + 321,
-        device=device,
-    ))
-
-    hedge_4d = run_4d_hedging_backtest(
-        pinn_model=model,
-        contract=contract,
-        hhw_params=hhw,
-        policy_fn=_refined_policy(model.policy_fn, cfg["refine_steps"]),
-        n_paths=cfg["hedge_paths"],
-        substeps_per_year=cfg["hedge_substeps"],
-        seed=seed + 350,
-        device=device,
-        initial_price=pinn_price,
+    return _run_pinn_seeds(
+        4, preset, device, pinn_seeds, out_dir, existing, oos_seed_offset=321, extras=_extras
     )
 
-    elapsed = time.perf_counter() - t0
-    compact_hist = _compact_pinn_history(hist, fallback_elapsed=fit_elapsed, fallback_price=pinn_price)
-    res = {
-        "a0_dollars": float(contract.a0),
-        "pinn_price": pinn_price,
-        "pinn_history": compact_hist,
-        "oos": {"pinn": oos_pinn},
-        "hedging": strip_pnl_arrays(hedge_4d),
-        "checkpoint": str(ckpt_path),
-        "stage_elapsed_sec": float(elapsed),
-    }
-    print(
-        f"[fltorch: pinn4d] FL-PINN={pinn_price:.5f}, OOS={oos_pinn['price']:.5f} +/- {oos_pinn['std_err']:.5f}, "
-        f"train={compact_hist['total_elapsed_sec']:.1f}s, total={elapsed:.1f}s",
-        flush=True,
-    )
-    return res
 
-
-# ---------------------------------------------------------------------------
-# Stage 3: pinn5d
-# ---------------------------------------------------------------------------
 def run_stage_pinn5d(
     preset: Mapping[str, Any],
     device: torch.device,
-    seed: int,
+    pinn_seeds: list[int],
     out_dir: Path,
+    existing: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
-    from pinnsurance.solvers.lsm import evaluate_policy_oos
-
-    FLBackwardQVIPINN = _load_fl_qvipinn_cls()
-
-    t0 = time.perf_counter()
-    cfg = preset["pinn5d"]
-    contract = GMWBContract()
-    hhw = HestonHWParams()
-    mort = MortalityParams()
-    bounds = DomainBounds()
-
-    model = _call_adapted(
-        FLBackwardQVIPINN,
-        {
-            "dim": 5,
-            "contract": contract,
-            "market_params": hhw,
-            "mortality_params": mort,
-            "bounds": bounds,
-            "hidden_dim": cfg["hidden_dim"],
-            "num_layers": cfg["num_layers"],
-            "activation": cfg["activation"],
-            "arch": cfg["arch"],
-            "dtype": torch.float64,
-            "device": device,
-        },
-        aliases={"market_params": ("params", "hhw_params")},
-    )
-    t_fit0 = time.perf_counter()
-    hist = _call_adapted(
-        model.fit,
-        {
-            "first_period_steps": cfg["first_period_steps"],
-            "warm_period_steps": cfg["warm_period_steps"],
-            "n_pde": cfg["n_pde"],
-            "n_term": cfg["n_term"],
-            "n_bc": cfg["n_bc"],
-            "w_no_arb": cfg["w_no_arb"],
-            "refine_steps": cfg["refine_steps"],
-            "solver": cfg["solver"],
-            "scaling": cfg.get("scaling", "identity"),
-            "log_every": cfg.get("log_every", 25),
-            "seed": seed,
-        },
-    )
-    fit_elapsed = time.perf_counter() - t_fit0
-    ckpt_path = out_dir / "checkpoints" / "fl_pinn_5d.pt"
-    ckpt_path.parent.mkdir(parents=True, exist_ok=True)
-    model.save(ckpt_path)
-    pinn_price = float(model.price_at_inception())
-
-    oos_pinn = _call_adapted(evaluate_policy_oos, dict(
-        policy_fn=_refined_policy(model.policy_fn, cfg["refine_steps"]),
-        control_variate=cfg["control_variate"],
-        dim=5,
-        contract=contract,
-        params=hhw,
-        mortality_params=mort,
-        n_paths=cfg["n_oos"],
-        substeps_per_year=cfg["oos_substeps"],
-        seed=seed + 511,
-        device=device,
-    ))
-
-    elapsed = time.perf_counter() - t0
-    compact_hist = _compact_pinn_history(hist, fallback_elapsed=fit_elapsed, fallback_price=pinn_price)
-    res = {
-        "a0_dollars": float(contract.a0),
-        "pinn_price": pinn_price,
-        "pinn_history": compact_hist,
-        "oos": {"pinn": oos_pinn},
-        "checkpoint": str(ckpt_path),
-        "stage_elapsed_sec": float(elapsed),
-    }
-    print(
-        f"[fltorch: pinn5d] FL-PINN={pinn_price:.5f}, OOS={oos_pinn['price']:.5f} +/- {oos_pinn['std_err']:.5f}, "
-        f"train={compact_hist['total_elapsed_sec']:.1f}s, total={elapsed:.1f}s",
-        flush=True,
-    )
-    return res
+    return _run_pinn_seeds(5, preset, device, pinn_seeds, out_dir, existing, oos_seed_offset=511)
 
 
 # ---------------------------------------------------------------------------
 # Stage 4: dual_fl
 # ---------------------------------------------------------------------------
+def _lb_matches_checkpoint(block: Mapping[str, Any], ckpt_path: Path, model: Any) -> bool:
+    """Whether a stored stage result belongs to ``model``, which was loaded from ``ckpt_path``."""
+    stored_hash = block.get("checkpoint_sha256")
+    if stored_hash is not None:
+        return ckpt_path.exists() and stored_hash == sha256_file(ckpt_path)
+    # Results saved before hashes were recorded are identified by their inception price.
+    price = _finite_or_none(block.get("pinn_price"))
+    return price is not None and abs(price - float(model.price_at_inception())) <= 1e-9
+
+
 def run_stage_dual_fl(
     preset: Mapping[str, Any],
     mode: str,
@@ -1081,7 +1069,13 @@ def run_stage_dual_fl(
     out_dir: Path,
     fltorch_metrics: Mapping[str, Any],
     base_metrics: Mapping[str, Any],
+    allow_stale_lb: bool = False,
 ) -> dict[str, Any]:
+    """Bracket each saved QVI-PINN between its own policy's OOS value and a dual upper bound.
+
+    A stored lower bound is used only if it belongs to the loaded checkpoint. Otherwise the policy
+    is simulated again, unless ``allow_stale_lb`` accepts a stored bound of another model.
+    """
     from pinnsurance.solvers.dual_bounds import compute_dual_upper_bound, summarize_primal_dual_gap
     from pinnsurance.solvers.lsm import evaluate_policy_oos
 
@@ -1105,11 +1099,25 @@ def run_stage_dual_fl(
         dim: int,
         m_params: Any,
         mort_p: Any,
-    ) -> dict[str, float]:
-        for src, k in ((fltorch_metrics, fl_key), (base_metrics, base_key)):
-            oos_blk = (src.get(k) or {}).get("oos", {}).get("pinn")
-            if isinstance(oos_blk, Mapping) and "price" in oos_blk:
-                return {"price": float(oos_blk["price"]), "std_err": float(oos_blk.get("std_err", 0.0))}
+    ) -> dict[str, Any]:
+        def _stored(block: Any) -> dict[str, float] | None:
+            oos = ((block or {}).get("oos") or {}).get("pinn") or {}
+            if oos.get("price") is None or oos.get("std_err") is None:
+                return None
+            return {"price": float(oos["price"]), "std_err": float(oos["std_err"])}
+
+        block = fltorch_metrics.get(fl_key) or {}
+        stored = _stored(block)
+        if stored and _lb_matches_checkpoint(block, ckpt_dir / f"fl_pinn_{dim}d.pt", model):
+            return {**stored, "lb_source": "stored, same checkpoint"}
+        if allow_stale_lb:
+            for source, old in ((f"stale fltorch {fl_key}", stored),
+                                (f"stale Adam {base_key}", _stored(base_metrics.get(base_key)))):
+                if old:
+                    print(f"[fltorch: dual_fl] WARNING: {dim}D uses a {source} lower bound, which belongs "
+                          "to a different policy.", flush=True)
+                    return {**old, "lb_source": source}
+        print(f"[fltorch: dual_fl] {dim}D has no lower bound for the current checkpoint, simulating it.", flush=True)
         res = _call_adapted(evaluate_policy_oos, dict(
             policy_fn=_refined_policy(model.policy_fn, preset[fl_key]["refine_steps"]),
             control_variate=preset[fl_key]["control_variate"],
@@ -1122,7 +1130,7 @@ def run_stage_dual_fl(
             seed=seed + dim * 10,
             device=device,
         ))
-        return {"price": float(res["price"]), "std_err": float(res["std_err"])}
+        return {"price": float(res["price"]), "std_err": float(res["std_err"]), "lb_source": "fresh"}
 
     def _run_one(
         label: str,
@@ -1130,7 +1138,7 @@ def run_stage_dual_fl(
         solver_obj: Any,
         market_p: Any,
         mort_p: Any,
-        oos_info: dict[str, float],
+        oos_info: dict[str, Any],
         point_est: float,
         fd_oracle: float | None = None,
         seed_offset: int = 0,
@@ -1149,6 +1157,8 @@ def run_stage_dual_fl(
                 "n_inner": cfg["n_inner"],
                 "method": cfg["method"],
                 "antithetic": cfg["antithetic"],
+                "use_mixed_innovations": cfg["use_mixed_innovations"],
+                "use_exact_terminal_hedge": cfg["use_exact_terminal_hedge"],
                 "outer_chunk": cfg["outer_chunk"],
                 "n_w": cfg["n_w"],
                 "n_a": cfg["n_a"],
@@ -1200,6 +1210,10 @@ def run_stage_dual_fl(
                 "duality_gap_bps": float(out.get("duality_gap_bps", 1e4 * (ub_mean - lb_mean))),
                 "gap_bps": float(1e4 * max(ub_95 - lb_95, 0.0)),
                 "mid_gap_bps": float(1e4 * (ub_mean - lb_mean)),
+                "mean_gap_bps": float(1e4 * (ub_mean - lb_mean)),
+                "ci95_gap_bps": float(1e4 * (ub_95 - lb_95)),
+                "price_in_ci95": bool(lb_95 <= float(point_est) <= ub_95),
+                "lb_source": oos_info["lb_source"],
             }
         )
         if fd_oracle is not None:
@@ -1487,6 +1501,7 @@ def _polish_pino_v4(pino: Any, cfg: Mapping[str, Any], seed: int) -> dict[str, A
             "model": pino,
             "n_paths": cfg["polish_paths"],
             "polish_steps": cfg["polish_steps"],
+            "n_test_paths": cfg["polish_test_paths"],
             "on_policy_fraction": cfg["polish_on_policy_fraction"],
             "seed": seed + 5000,
             **{k: cfg[k] for k in ("n_pde", "n_term", "n_bc", "n_gamma", "refine_steps",
@@ -1498,26 +1513,53 @@ def _polish_pino_v4(pino: Any, cfg: Mapping[str, Any], seed: int) -> dict[str, A
         "accepted_periods": sum(bool(p["accepted"]) for p in periods.values()),
         "total_periods": len(periods),
         "elapsed_sec": time.perf_counter() - started,
+        "n_test_paths": report["n_test_paths"],
+        "test_seed": report["test_seed"],
+        "mean_test_loss_ratio": float(np.mean([p["test_loss_ratio"] for p in periods.values()])),
+        "test_improved_periods": sum(p["post_test_loss"] < p["pre_test_loss"] for p in periods.values()),
         "periods": periods,
     }
 
 
+def _select_certificate_contracts(policies: list[Mapping[str, Any]], n: int) -> list[int]:
+    """Row positions of ``n`` evaluated contracts, the most underpriced against their own policy first.
+
+    This ordering makes the hardest contracts part of every partial cohort, which therefore is not
+    representative of the population. All positions are returned when ``n`` covers the population.
+    """
+    if n >= len(policies):
+        return list(range(len(policies)))
+
+    def underpricing(i: int) -> float:
+        price, own = (_finite_or_none(policies[i].get(k)) for k in ("pino_norm", "pino_oos_norm"))
+        return math.inf if price is None or own is None else price - own
+
+    return sorted(range(len(policies)), key=lambda i: (underpricing(i), i))[:max(n, 0)]
+
+
 def _certify_pino_v4(
     pino: Any,
-    psi: np.ndarray,
+    policies: list[Mapping[str, Any]],
     cfg: Mapping[str, Any],
     contract: GMWBContract,
     hhw: HestonHWParams,
     bounds: DomainBounds,
     device: torch.device,
     seed: int,
+    checkpoint_sha256: str | None = None,
 ) -> dict[str, Any] | None:
-    """Primal-dual brackets for the first unseen contracts; ``None`` if disabled or unavailable."""
-    if not len(psi):
+    """Primal-dual brackets for contracts of the current unseen evaluation.
+
+    ``policies`` are its v4 rows. Every bracket records the ``eval_index`` and exact parameters of
+    its contract. Returns ``None`` if disabled or unavailable.
+    """
+    chosen = _select_certificate_contracts(policies, int(cfg.get("cert_contracts", 0)))
+    if not chosen:
         return None
     certify = _load_optional("pinnsurance.solvers.pino_certificate", "certify_pino_lhs_suite")
     if certify is None:
         return None
+    psi = np.array([[policies[i][k] for k in ("alpha", "g", "kappa", "x0", "rho_sv")] for i in chosen])
     started = time.perf_counter()
     report = dict(_call_adapted(
         certify,
@@ -1538,14 +1580,191 @@ def _certify_pino_v4(
             "device": device,
         },
     ))
-    # As in dual_fl, the 95% gap spans both confidence limits; gap_bps is mean UB minus mean LB.
+    # As in dual_fl, the 95% gap spans both confidence limits; mean_gap_bps is mean UB minus mean LB.
     report["rows"] = [
-        {**row, "policy_idx": i, "ci95_gap_bps": 1e4 * max(row["ub_95"] - row["lb_95"], 0.0)}
-        for i, row in enumerate(report["rows"])
+        {
+            **row,
+            "eval_index": int(policies[i].get("policy_idx", i)),
+            "policy_idx": int(policies[i].get("policy_idx", i)),
+            "psi": psi[j].tolist(),
+            "checkpoint_sha256": checkpoint_sha256,
+            "mean_gap_bps": 1e4 * (row["ub_mean"] - row["lb_mean"]),
+            "ci95_gap_bps": 1e4 * (row["ub_95"] - row["lb_95"]),
+            "source_eval_population": "current_eval",
+        }
+        for j, (i, row) in enumerate(zip(chosen, report["rows"], strict=True))
     ]
-    report["mean_ci95_gap_bps"] = float(np.mean([row["ci95_gap_bps"] for row in report["rows"]]))
-    report["elapsed_sec"] = time.perf_counter() - started
+    report.update(
+        n_outer=int(cfg["cert_n_outer"]),
+        n_oos=int(cfg["cert_n_oos"]),
+        n_eval_population=len(policies),
+        selection="all" if len(chosen) == len(policies) else "most_underpriced_vs_own_oos_first",
+        checkpoint_sha256=checkpoint_sha256,
+        mean_gap_bps=float(np.mean([row["mean_gap_bps"] for row in report["rows"]])),
+        mean_ci95_gap_bps=float(np.mean([row["ci95_gap_bps"] for row in report["rows"]])),
+        elapsed_sec=time.perf_counter() - started,
+    )
+    print(
+        f"[fltorch: pino_v4] dual certificates (n={report['n_contracts']} of {len(policies)} evaluated): "
+        f"mean UB-LB={report['mean_gap_bps']:+.1f} bps, mean 95% gap={report['mean_ci95_gap_bps']:.1f} bps, "
+        f"point inside {report['point_in_interval_rate']:.0%}, {report['elapsed_sec']:.1f}s",
+        flush=True,
+    )
     return report
+
+
+def _evaluate_pino_v4_unseen(
+    pino: Any,
+    ckpt_dir: Path,
+    cfg: Mapping[str, Any],
+    device: torch.device,
+    seed: int,
+    hist: Mapping[str, Any],
+    base_metrics: Mapping[str, Any],
+    fltorch_metrics: Mapping[str, Any],
+) -> dict[str, Any]:
+    """Price v4 and any saved v2/v3 on the same unseen contracts, against one CV-LSM each.
+
+    ``hist`` is the compact v4 training history, or empty if unknown. Returns the metrics to
+    store in ``pino_v4``, including every version against the v4 own-policy OOS value.
+    """
+    from pinnsurance.models.pino import GMWBPINO
+    from pinnsurance.solvers.lsm import ControlRandomizedLSM, evaluate_policy_oos
+
+    started = time.perf_counter()
+    contract, hhw = GMWBContract(), HestonHWParams()
+    ranges, bounds = PINOParamRanges(), DomainBounds()
+    models = {"v4": pino}
+    for version, name in (("v2", "pino_4d.pt"), ("v3", "pino_4d_v3.pt")):
+        path = ckpt_dir / name
+        if path.exists():
+            models[version] = GMWBPINO.load(path, device=device)
+    rows: dict[str, list[dict[str, Any]]] = {key: [] for key in models}
+    unseen = _stratified_lhs(ranges, cfg["n_unseen"], seed=seed + 700)
+    for idx, psi in enumerate(unseen):
+        alpha, g, kappa, age, rho = map(float, psi)
+        c = replace(contract, fee_rate=alpha, guaranteed_rate=g, surrender_penalty=kappa)
+        h = replace(hhw, rho_sv=rho, mortality_age_x0=age)
+        common = dict(dim=4, contract=c, params=h, device=device, mortality_age_x0=age)
+        lsm = ControlRandomizedLSM(**common, bounds=bounds).fit(
+            n_reg=cfg["lsm_n_reg"], substeps_per_year=cfg["substeps_per_year"],
+            seed=seed + 1000 + idx, conditioned_basis=True,
+        )
+        oos = dict(**common, n_paths=cfg["lsm_n_oos"], substeps_per_year=cfg["substeps_per_year"],
+                   seed=seed + 2000 + idx, control_variate=True)
+        reference = evaluate_policy_oos(lsm.policy_fn, **oos)
+        policy = _call_adapted(pino.policy_fn_for_params, {"psi": psi, "refine_steps": cfg["refine_steps"]})
+        own = evaluate_policy_oos(policy, **oos)
+        price = float(reference["price"])
+        for version, model in models.items():
+            value = float(model.eval_value(0.0, c.w0, c.a0_norm, h.v0, h.r0, psi))
+            rows[version].append(dict(
+                policy_idx=idx, alpha=alpha, g=g, kappa=kappa, x0=age, rho_sv=rho,
+                pino_norm=value, lsm_norm=price, lsm_se_norm=float(reference["std_err"]),
+                pino_dollars=c.a0 * value, lsm_dollars=c.a0 * price,
+                err_bps=price_error_bps(value, price), signed_err_bps=1e4 * (value - price),
+            ))
+        rows["v4"][-1].update(pino_oos_norm=float(own["price"]), pino_oos_se_norm=float(own["std_err"]))
+
+    result: dict[str, Any] = dict(unseen_policies=rows["v4"], unseen_summary=pino_unseen_error_stats(rows["v4"]))
+    if hist.get("mean_pde_rmse") is not None:
+        result["unseen_summary"]["mean_pde_rmse"] = hist["mean_pde_rmse"]
+    v4_seconds = hist.get("total_elapsed_sec")
+    for version, block in (("v2", base_metrics.get("stage3")), ("v3", fltorch_metrics.get("pino_v3"))):
+        if version not in rows:
+            continue
+        seconds = ((block or {}).get("pino_history") or {}).get("total_elapsed_sec")
+        ratio = v4_seconds / seconds if v4_seconds and seconds else None
+        paired = _paired_pino_comparison(rows["v4"], rows[version], ratio)
+        paired["n_v4_wins"] = paired.pop("n_v3_wins")
+        result[f"paired_vs_{version}"] = paired
+        result[f"{version}_ref"] = pino_unseen_error_stats(rows[version])
+        result[f"{version}_unseen_policies"] = rows[version]
+    if "v2" in rows and "v3" in rows:
+        result["v3_vs_v2"] = _paired_pino_comparison(rows["v3"], rows["v2"], None)
+    result.update(pino_own_oos_comparison(rows))
+    for version in sorted(rows):
+        stats = result["unseen_summary"] if version == "v4" else result[f"{version}_ref"]
+        line = (f"[fltorch: pino_v4] unseen {version} (n={len(rows[version])}): "
+                f"RMSE={stats['rmse_bps']:.1f}, median={stats['median_err_bps']:.1f}, "
+                f"bias={stats['mean_signed_err_bps']:+.1f}, max={stats['max_err_bps']:.1f} bps")
+        paired = result.get(f"paired_vs_{version}")
+        if paired and paired["n_pairs"]:
+            line += (f" | v4 abs. error change {paired['paired_abs_diff_mean_bps']:+.1f} +/- "
+                     f"{_fmt_md(paired['paired_abs_diff_se_bps'], '.1f')} bps, "
+                     f"v4 wins {paired['n_v4_wins']}/{paired['n_pairs']}")
+        print(line, flush=True)
+    own_stats = result["v4_vs_own_oos"]
+    print(
+        f"[fltorch: pino_v4] v4 vs own-policy OOS: mean={own_stats['mean_bps']:+.1f}, "
+        f"MAE={own_stats['mae_bps']:.1f}, RMSE={own_stats['rmse_bps']:.1f} bps, below by > 2 SE: "
+        f"{own_stats['n_below_own_2se']}/{own_stats['n']} ({own_stats['n_below_own_bonferroni']} Bonferroni), "
+        f"worst contract {own_stats['worst_policy_idx']} ({own_stats['worst_diff_bps']:+.1f} bps)",
+        flush=True,
+    )
+    result["eval_elapsed_sec"] = time.perf_counter() - started
+    return result
+
+
+# Results of a full pino_v4 run that an evaluation-only run cannot refresh.
+PINO_V4_TRAINING_KEYS: tuple[str, ...] = (
+    "checkpoint",
+    "pino_history",
+    "polish_summary",
+    "dual_certificates",
+    "solvency2",
+    "solvency2_is",
+    "stage_elapsed_sec",
+)
+
+
+def run_stage_pino_v4_eval_only(
+    preset: Mapping[str, Any],
+    device: torch.device,
+    seed: int,
+    out_dir: Path,
+    base_metrics: Mapping[str, Any],
+    fltorch_metrics: Mapping[str, Any],
+    refresh_certs: bool = False,
+) -> dict[str, Any]:
+    """Refresh the unseen-contract evaluation from saved checkpoints, which are never written.
+
+    ``refresh_certs`` also replaces the stored dual certificates by certificates of contracts from
+    this evaluation. Without it, stored certificates are kept and reported as historical unless
+    they match the current contracts and checkpoint.
+    """
+    checkpoint = out_dir / "checkpoints" / "pino_4d_v4.pt"
+    if not checkpoint.exists():
+        raise FileNotFoundError(
+            f"--pino-eval-only needs {checkpoint}. Run --stages pino_v4 without the flag first."
+        )
+    cls = _import_symbol(("pinnsurance.models.pino_v4",), "FLParametricPINO")
+    pino = cls.load(checkpoint, device=device)
+    prior = fltorch_metrics.get("pino_v4") or {}
+    result = {"checkpoint": str(checkpoint), **{k: prior[k] for k in PINO_V4_TRAINING_KEYS if k in prior}}
+    cfg = preset["pino_v4"]
+    checkpoint_hash = sha256_file(checkpoint)
+    result.update(_evaluate_pino_v4_unseen(
+        pino, checkpoint.parent, cfg, device, seed, result.get("pino_history") or {},
+        base_metrics, fltorch_metrics,
+    ), eval_only=True, checkpoint_sha256=checkpoint_hash)
+    if refresh_certs:
+        certificates = _certify_pino_v4(
+            pino, result["unseen_policies"], cfg, GMWBContract(), HestonHWParams(), DomainBounds(),
+            device, seed, checkpoint_hash,
+        )
+        if certificates is None:
+            raise RuntimeError("--pino-refresh-certs was requested, but no certificates could be computed")
+        result["dual_certificates"] = certificates
+    cohort = pino_certificate_provenance(result)
+    if cohort and not cohort["is_current"]:
+        print(f"[fltorch: pino_v4] WARNING: dual certificates not refreshed. {cohort['text']}", flush=True)
+    print(
+        f"[fltorch: pino_v4] evaluation only (n={len(result['unseen_policies'])}): "
+        f"{result['eval_elapsed_sec']:.1f}s, no training",
+        flush=True,
+    )
+    return result
 
 
 def run_stage_pino_v4(
@@ -1560,8 +1779,6 @@ def run_stage_pino_v4(
     from pinnsurance.benchmarks.solvency2 import (
         run_solvency2_benchmark, run_solvency2_importance_sampling_scr,
     )
-    from pinnsurance.models.pino import GMWBPINO
-    from pinnsurance.solvers.lsm import ControlRandomizedLSM, evaluate_policy_oos
 
     started = time.perf_counter()
     cfg = preset["pino_v4"]
@@ -1605,6 +1822,8 @@ def run_stage_pino_v4(
         print(
             f"[fltorch: pino_v4] polish: accepted {polish_summary['accepted_periods']}/"
             f"{polish_summary['total_periods']} periods, price={hist['price_at_inception']:.5f}, "
+            f"mean untouched-test loss ratio={polish_summary['mean_test_loss_ratio']:.3f} "
+            f"({polish_summary['test_improved_periods']} improved), "
             f"{polish_summary['elapsed_sec']:.1f}s (fit + polish {hist['total_elapsed_sec']:.1f}s)",
             flush=True,
         )
@@ -1612,80 +1831,20 @@ def run_stage_pino_v4(
     checkpoint.parent.mkdir(parents=True, exist_ok=True)
     pino.save(checkpoint)
 
-    models = {"v4": pino}
-    for version, name in (("v2", "pino_4d.pt"), ("v3", "pino_4d_v3.pt")):
-        path = checkpoint.parent / name
-        if path.exists():
-            models[version] = GMWBPINO.load(path, device=device)
-    rows: dict[str, list[dict[str, Any]]] = {key: [] for key in models}
-    unseen = _stratified_lhs(ranges, cfg["n_unseen"], seed=seed + 700)
-    for idx, psi in enumerate(unseen):
-        alpha, g, kappa, age, rho = map(float, psi)
-        c = replace(contract, fee_rate=alpha, guaranteed_rate=g, surrender_penalty=kappa)
-        h = replace(hhw, rho_sv=rho, mortality_age_x0=age)
-        common = dict(dim=4, contract=c, params=h, device=device, mortality_age_x0=age)
-        lsm = ControlRandomizedLSM(**common, bounds=bounds).fit(
-            n_reg=cfg["lsm_n_reg"], substeps_per_year=cfg["substeps_per_year"],
-            seed=seed + 1000 + idx, conditioned_basis=True,
-        )
-        oos = dict(**common, n_paths=cfg["lsm_n_oos"], substeps_per_year=cfg["substeps_per_year"],
-                   seed=seed + 2000 + idx, control_variate=True)
-        reference = evaluate_policy_oos(lsm.policy_fn, **oos)
-        policy = _call_adapted(pino.policy_fn_for_params, {"psi": psi, "refine_steps": cfg["refine_steps"]})
-        own = evaluate_policy_oos(policy, **oos)
-        price = float(reference["price"])
-        for version, model in models.items():
-            value = float(model.eval_value(0.0, c.w0, c.a0_norm, h.v0, h.r0, psi))
-            rows[version].append(dict(
-                policy_idx=idx, alpha=alpha, g=g, kappa=kappa, x0=age, rho_sv=rho,
-                pino_norm=value, lsm_norm=price, lsm_se_norm=float(reference["std_err"]),
-                pino_dollars=c.a0 * value, lsm_dollars=c.a0 * price,
-                err_bps=price_error_bps(value, price), signed_err_bps=1e4 * (value - price),
-            ))
-        rows["v4"][-1].update(pino_oos_norm=float(own["price"]), pino_oos_se_norm=float(own["std_err"]))
-
-    result = dict(checkpoint=str(checkpoint), pino_history=hist, unseen_policies=rows["v4"],
-                  unseen_summary=pino_unseen_error_stats(rows["v4"]))
-    result["unseen_summary"]["mean_pde_rmse"] = hist["mean_pde_rmse"]
-    for version, block in (("v2", base_metrics.get("stage3")), ("v3", fltorch_metrics.get("pino_v3"))):
-        if version not in rows:
-            continue
-        seconds = ((block or {}).get("pino_history") or {}).get("total_elapsed_sec")
-        ratio = hist["total_elapsed_sec"] / seconds if seconds else None
-        paired = _paired_pino_comparison(rows["v4"], rows[version], ratio)
-        paired["n_v4_wins"] = paired.pop("n_v3_wins")
-        result[f"paired_vs_{version}"] = paired
-        result[f"{version}_ref"] = pino_unseen_error_stats(rows[version])
-        result[f"{version}_unseen_policies"] = rows[version]
-    if "v2" in rows and "v3" in rows:
-        result["v3_vs_v2"] = _paired_pino_comparison(rows["v3"], rows["v2"], None)
+    result: dict[str, Any] = {
+        "checkpoint": str(checkpoint), "checkpoint_sha256": sha256_file(checkpoint), "pino_history": hist,
+    }
     if polish_summary is not None:
         result["polish_summary"] = polish_summary
-    for version in sorted(rows):
-        stats = result["unseen_summary"] if version == "v4" else result[f"{version}_ref"]
-        line = (f"[fltorch: pino_v4] unseen {version} (n={len(rows[version])}): "
-                f"RMSE={stats['rmse_bps']:.1f}, median={stats['median_err_bps']:.1f}, "
-                f"bias={stats['mean_signed_err_bps']:+.1f}, max={stats['max_err_bps']:.1f} bps")
-        paired = result.get(f"paired_vs_{version}")
-        if paired and paired["n_pairs"]:
-            line += (f" | v4 abs. error change {paired['paired_abs_diff_mean_bps']:+.1f} +/- "
-                     f"{_fmt_md(paired['paired_abs_diff_se_bps'], '.1f')} bps, "
-                     f"v4 wins {paired['n_v4_wins']}/{paired['n_pairs']}")
-        print(line, flush=True)
+    result.update(_evaluate_pino_v4_unseen(
+        pino, checkpoint.parent, cfg, device, seed, hist, base_metrics, fltorch_metrics
+    ))
 
     certificates = _certify_pino_v4(
-        pino, unseen[:int(cfg.get("cert_contracts", 0))], cfg, contract, hhw, bounds, device, seed
+        pino, result["unseen_policies"], cfg, contract, hhw, bounds, device, seed, result["checkpoint_sha256"]
     )
     if certificates is not None:
         result["dual_certificates"] = certificates
-        print(
-            f"[fltorch: pino_v4] dual certificates (n={certificates['n_contracts']}): "
-            f"mean UB-LB={certificates['mean_gap_bps']:+.1f} bps, "
-            f"mean 95% gap={certificates['mean_ci95_gap_bps']:.1f} bps, "
-            f"point inside {certificates['point_in_interval_rate']:.0%}, "
-            f"{certificates['elapsed_sec']:.1f}s",
-            flush=True,
-        )
 
     s2_args = dict(pino_model=pino, contract=contract, hhw_params=hhw, ranges=ranges, bounds=bounds,
                    n_policies=cfg["s2_policies"], batch_size=cfg["s2_batch_size"], seed=seed,
@@ -1734,7 +1893,36 @@ RATCHET_SEED_METRICS: tuple[str, ...] = (
     # Extras needed to keep the mirrored top-level fields mutually consistent
     "fl_2d_ratchet_price",
     "fl_4d_plain_oos_price",
+    "ratchet_dual_ci95_gap_bps",
 )
+
+# Simulation seeds of consecutive training seeds are this far apart. Without the stride, the ratchet
+# paths of one seed (s + 622) would equal the plain paths of the next one (s + 1 + 621).
+RATCHET_SIM_SEED_STRIDE = 100_000
+_RATCHET_SIM_BASE_SEED = 2026
+
+
+def _ratchet_sim_seed(seed: int, offset: int) -> int:
+    """Simulation seed for training seed ``seed``, independent of which other seeds are run with it."""
+    seed_idx = (seed - _RATCHET_SIM_BASE_SEED) % 10_000
+    return seed + RATCHET_SIM_SEED_STRIDE * seed_idx + offset
+
+
+def _joint_option_value(ratchet: Mapping[str, Any], plain: Mapping[str, Any]) -> dict[str, Any]:
+    """Bracket ``V_ratchet - V_plain`` by ``[L_R - U_P, U_R - L_P]``, in bps.
+
+    ``L_R - L_P`` alone is a difference of two lower bounds and bounds the option value on neither side.
+    """
+    return {
+        "seed": ratchet.get("seed"),
+        "mean_bps": [1e4 * (ratchet["lb_mean"] - plain["ub_mean"]), 1e4 * (ratchet["ub_mean"] - plain["lb_mean"])],
+        "ci95_bps": [1e4 * (ratchet["lb_95"] - plain["ub_95"]), 1e4 * (ratchet["ub_95"] - plain["lb_95"])],
+        "lower_minus_lower_bps": 1e4 * (ratchet["lb_mean"] - plain["lb_mean"]),
+        "note": (
+            "[L_R - U_P, U_R - L_P]. ci95_bps combines four one-sided 97.5% limits, so its sampling "
+            "coverage is at least 90% by Bonferroni."
+        ),
+    }
 
 
 def _finite_or_none(val: Any) -> float | None:
@@ -1747,15 +1935,17 @@ def _finite_or_none(val: Any) -> float | None:
     return out if math.isfinite(out) else None
 
 
-def _summarize_ratchet_seeds(per_seed: Mapping[str, Mapping[str, Any]]) -> dict[str, Any]:
-    """Aggregate per-seed ratchet metrics into ``{metric: {mean, std, min, max, n}}``.
+def _summarize_seeds(
+    per_seed: Mapping[str, Mapping[str, Any]], metrics: tuple[str, ...]
+) -> dict[str, Any]:
+    """Aggregate per-seed metrics into ``{metric: {mean, std, min, max, n}}``.
 
     ``std`` is the sample standard deviation (``ddof=1``), or ``0.0`` for a single seed.
     Metrics that no seed recorded are omitted.
     """
     seeds = sorted(int(k) for k in per_seed)
     summary: dict[str, Any] = {"n_seeds": len(seeds), "seeds": seeds}
-    for key in RATCHET_SEED_METRICS:
+    for key in metrics:
         vals = [v for v in (_finite_or_none(per_seed[str(s)].get(key)) for s in seeds) if v is not None]
         if not vals:
             continue
@@ -1805,7 +1995,7 @@ def _aggregate_ratchet4d(
     seeds = sorted(int(k) for k in per_seed)
     ordered = {str(s): dict(per_seed[str(s)]) for s in seeds}
     primary = ordered[str(seeds[0])]
-    summary = _summarize_ratchet_seeds(ordered)
+    summary = _summarize_seeds(ordered, RATCHET_SEED_METRICS)
     n = len(seeds)
 
     res: dict[str, Any] = dict(static_fields)
@@ -1848,14 +2038,19 @@ def _aggregate_ratchet4d(
             val = existing_ratchet4d.get(key)
         if val is not None:
             res[key] = val
-    # Only the seed that owns the unsuffixed checkpoints carries a dual bound, and seeds added
-    # later can be smaller than it.
-    dual = next(
-        (e["fl_4d_ratchet_dual"] for e in ordered.values() if isinstance(e.get("fl_4d_ratchet_dual"), Mapping)),
-        None,
-    )
-    if dual is not None:
-        res["fl_4d_ratchet_dual"] = dual
+    # Every seed carries its own bounds; the top level shows those of the first seed that has them.
+    for key in ("fl_4d_ratchet_dual", "fl_4d_plain_dual", "ratchet_option_value_joint"):
+        first = next((e[key] for e in ordered.values() if isinstance(e.get(key), Mapping)), None)
+        if first is not None:
+            res[key] = first
+    checks = [e["ratchet_dominance"] for e in ordered.values() if isinstance(e.get("ratchet_dominance"), Mapping)]
+    if checks:
+        res["ratchet_dominance"] = {
+            "n_violations": sum(c["n_violations"] for c in checks),
+            "worst_violation_bps": min(c["worst_violation_bps"] for c in checks),
+            "n_grid": sum(c["n_grid"] for c in checks),
+            "n_seeds": len(checks),
+        }
     res["per_seed"] = ordered
     res["multi_seed_summary"] = summary
     res["stage_elapsed_sec"] = float(
@@ -1864,25 +2059,44 @@ def _aggregate_ratchet4d(
     return res
 
 
-def _retained_ratchet_seeds(
-    existing_ratchet4d: Mapping[str, Any] | None,
+def _retained_seeds(
+    existing: Mapping[str, Any] | None,
     config: Mapping[str, Any],
+    stage: str,
 ) -> dict[str, dict[str, Any]]:
-    """Return earlier per-seed results that were produced with the same ratchet preset."""
-    prior = existing_ratchet4d.get("per_seed") if isinstance(existing_ratchet4d, Mapping) else None
+    """Return earlier per-seed results of ``stage`` that were produced with the same preset.
+
+    Entries without a recorded preset are dropped, because they cannot be shown to match.
+    """
+    prior = existing.get("per_seed") if isinstance(existing, Mapping) else None
     kept: dict[str, dict[str, Any]] = {}
     for key, entry in (prior.items() if isinstance(prior, Mapping) else ()):
         if not isinstance(entry, Mapping):
             continue
-        if entry.get("config") is not None and dict(entry["config"]) != dict(config):
+        recorded = entry.get("preset_config", entry.get("config"))
+        if not isinstance(recorded, Mapping) or not recorded:
             print(
-                f"[fltorch: ratchet4d] Dropping stored seed {key}: it used a different preset "
+                f"[fltorch: {stage}] Dropping stored seed {key}: it has no recorded preset, so it cannot "
+                "be matched with the current one.",
+                flush=True,
+            )
+            continue
+        if dict(recorded) != dict(config):
+            print(
+                f"[fltorch: {stage}] Dropping stored seed {key}: it used a different preset "
                 "and cannot be averaged with the current one.",
                 flush=True,
             )
             continue
         kept[str(int(key))] = dict(entry)
     return kept
+
+
+def _retained_ratchet_seeds(
+    existing_ratchet4d: Mapping[str, Any] | None,
+    config: Mapping[str, Any],
+) -> dict[str, dict[str, Any]]:
+    return _retained_seeds(existing_ratchet4d, config, "ratchet4d")
 
 
 def _ratchet_ckpt_suffix(seed: int, retained: Mapping[str, Mapping[str, Any]]) -> str:
@@ -1924,9 +2138,10 @@ def run_stage_ratchet4d(
     use_cv = evaluate_oos is not None
     if evaluate_oos is None:
         evaluate_oos = _load_eval_ratchet_oos()
-    # Dual settings do not affect any metric averaged over seeds.
+    # Dual settings do not affect the prices averaged over seeds.
     config = _json_sanitize({
-        k: v for k, v in cfg.items() if k != "log_every" and not k.startswith("dual_")
+        **{k: v for k, v in cfg.items() if k != "log_every" and not k.startswith("dual_")},
+        "sim_seed_stride": RATCHET_SIM_SEED_STRIDE,
     })
     contract = GMWBContract()
     bs = BlackScholesParams()
@@ -2006,7 +2221,12 @@ def run_stage_ratchet4d(
                 "n_pde": cfg["n_pde"],
                 "n_term": cfg["n_term"],
                 "n_bc": cfg["n_bc"],
+                "n_gamma": cfg["n_gamma"],
+                "w_term": cfg["w_term"],
+                "w_w0": cfg["w_w0"],
                 "w_no_arb": cfg["w_no_arb"],
+                "inception_fraction": cfg["inception_fraction"],
+                "n_rad_passes": cfg["n_rad_passes"],
                 "refine_steps": cfg["refine_steps"],
                 "solver": cfg["solver"],
                 "log_every": cfg.get("log_every", 25),
@@ -2025,7 +2245,7 @@ def run_stage_ratchet4d(
             evaluate_oos,
             {
                 "policy_fn": _refined_policy(policy_fn, cfg["refine_steps"]),
-                "control_variate": use_cv,
+                **({"control_variate": True} if use_cv else {}),
                 "dim": 4,
                 "contract": contract,
                 "params": hhw,
@@ -2043,8 +2263,10 @@ def run_stage_ratchet4d(
             },
         )
 
-    def _dual_bound(model: Any, oos: Mapping[str, Any], point: float, s: int) -> dict[str, Any] | None:
-        """Dual upper bound for the 4D ratchet, paired with the model's own-policy lower bound."""
+    def _dual_bound(
+        model: Any, oos: Mapping[str, Any], point: float, s: int, enable_ratchet: bool
+    ) -> dict[str, Any] | None:
+        """4D dual upper bound, paired with the model's own-policy lower bound."""
         compute_dual = _load_optional(
             "pinnsurance.solvers.ratchet_dual", "compute_ratchet_dual_upper_bound"
         )
@@ -2060,7 +2282,7 @@ def run_stage_ratchet4d(
                 "contract": contract,
                 "params": hhw,
                 "bounds": bounds,
-                "enable_ratchet": True,
+                "enable_ratchet": enable_ratchet,
                 "ratchet_cap": ratchet_cap,
                 "mortality_age_x0": x0,
                 "n_outer": cfg["dual_n_outer"],
@@ -2068,7 +2290,7 @@ def run_stage_ratchet4d(
                 "n_a": cfg["dual_n_a"],
                 "substeps_per_year": cfg["oos_substeps"],
                 "refine_steps": cfg["refine_steps"],
-                "seed": s + 631,
+                "seed": _ratchet_sim_seed(s, 631 if enable_ratchet else 632),
                 "device": device,
             },
         )
@@ -2079,10 +2301,13 @@ def run_stage_ratchet4d(
         lb_95, ub_95 = out["ci95_interval"]
         out.update(
             seed=s,
-            label="4D Heston+HW Ratchet (fltorch)",
+            label=f"4D Heston+HW {'Ratchet' if enable_ratchet else 'Plain'} (fltorch)",
             lb_mean=out["lower_bound"], lb_se=out["lower_se"], lb_95=lb_95,
             ub_mean=out["upper_bound"], ub_se=out["upper_se"], ub_95=ub_95,
             gap_bps=1e4 * max(ub_95 - lb_95, 0.0),
+            mean_gap_bps=1e4 * (out["upper_bound"] - out["lower_bound"]),
+            ci95_gap_bps=1e4 * (ub_95 - lb_95),
+            price_in_ci95=bool(lb_95 <= point <= ub_95),
             **{k: ub[k] for k in ("method_used", "n_outer", "n_w", "n_a", "elapsed_sec") if k in ub},
         )
         return out
@@ -2092,6 +2317,14 @@ def run_stage_ratchet4d(
     a_ones = np.ones_like(w_slice)
     v_init = np.full_like(w_slice, hhw.v0)
     r_init = np.full_like(w_slice, hhw.r0)
+    # Same-seed ratchet and plain values are also compared on a wider state grid at t = 0.
+    dominance_axes = {
+        "w": w_slice,
+        "a": np.array([0.25, 0.5, 0.75, 1.0]),
+        "v": hhw.v0 * np.array([0.5, 1.0, 2.0]),
+        "r": hhw.r0 + np.array([-0.02, 0.0, 0.02]),
+    }
+    dominance_grid = [z.reshape(-1) for z in np.meshgrid(*dominance_axes.values(), indexing="ij")]
     slice_fd_ratchet = np.asarray(fd_ratchet.eval_value(0.0, w_slice, a_ones), dtype=np.float64).reshape(-1)
 
     def _run_seed(s: int, suffix: str) -> dict[str, Any]:
@@ -2112,13 +2345,20 @@ def run_stage_ratchet4d(
 
         # 3) OOS lower bounds. The 2D FD policy ignores (v, r) and reuses the ratchet paths,
         #    so its difference from the PINN policy is a common-random-number comparison.
-        oos_plain = _evaluate_oos(fl_plain_4d.policy_fn, False, s + 621)
-        oos_ratchet = _evaluate_oos(fl_ratchet_4d.policy_fn, True, s + 622)
-        oos_fd_policy = _evaluate_oos(fd_ratchet.policy_fn, True, s + 622)
+        oos_plain = _evaluate_oos(fl_plain_4d.policy_fn, False, _ratchet_sim_seed(s, 621))
+        oos_ratchet = _evaluate_oos(fl_ratchet_4d.policy_fn, True, _ratchet_sim_seed(s, 622))
+        oos_fd_policy = _evaluate_oos(fd_ratchet.policy_fn, True, _ratchet_sim_seed(s, 622))
         oos_plain_p = float(oos_plain["price"])
         oos_ratchet_p = float(oos_ratchet["price"])
         oos_fd_pol_p = float(oos_fd_policy["price"])
-        dual = _dual_bound(fl_ratchet_4d, oos_ratchet, price_ratchet, s) if suffix == "" else None
+        dual = _dual_bound(fl_ratchet_4d, oos_ratchet, price_ratchet, s, True)
+        dual_plain = _dual_bound(fl_plain_4d, oos_plain, price_plain, s, False)
+        gw, ga, gv, gr = dominance_grid
+        dominance = ratchet_dominance(*(
+            np.asarray(m.eval_value(0.0, gw, ga, v=gv, r=gr), dtype=np.float64)
+            for m in (fl_ratchet_4d, fl_plain_4d)
+        ))
+        dominance["grid"] = {name: len(axis) for name, axis in dominance_axes.items()}
 
         slice_plain_4d, slice_ratchet_4d = (
             np.asarray(m.eval_value(0.0, w_slice, a_ones, v=v_init, r=r_init), dtype=np.float64).reshape(-1)
@@ -2127,6 +2367,11 @@ def run_stage_ratchet4d(
         return {
             "seed": s,
             "config": config,
+            "preset_config": config,
+            "sim_seeds": {
+                "plain_oos": _ratchet_sim_seed(s, 621), "ratchet_oos": _ratchet_sim_seed(s, 622),
+                "ratchet_dual": _ratchet_sim_seed(s, 631), "plain_dual": _ratchet_sim_seed(s, 632),
+            },
             "fl_2d_ratchet_price": price_2d,
             "fl_2d_ratchet_vs_fd_bps": price_error_bps(price_2d, fd_2d_ratchet_price),
             "fl_2d_ratchet_history": hist_2d,
@@ -2140,7 +2385,12 @@ def run_stage_ratchet4d(
             "fl_4d_ratchet_oos_price": oos_ratchet_p,
             "fl_4d_fd_policy_oos": oos_fd_policy,
             "fl_4d_fd_policy_oos_price": oos_fd_pol_p,
-            **({"fl_4d_ratchet_dual": dual} if dual is not None else {}),
+            **({"fl_4d_ratchet_dual": dual, "ratchet_dual_ci95_gap_bps": dual["ci95_gap_bps"]} if dual else {}),
+            **({"fl_4d_plain_dual": dual_plain} if dual_plain else {}),
+            **({"ratchet_option_value_joint": _joint_option_value(dual, dual_plain)} if dual and dual_plain else {}),
+            "ratchet_dominance": {
+                **dominance, "slice": ratchet_dominance(slice_ratchet_4d, slice_plain_4d),
+            },
             "pinn_vs_own_oos_gap_bps": float(1e4 * (price_ratchet - oos_ratchet_p)),
             "pinn_vs_fd_policy_gap_bps": float(1e4 * (price_ratchet - oos_fd_pol_p)),
             "ratchet_option_value_4d_pinn_bps": float(1e4 * (price_ratchet - price_plain)),
@@ -2156,6 +2406,9 @@ def run_stage_ratchet4d(
                 "ratchet_2d": str(ckpt_2d),
                 "plain_4d_mort": str(ckpt_4d_plain),
                 "ratchet_4d": str(ckpt_4d_ratchet),
+            },
+            "checkpoints_sha256": {
+                p.name: sha256_file(p) for p in (ckpt_2d, ckpt_4d_plain, ckpt_4d_ratchet)
             },
             "stage_elapsed_sec": float(time.perf_counter() - t_s0),
         }
@@ -2184,6 +2437,18 @@ def run_stage_ratchet4d(
                 f"{dual.get('elapsed_sec', 0.0):.1f}s",
                 flush=True,
             )
+        check, joint = entry["ratchet_dominance"], entry.get("ratchet_option_value_joint")
+        print(
+            f"[fltorch: ratchet4d] seed={s} | ratchet < plain at {check['n_violations']}/{check['n_grid']} "
+            f"grid points (worst {check['worst_violation_bps']:.1f} bps)"
+            + (
+                f" | option value bracket [{joint['ci95_bps'][0]:+.1f}, {joint['ci95_bps'][1]:+.1f}] bps, "
+                f"L_R - L_P = {joint['lower_minus_lower_bps']:+.1f} bps"
+                if joint
+                else ""
+            ),
+            flush=True,
+        )
         _cleanup_memory()
 
     res = _aggregate_ratchet4d(per_seed, static_fields, existing_ratchet4d)
@@ -2228,6 +2493,44 @@ def _fmt_seed_stat(stat: Any, spec: str, suffix: str = "") -> str:
     if int(stat.get("n", 2)) >= 2:
         mean_s += f" ± {_fmt_md(stat.get('std'), spec.replace('+', ''))}"
     return mean_s + suffix
+
+
+def _pinn_multi_seed_md_lines(fltorch_metrics: Mapping[str, Any]) -> list[str]:
+    """Spread over training seeds for each QVI-PINN stage that has at least two of them."""
+    rows: list[str] = []
+    primaries: list[str] = []
+    for dim_lbl, key in (("2D BS", "pinn2d"), ("4D Heston+HW", "pinn4d"), ("5D Mortality", "pinn5d")):
+        blk = fltorch_metrics.get(key) or {}
+        summary = blk.get("multi_seed_summary") or {}
+        if int(summary.get("n_seeds", 0)) < 2:
+            continue
+        primaries.append(f"{dim_lbl} {blk.get('primary_seed', 'N/A')}")
+        for label, metric, spec in (
+            ("Inception price", "pinn_price", ".5f"),
+            ("OOS LB price", "oos_price", ".5f"),
+            ("Mean PDE RMSE", "mean_pde_rmse", ".2e"),
+            ("Abs. error vs Fine-grid 2D FD (bps)", "pinn_vs_fd_bps", ".2f"),
+            ("Median surface error vs Fine-grid 2D FD (bps)", "surface_err_median_bps", ".2f"),
+        ):
+            stat = summary.get(metric)
+            if isinstance(stat, Mapping):
+                rows.append(
+                    f"| {dim_lbl} | {label} | {_fmt_seed_stat(stat, spec)} | {_fmt_md(stat.get('min'), spec)} | "
+                    f"{_fmt_md(stat.get('max'), spec)} | {stat.get('n', 'N/A')} |"
+                )
+    if not rows:
+        return []
+    return [
+        "### Multi-Seed Stability",
+        "",
+        "| Dimension | Metric | Mean ± std | Min | Max | n |",
+        "|---|---|---:|---:|---:|---:|",
+        *rows,
+        "",
+        "`std` is the sample standard deviation over seeds, each with its own training and OOS draws. "
+        f"The `fltorch` rows of the first table show the primary seed ({', '.join(primaries)}).",
+        "",
+    ]
 
 
 def _ratchet_summary_md_lines(r4d: Mapping[str, Any]) -> list[str]:
@@ -2298,6 +2601,42 @@ def _ratchet_summary_md_lines(r4d: Mapping[str, Any]) -> list[str]:
             "",
         ])
 
+    by_seed = ratchet_dual_by_seed(r4d)
+    if len(by_seed) >= 2:
+        lines.extend([
+            "### 4D ratchet dual inclusion by seed", "",
+            "| Seed | 95% Interval | 95% Gap (bps) | PINN | Status |", "|---:|---:|---:|---:|---|",
+            *(
+                f"| {s} | [{_fmt_md(i['lb_95'], '.5f')}, {_fmt_md(i['ub_95'], '.5f')}] | "
+                f"{_fmt_md(i['gap_bps'], '.1f')} | {_fmt_md(i['point'], '.5f')} | "
+                f"{dual_inclusion_status(i) or 'N/A'} |"
+                for s, i in by_seed.items()
+            ),
+            "",
+        ])
+    checked = {
+        s: e for s, e in sorted((r4d.get("per_seed") or {}).items(), key=lambda kv: int(kv[0]))
+        if isinstance(e.get("ratchet_dominance"), Mapping)
+    }
+    if checked:
+        lines.extend([
+            "### Ratchet-minus-plain consistency", "",
+            "The ratchet contract dominates the plain one, so every negative price difference is a model error. "
+            "`L_R - L_P` is a difference of two lower bounds. Only `[L_R - U_P, U_R - L_P]` brackets the option "
+            "value (sampling coverage at least 90% by Bonferroni).", "",
+            "| Seed | Grid points below zero | Worst (bps) | L_R - L_P (bps) | [L_R - U_P, U_R - L_P] at 95% limits (bps) |",
+            "|---:|---:|---:|---:|---:|",
+        ])
+        for s, e in checked.items():
+            check, joint = e["ratchet_dominance"], e.get("ratchet_option_value_joint") or {}
+            lo, hi = joint.get("ci95_bps") or (None, None)
+            lines.append(
+                f"| {s} | {check['n_violations']} / {check['n_grid']} | {_fmt_md(check['worst_violation_bps'], '.1f')} | "
+                f"{_fmt_md(joint.get('lower_minus_lower_bps'), '+.1f')} | "
+                f"[{_fmt_md(lo, '+.1f')}, {_fmt_md(hi, '+.1f')}] |"
+            )
+        lines.append("")
+
     metric_rows = [
         ("2D ratchet abs. error vs FD (bps)", "fl_2d_ratchet_vs_fd_bps", ".2f"),
         ("4D plain PINN price", "fl_4d_plain_price", ".5f"),
@@ -2351,6 +2690,49 @@ def _ratchet_summary_md_lines(r4d: Mapping[str, Any]) -> list[str]:
     return lines
 
 
+def _pino_own_oos_md_lines(v4: Mapping[str, Any]) -> list[str]:
+    """Every PINO version against the v4 own-policy OOS value, ranked by RMSE."""
+    common = v4.get("common_reference")
+    if not isinstance(common, Mapping) or not common.get("versions"):
+        return []
+    own, versions = v4["v4_vs_own_oos"], common["versions"]
+    lines = [
+        "### PINO vs v4 own-policy OOS value",
+        "",
+        f"Reference: {common['reference']}. {common.get('caveat', '')} The v4 row separates value-function error "
+        "from policy suboptimality: a price below the value of its own policy is a pricing error.",
+        "",
+        "| Rank | Model | n | Mean (bps) | MAE (bps) | RMSE (bps) | n_below_own_2se | n_below_own_bonferroni | "
+        "n_above_own_2se | worst_policy_idx | Worst (bps) | Worst z |",
+        "|---:|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|",
+    ]
+    for rank, version in enumerate(common["ranking_by_rmse"], 1):
+        s = versions[version]
+        name = "v4 vs v4_own_OOS" if version == "v4" else version
+        lines.append(
+            f"| {rank} | {name} | {s['n']} | {_fmt_md(s['mean_bps'], '+.1f')} | {_fmt_md(s['mae_bps'], '.1f')} | "
+            f"{_fmt_md(s['rmse_bps'], '.1f')} | {s['n_below_own_2se']} | {s['n_below_own_bonferroni']} | "
+            f"{s['n_above_own_2se']} | {s['worst_policy_idx']} | {_fmt_md(s['worst_diff_bps'], '+.1f')} | "
+            f"{_fmt_md(s['worst_z_score'], '+.1f')} |"
+        )
+    failing = own["failing_2se_indices"]
+    lines.extend([
+        "",
+        f"v4 contracts priced more than 2 SE below their own policy: {', '.join(map(str, failing)) or 'none'}. "
+        f"Bonferroni (|z| > {own['bonferroni_z']:.2f}): "
+        f"{', '.join(map(str, own['failing_bonferroni_indices'])) or 'none'}.",
+        "",
+    ])
+    pairs = [
+        f"{key.replace('_vs_', ' vs ')} {p['paired_abs_diff_mean_bps']:+.1f} ± {_fmt_md(p['paired_abs_diff_se_bps'], '.1f')} "
+        f"(closer on {p['n_wins']}/{p['n_pairs']})"
+        for key, p in (common.get("paired") or {}).items() if p["n_pairs"]
+    ]
+    if pairs:
+        lines.extend([f"Paired change in absolute error, mean ± SE in bps: {'; '.join(pairs)}.", ""])
+    return lines
+
+
 def _pino_v4_extra_md_lines(v4: Mapping[str, Any]) -> list[str]:
     """Polish timing and pointwise dual certificates of PINO v4, when recorded."""
     lines: list[str] = []
@@ -2360,23 +2742,48 @@ def _pino_v4_extra_md_lines(v4: Mapping[str, Any]) -> list[str]:
         lines.extend([
             f"PINO v4 train time is {_fmt_md(hist.get('fit_elapsed_sec'), '.1f', ' s')} of LM fitting plus "
             f"{_fmt_md(polish.get('elapsed_sec'), '.1f', ' s')} of on-policy polish, which improved "
-            f"{polish.get('accepted_periods', 'N/A')} of {polish.get('total_periods', 'N/A')} periods. "
-            "Its mean PDE RMSE was measured before the polish.",
+            f"{polish.get('accepted_periods', 'N/A')} of {polish.get('total_periods', 'N/A')} periods on the "
+            "validation pool that selects the iterate. Its mean PDE RMSE was measured before the polish.",
             "",
         ])
+        if polish.get("mean_test_loss_ratio") is not None:
+            lines.extend([
+                f"On an untouched test pool ({_fmt_md(polish.get('n_test_paths'), ',.0f')} independent paths, "
+                "evaluated once before and once after), the mean loss ratio after/before was "
+                f"{polish['mean_test_loss_ratio']:.3f}, and {polish.get('test_improved_periods', 'N/A')} of "
+                f"{polish.get('total_periods', 'N/A')} periods improved.",
+                "",
+            ])
+    if v4.get("eval_elapsed_sec") is not None:
+        lines.extend([
+            f"The unseen-contract evaluation took {_fmt_md(v4['eval_elapsed_sec'], '.1f', ' s')}, which is not part "
+            "of the train time."
+            + (
+                " It was rerun on the saved checkpoints (`--pino-eval-only`). Training results and SCR come from "
+                "the earlier full run."
+                if v4.get("eval_only")
+                else ""
+            ),
+            "",
+        ])
+    lines.extend(_pino_own_oos_md_lines(v4))
     cert = v4.get("dual_certificates")
     rows = cert.get("rows") if isinstance(cert, Mapping) else None
     if rows:
+        cohort = pino_certificate_provenance(v4)
         lines.extend([
-            "### PINO v4 dual certificates (unseen contracts)",
+            f"### PINO v4 dual certificates ({'current evaluation' if cohort['is_current'] else 'historical'})",
             "",
-            "| Policy | PINO v4 | Policy OOS LB +/- SE | Dual UB +/- SE | 95% Interval | "
+            cohort["text"],
+            "",
+            f"| {'Eval index' if cohort['is_current'] else 'Policy (earlier run)'} | PINO v4 | Policy OOS LB +/- SE | Dual UB +/- SE | 95% Interval | "
             "95% Certified Gap (bps) | PINO Inside |",
             "|---:|---:|---:|---:|---:|---:|:---:|",
         ])
         for i, row in enumerate(rows):
             lines.append(
-                f"| {row.get('policy_idx', i)} | {_fmt_md(row.get('pino_point'), '.5f')} | "
+                f"| {row['eval_index'] if row.get('eval_index') is not None else row.get('policy_idx', i)} | "
+                f"{_fmt_md(row.get('pino_point'), '.5f')} | "
                 f"{_fmt_md(row.get('lb_mean'), '.5f')} +/- {_fmt_md(row.get('lb_se'), '.5f')} | "
                 f"{_fmt_md(row.get('ub_mean'), '.5f')} +/- {_fmt_md(row.get('ub_se'), '.5f')} | "
                 f"[{_fmt_md(row.get('lb_95'), '.5f')}, {_fmt_md(row.get('ub_95'), '.5f')}] | "
@@ -2384,6 +2791,7 @@ def _pino_v4_extra_md_lines(v4: Mapping[str, Any]) -> list[str]:
             )
         lines.extend([
             "",
+            f"Mean UB - LB: {_fmt_md(cert.get('mean_gap_bps'), '+.1f', ' bps')}. "
             f"Mean 95% gap: {_fmt_md(cert.get('mean_ci95_gap_bps'), '.1f', ' bps')} over {len(rows)} contract(s). "
             "Intervals are pointwise and cover sampling error only.",
             "",
@@ -2406,6 +2814,19 @@ def write_fltorch_summary_md(
             f"**Seed:** `{meta.get('seed', 2026)}`"
         )
         lines.append("")
+    manifest = fltorch_metrics.get("run_manifest") or {}
+    if manifest:
+        head = manifest.get("git_head")
+        lines.extend([
+            f"- **Last run:** `{manifest.get('started_utc')}` | **Python:** `{manifest.get('python')}` | "
+            f"**PyTorch:** `{manifest.get('torch')}` | **fltorch:** `{manifest.get('fltorch')}` | "
+            f"**CUDA:** `{manifest.get('cuda')}` | **GPU:** `{manifest.get('gpu_name') or 'not used'}` | "
+            f"**Git:** `{head[:12] if head else 'N/A'}{' (modified)' if manifest.get('git_dirty') else ''}`",
+            "",
+        ])
+    nonfinite = fltorch_metrics.get("json_nonfinite_conversions") or {}
+    if nonfinite.get("count"):
+        lines.extend([f"> **Warning:** {nonfinite['count']} non-finite value(s) are stored as `null`.", ""])
 
     # 1. Head-to-head QVI-PINN (Adam vs fltorch LM)
     pinn_rows: list[str] = []
@@ -2442,6 +2863,7 @@ def write_fltorch_summary_md(
             "|---|---|---:|---:|---:|---:|---:|",
             *pinn_rows,
             "",
+            *_pinn_multi_seed_md_lines(fltorch_metrics),
         ])
 
     # 2. Primal-Dual Gaps
@@ -2450,18 +2872,33 @@ def write_fltorch_summary_md(
         lines.extend([
             "## 2. `fltorch` Certified Primal-Dual Gaps",
             "",
-            "| Dimension | Method | OOS LB Mean | Dual UB Mean | fltorch Est. | 95% Certified Gap (bps) |",
-            "|---|---|---:|---:|---:|---:|",
+            "| Dimension | Method | OOS LB +/- lb_se | Dual UB +/- ub_se | fltorch Est. | [lb_95, ub_95] | "
+            "mean_gap_bps | ci95_gap_bps | price_in_ci95 | LB source |",
+            "|---|---|---:|---:|---:|---:|---:|---:|:---:|---|",
         ])
         for key in ("2d", "4d", "5d"):
             item = dual.get(key)
             if isinstance(item, Mapping):
+                iv = primal_dual_interval(item)
+                lb, ub = iv.get("lb_mean"), iv.get("ub_mean")
+                status = dual_inclusion_status(iv) if iv else ""
+                mean_gap = 1e4 * (ub - lb) if lb is not None and ub is not None else None
                 lines.append(
-                    f"| {item.get('label', key)} | {item.get('method_used', 'N/A')} | {_fmt_md(item.get('lb_mean'), '.5f')} | "
-                    f"{_fmt_md(item.get('ub_mean'), '.5f')} | {_fmt_md(item.get('point_estimate'), '.5f')} | "
-                    f"{_fmt_md(item.get('gap_bps'), '.1f')} |"
+                    f"| {item.get('label', key)} | {item.get('method_used', 'N/A')} | "
+                    f"{_fmt_md(lb, '.5f')} +/- {_fmt_md(iv.get('lb_se'), '.5f')} | "
+                    f"{_fmt_md(ub, '.5f')} +/- {_fmt_md(iv.get('ub_se'), '.5f')} | "
+                    f"{_fmt_md(item.get('point_estimate'), '.5f')} | "
+                    f"[{_fmt_md(iv.get('lb_95'), '.5f')}, {_fmt_md(iv.get('ub_95'), '.5f')}] | "
+                    f"{_fmt_md(mean_gap, '+.1f')} | {_fmt_md(iv.get('gap_bps'), '.1f')} | "
+                    f"{'N/A' if not status else 'Yes' if status == 'INSIDE CI95' else 'No (' + status + ')'} | "
+                    f"{item.get('lb_source', 'not recorded')} |"
                 )
-        lines.append("")
+        lines.extend([
+            "",
+            "`mean_gap_bps` is mean UB minus mean LB, `ci95_gap_bps` the width of `[lb_95, ub_95]`. Intervals "
+            "cover sampling error only, not time, state-grid or action discretization.",
+            "",
+        ])
 
     # 3. FiLM-PINO v2 vs v3
     pino_v3, v4 = pino_comparison_blocks(fltorch_metrics)
@@ -2479,6 +2916,7 @@ def write_fltorch_summary_md(
             "< LSM - 2 SE | Mean PDE RMSE | Train Time (s) |",
             "|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|",
         ])
+        counts: list[str] = []
         for label, summ, train_sec in (
             ("FiLM-PINO v2 (Adam)", v2_ref, v2_time),
             ("FiLM-PINO v3 (fltorch LM Polish)", v3_sum, v3_hist.get("total_elapsed_sec")),
@@ -2486,6 +2924,7 @@ def write_fltorch_summary_md(
         ):
             if not isinstance(summ, Mapping) or not summ:
                 continue
+            counts.append(f"{label} n={summ.get('n_unseen', 'N/A')}")
             lines.append(
                 f"| {label} | {_fmt_md(summ.get('rmse_bps'), '.1f')} | {_fmt_md(summ.get('median_err_bps'), '.1f')} | "
                 f"{_fmt_md(summ.get('mean_err_bps'), '.1f')} | {_fmt_md(summ.get('mean_signed_err_bps'), '+.1f')} | "
@@ -2495,9 +2934,20 @@ def write_fltorch_summary_md(
             )
         lines.extend([
             "",
+            f"Unseen LHS contracts: {', '.join(counts) or 'N/A'}.",
+            "",
             f"> {format_pino_v3_verdict(pino_v3.get('paired_comparison'))}",
             "",
-            *([f"> {format_pino_v4_verdict(v4.get('paired_vs_v2'))}", ""] if v4 else []),
+            *(
+                [
+                    f"> PINO {_paired_note('v4', 'v3', v4.get('paired_vs_v3'))}",
+                    "",
+                    f"> {format_pino_v4_verdict(v4.get('paired_vs_v2'))}",
+                    "",
+                ]
+                if v4
+                else []
+            ),
             "`< LSM - 2 SE` counts policies priced more than two standard errors below the LSM lower bound.",
             "",
             *_pino_v4_extra_md_lines(v4),
@@ -2566,7 +3016,117 @@ def build_parser() -> argparse.ArgumentParser:
             "SEED in quick mode). Seeds already stored in fltorch_metrics.json are kept."
         ),
     )
+    parser.add_argument(
+        "--pinn-seeds",
+        nargs="+",
+        type=int,
+        default=None,
+        metavar="SEED",
+        help=(
+            "Training seeds for the pinn2d, pinn4d and pinn5d stages (default: SEED). Seeds already stored "
+            "in fltorch_metrics.json with the same preset are kept."
+        ),
+    )
+    parser.add_argument(
+        "--pino-eval-only",
+        action="store_true",
+        help=(
+            "In the pino_v4 stage, skip training and reprice the unseen contracts with the saved "
+            "checkpoints. Other stages are unaffected."
+        ),
+    )
+    parser.add_argument(
+        "--pino-refresh-certs",
+        action="store_true",
+        help=(
+            "In the pino_v4 stage, compute dual certificates for contracts of the current unseen evaluation, "
+            "sized by the --pino-cert-* flags. Works with and without --pino-eval-only."
+        ),
+    )
+    parser.add_argument(
+        "--pino-cert-n", type=int, default=60, metavar="N",
+        help="Contracts certified by --pino-refresh-certs, most underpriced first if fewer than evaluated (default: 60).",
+    )
+    parser.add_argument(
+        "--pino-cert-outer", type=int, default=64, metavar="N",
+        help="Outer dual paths per certificate for --pino-refresh-certs (default: 64).",
+    )
+    parser.add_argument(
+        "--pino-cert-primal", type=int, default=100_000, metavar="N",
+        help="Primal OOS paths per certificate for --pino-refresh-certs (default: 100000).",
+    )
+    parser.add_argument(
+        "--allow-stale-lb",
+        action="store_true",
+        help=(
+            "In the dual_fl stage, accept a stored lower bound of another checkpoint, or the Adam one, instead "
+            "of simulating the current policy. The result is labeled stale."
+        ),
+    )
+    for flag, kind, text in (
+        ("--pinn-w-no-arb", float, "no-arbitrage loss weight w_no_arb"),
+        ("--pinn-n-no-arb", int, "number of shape states n_no_arb"),
+        ("--pinn-n-rad-passes", int, "number of collocation passes n_rad_passes"),
+        ("--pinn-inception-frac", float, "protected inception share inception_fraction"),
+    ):
+        parser.add_argument(
+            flag, type=kind, default=None,
+            help=f"Override the preset {text} in the pinn2d, pinn4d and pinn5d stages.",
+        )
     return parser
+
+
+def _resolve_preset(args: argparse.Namespace) -> dict[str, Any]:
+    """Preset of the selected mode with command-line overrides. The shared presets are not modified."""
+    preset = copy.deepcopy(FLTORCH_PRESETS[args.mode])
+    overrides = {
+        "w_no_arb": args.pinn_w_no_arb,
+        "n_no_arb": args.pinn_n_no_arb,
+        "n_rad_passes": args.pinn_n_rad_passes,
+        "inception_fraction": args.pinn_inception_frac,
+    }
+    for stage in ("pinn2d", "pinn4d", "pinn5d"):
+        preset[stage].update({k: v for k, v in overrides.items() if v is not None})
+    if args.pino_refresh_certs:
+        if args.pino_cert_n < 1 or args.pino_cert_outer < 2 or args.pino_cert_primal < 2:
+            raise ValueError("--pino-cert-n must be at least 1, --pino-cert-outer and --pino-cert-primal at least 2")
+        preset["pino_v4"].update(
+            cert_contracts=args.pino_cert_n, cert_n_outer=args.pino_cert_outer, cert_n_oos=args.pino_cert_primal
+        )
+    return preset
+
+
+class _RunRecorder:
+    """Keep ``run_manifest`` in the metrics current, and archive the manifests of earlier runs."""
+
+    def __init__(self, metrics: dict[str, Any], argv: list[str], device: torch.device, ckpt_dir: Path) -> None:
+        self.ckpt_dir = ckpt_dir
+        self.before = self._hashes()
+        if metrics.get("run_manifest"):
+            metrics.setdefault("run_manifest_history", []).append(metrics["run_manifest"])
+        self.manifest = build_run_manifest(argv, device)
+        self.manifest["completed_stages"] = []
+        self._update_checkpoints()
+        metrics["run_manifest"] = self.manifest
+
+    def _hashes(self) -> dict[str, str]:
+        return {p.name: sha256_file(p) for p in sorted(self.ckpt_dir.glob("*.pt"))}
+
+    def _update_checkpoints(self) -> None:
+        self.manifest.pop("checkpoints_sha256", None)
+        # "available" files existed before this run and are the ones that its stages could load.
+        self.manifest["checkpoints"] = {
+            name: {"sha256": digest, "status": "available" if self.before.get(name) == digest else "written"}
+            for name, digest in self._hashes().items()
+        }
+
+    def finish_stage(self, stage: str, metrics: dict[str, Any]) -> None:
+        self.manifest["completed_stages"].append(stage)
+        self.manifest["last_update_utc"] = datetime.now(timezone.utc).isoformat(timespec="seconds")
+        self._update_checkpoints()
+        metrics["run_manifest"] = self.manifest
+        # Stage results can come from different runs, so each stage names the run that produced it.
+        metrics.setdefault("stage_runs", {})[stage] = self.manifest["started_utc"]
 
 
 def _resolve_out_dir(args: argparse.Namespace) -> Path:
@@ -2592,18 +3152,24 @@ def _resolve_ratchet_seeds(args: argparse.Namespace) -> list[int]:
     return [int(args.seed) + k for k in range(3)]
 
 
+def _resolve_pinn_seeds(args: argparse.Namespace) -> list[int]:
+    seeds = args.pinn_seeds if args.pinn_seeds is not None else [args.seed]
+    return list(dict.fromkeys(int(s) for s in seeds))
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
     try:
         out_dir = _resolve_out_dir(args)
+        preset = _resolve_preset(args)
     except ValueError as exc:
         parser.error(str(exc))
     ratchet_seeds = _resolve_ratchet_seeds(args)
+    pinn_seeds = _resolve_pinn_seeds(args)
 
     set_seed(args.seed)
     device = _resolve_device(args.device)
-    preset = FLTORCH_PRESETS[args.mode]
     out_dir.mkdir(parents=True, exist_ok=True)
 
     base_metrics_path = out_dir / "metrics.json"
@@ -2620,6 +3186,9 @@ def main(argv: list[str] | None = None) -> int:
         "seed": int(args.seed),
         "stages_last_run": list(args.stages),
     }
+    recorder = _RunRecorder(
+        fltorch_metrics, list(sys.argv[1:] if argv is None else argv), device, out_dir / "checkpoints"
+    )
 
     print(
         f"=== PinnSurance fltorch LM Runner | mode={args.mode} | stages={args.stages} | device={device} | "
@@ -2628,34 +3197,37 @@ def main(argv: list[str] | None = None) -> int:
     )
 
     for stage in args.stages:
-        if stage == "pinn2d":
-            fltorch_metrics["pinn2d"] = run_stage_pinn2d(preset, device, args.seed, out_dir)
-            _save_json(fltorch_metrics_path, fltorch_metrics)
-            _cleanup_memory()
-        elif stage == "pinn4d":
-            fltorch_metrics["pinn4d"] = run_stage_pinn4d(preset, device, args.seed, out_dir)
-            _save_json(fltorch_metrics_path, fltorch_metrics)
-            _cleanup_memory()
-        elif stage == "pinn5d":
-            fltorch_metrics["pinn5d"] = run_stage_pinn5d(preset, device, args.seed, out_dir)
+        if stage in ("pinn2d", "pinn4d", "pinn5d"):
+            run_pinn = {"pinn2d": run_stage_pinn2d, "pinn4d": run_stage_pinn4d, "pinn5d": run_stage_pinn5d}[stage]
+            fltorch_metrics[stage] = run_pinn(
+                preset, device, pinn_seeds, out_dir, existing=fltorch_metrics.get(stage)
+            )
+            recorder.finish_stage(stage, fltorch_metrics)
             _save_json(fltorch_metrics_path, fltorch_metrics)
             _cleanup_memory()
         elif stage == "dual_fl":
             fltorch_metrics["dual_fl"] = run_stage_dual_fl(
-                preset, args.mode, device, args.seed, out_dir, fltorch_metrics, base_metrics
+                preset, args.mode, device, args.seed, out_dir, fltorch_metrics, base_metrics,
+                allow_stale_lb=args.allow_stale_lb,
             )
+            recorder.finish_stage(stage, fltorch_metrics)
             _save_json(fltorch_metrics_path, fltorch_metrics)
             _cleanup_memory()
         elif stage == "pino_v3":
             fltorch_metrics["pino_v3"] = run_stage_pino_v3(
                 preset, device, args.seed, out_dir, base_metrics
             )
+            recorder.finish_stage(stage, fltorch_metrics)
             _save_json(fltorch_metrics_path, fltorch_metrics)
             _cleanup_memory()
         elif stage == "pino_v4":
-            fltorch_metrics["pino_v4"] = run_stage_pino_v4(
-                preset, device, args.seed, out_dir, base_metrics, fltorch_metrics
+            pino_args = (preset, device, args.seed, out_dir, base_metrics, fltorch_metrics)
+            fltorch_metrics["pino_v4"] = (
+                run_stage_pino_v4_eval_only(*pino_args, refresh_certs=args.pino_refresh_certs)
+                if args.pino_eval_only
+                else run_stage_pino_v4(*pino_args)
             )
+            recorder.finish_stage(stage, fltorch_metrics)
             _save_json(fltorch_metrics_path, fltorch_metrics)
             _cleanup_memory()
         elif stage == "ratchet4d":
@@ -2666,6 +3238,7 @@ def main(argv: list[str] | None = None) -> int:
                 out_dir,
                 existing_ratchet4d=fltorch_metrics.get("ratchet4d"),
             )
+            recorder.finish_stage(stage, fltorch_metrics)
             _save_json(fltorch_metrics_path, fltorch_metrics)
             _cleanup_memory()
         elif stage == "plots":
@@ -2698,6 +3271,7 @@ def main(argv: list[str] | None = None) -> int:
             )
             elapsed_p = time.perf_counter() - t_p0
             print(f"[fltorch: Plots] Generated {out_fig} in {elapsed_p:.2f}s", flush=True)
+            recorder.finish_stage(stage, fltorch_metrics)
             _cleanup_memory()
         elif stage == "dashboard":
             from pinnsurance.viz.dashboard import build_interactive_dashboard
@@ -2713,6 +3287,7 @@ def main(argv: list[str] | None = None) -> int:
             )
             elapsed_d = time.perf_counter() - t_d0
             print(f"[fltorch: Dashboard] Built {dash_path} in {elapsed_d:.2f}s", flush=True)
+            recorder.finish_stage(stage, fltorch_metrics)
             _cleanup_memory()
 
     fltorch_metrics = _enrich_pino_v3_metrics(fltorch_metrics, base_metrics)

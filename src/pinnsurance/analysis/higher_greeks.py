@@ -1,9 +1,15 @@
-"""Full Hessian cross-Greeks engine via fltorch polarization and SR 11-7 PDE validator.
+"""Full Hessian cross-Greeks engine via fltorch polarization and model-risk PDE validators.
 
 Computes exact 1st-order, pure 2nd-order, and mixed cross-Greeks using
 ``fltorch.forward_operator`` polarization without building a second-order autograd
-graph, and provides Model Risk Management (SR 11-7) interior PDE residual diagnostics
-matching ``pinnsurance.models.pde_ops``.
+graph, and provides interior PDE residual and no-arbitrage diagnostics for model risk
+management, matching ``pinnsurance.models.pde_ops``.
+
+Regulatory context: the function names refer to SR 11-7, "Guidance on Model Risk Management"
+(Federal Reserve, April 4, 2011). It was superseded on April 17, 2026 by SR 26-2, "Revised
+Guidance on Model Risk Management", so ``sr11_7`` in a name is historical. Neither letter
+prescribes the numerical tests or thresholds used here: they are choices of this project, and
+passing them is evidence for a validation file, not regulatory compliance.
 
 State coordinate ordering:
     - 2D: ``(w, a)``
@@ -16,7 +22,7 @@ from __future__ import annotations
 
 import inspect
 import math
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from typing import Any
 
 import fltorch as fl
@@ -37,6 +43,8 @@ __all__ = [
     "compute_full_hessian_greeks",
     "format_sr11_7_report",
     "validate_model_pde_sr11_7",
+    "validate_sr11_7_interior",
+    "validate_sr11_7_multi_period",
 ]
 
 _VALID_DIMS = (2, 4, 5)
@@ -462,8 +470,13 @@ def validate_model_pde_sr11_7(
     include_death_benefit: bool = True,
     period_t_end: float | None = None,
     interior_margin: float = 0.05,
+    pde_rms_max: float | None = None,
 ) -> dict[str, Any]:
-    """Run SR 11-7 interior PDE residual and no-arbitrage diagnostics.
+    """Run interior PDE residual and no-arbitrage diagnostics at one calendar time.
+
+    Historically an SR 11-7 (2011) check; that letter is superseded by SR 26-2 (April 2026),
+    see the module docstring. One time slice says nothing about the others: use
+    :func:`validate_sr11_7_multi_period` for all contract periods.
 
     Evaluates the continuous PDE residual
     ``R = dV/dt + L V - (r + lam) V [+ lam w]`` (matching ``pinnsurance.models.pde_ops``)
@@ -493,11 +506,15 @@ def validate_model_pde_sr11_7(
         period_t_end: Anniversary end time ``t_k`` for single-argument ``(tau, state)`` models
             where ``tau = period_t_end - t_eval``.
         interior_margin: Relative margin trimmed from each bound edge (default ``0.05``).
+        pde_rms_max: Optional largest acceptable RMS residual. If given, it also gates
+            ``passed_basic_bounds``. If ``None`` the residual is reported but not judged.
 
     Returns:
-        JSON-serializable diagnostics dictionary.
+        JSON-serializable diagnostics dictionary. ``passed_pde_residual`` is ``None`` without
+        ``pde_rms_max``; ``passed_all_gates`` requires the bounds and every gate that was set.
     """
     _validate_dim(dim)
+    _check_pde_rms_max(pde_rms_max)
     if n_points < 1:
         raise ValueError(f"n_points must be >= 1, got {n_points}")
 
@@ -646,6 +663,8 @@ def validate_model_pde_sr11_7(
             and frac_gamma_nonneg == 1.0
             and frac_va_nonneg == 1.0
         )
+        passed_pde_residual = None if pde_rms_max is None else bool(res_rms <= pde_rms_max)
+        passed_basic_bounds = passed_basic_bounds and passed_pde_residual is not False
 
     return {
         "n_points": int(n_points),
@@ -660,18 +679,238 @@ def validate_model_pde_sr11_7(
         "worst_no_arb_violations": worst_no_arb_violations,
         "worst_points": worst_points,
         "greeks_summary": greeks_summary,
+        "pde_rms_max": None if pde_rms_max is None else float(pde_rms_max),
+        "passed_pde_residual": passed_pde_residual,
         "passed_basic_bounds": passed_basic_bounds,
+        "passed_all_gates": passed_basic_bounds,
+    }
+
+
+validate_sr11_7_interior = validate_model_pde_sr11_7
+
+
+_SHAPE_TOL = 1e-3  # a Greek counts as negative below -_SHAPE_TOL, as in the interior check
+_CORNER_BOX = ((0.01, 0.30), (0.01, 0.25))  # w and a of the depleted corner
+_SECANT_STEP = 1e-3
+
+
+def _check_pde_rms_max(pde_rms_max: float | None) -> None:
+    if pde_rms_max is not None and not (math.isfinite(pde_rms_max) and pde_rms_max > 0):
+        raise ValueError("pde_rms_max must be finite and positive")
+
+
+def _violations(values: Tensor, state: Tensor, dim: int) -> dict[str, Any]:
+    """Count of values below ``-_SHAPE_TOL`` and the worst one; NaN counts and ranks worst."""
+    n = len(values)
+    count = int((~(values >= -_SHAPE_TOL)).sum())
+    worst = int(values.nan_to_num(nan=-math.inf, neginf=-math.inf, posinf=math.inf).argmin())
+    return {
+        "n_violations": count,
+        "compliance": 1.0 - count / n,
+        "worst_value": float(values[worst]),
+        "worst_coords": {name: float(x) for name, x in zip(_COORD_NAMES[dim], state[worst])},
+        "passed_99pct": count <= max(1, int(0.01 * n)),
+        "passed_strict": count == 0,
+    }
+
+
+def validate_sr11_7_multi_period(
+    model: Any,
+    dim: int,
+    *,
+    periods: Sequence[int] | None = None,
+    tau_slices: Sequence[float] = (0.05, 0.25, 0.5, 0.75, 0.95),
+    n_points: int = 512,
+    margin: float = 0.05,
+    include_depleted_corner: bool = True,
+    pde_rms_max: float | None = 5e-3,
+    seed: int = 2026,
+    device: torch.device | str | None = None,
+) -> dict[str, Any]:
+    """Sweep shape constraints and the PDE residual over contract periods and time slices.
+
+    Intended as outcomes-analysis evidence for a model validation file. The current US
+    interagency guidance is SR 26-2, "Revised Guidance on Model Risk Management" (April 17,
+    2026), which superseded SR 11-7, "Guidance on Model Risk Management" (April 4, 2011); the
+    function keeps the historical name. The slices, tolerances and the 99% rule are choices of
+    this project, not requirements of either letter.
+
+    Every slice evaluates ``delta = V_w``, ``gamma = V_ww`` and ``va = V_a`` by autograd at
+    scrambled Sobol states, separately from the forward-mode operators used in training. A
+    value below ``-1e-3`` or NaN is a violation. At each interior anniversary ``t_k`` of the
+    sweep the value has kinks and no classical Gamma, so only one-sided secants in ``w`` and
+    ``a`` are checked there, on ``eval_value`` before the withdrawal if it takes ``side``.
+
+    Args:
+        model: model with ``contract`` and ``period_nets[str(k)](tau, w, a, *z)``. The PDE
+            residual also needs ``model._residual`` of :class:`BackwardQVIPINN`, the
+            anniversary check ``model.eval_value``.
+        dim: state dimension (2, 4 or 5).
+        periods: contract periods, default ``1, ..., n_periods``.
+        tau_slices: backward times ``tau = t_k - t`` as fractions of the period length.
+        n_points: Sobol states per slice.
+        margin: relative margin trimmed from each edge of the state box.
+        include_depleted_corner: add to every slice one with ``w`` in ``[0.01, 0.3]`` and
+            ``a`` in ``[0.01, 0.25]``.
+        pde_rms_max: largest acceptable RMS residual per slice; ``None`` only reports it.
+        seed: seed of the Sobol scrambling.
+        device: device of the evaluation, default that of the model.
+
+    Returns:
+        JSON-serializable dictionary with one record per slice in ``slices`` and
+        ``anniversary_checks``, the worst case per Greek in ``summary``, and the flags
+
+        - ``passed_99pct``: at most ``max(1, int(0.01 * n_points))`` violations per Greek and slice,
+        - ``passed_strict``: no violations at all,
+        - ``passed_pde_residual``: every slice within ``pde_rms_max``; ``None`` if that is
+          ``None`` or a residual is not available,
+        - ``passed_all_gates_99pct`` and ``passed_all_gates`` (strict): the former flags combined.
+          A requested residual gate that could not be evaluated does not pass.
+    """
+    _validate_dim(dim)
+    _check_pde_rms_max(pde_rms_max)
+    nets, contract = getattr(model, "period_nets", None), getattr(model, "contract", None)
+    if nets is None or contract is None:
+        raise TypeError("model needs `contract` and `period_nets`")
+    if getattr(model, "dim", dim) != dim:
+        raise ValueError(f"model has dim={model.dim}, not {dim}")
+    if n_points < 1:
+        raise ValueError("n_points must be positive")
+    periods = list(range(1, contract.n_periods + 1) if periods is None else map(int, periods))
+    if not periods or not set(periods) <= set(range(1, contract.n_periods + 1)):
+        raise ValueError(f"periods must be a nonempty subset of 1..{contract.n_periods}")
+    tau_slices = [float(x) for x in tau_slices]
+    if not tau_slices or not all(0.0 < x <= 1.0 for x in tau_slices):
+        raise ValueError("tau_slices must be fractions of the period in (0, 1]")
+
+    device = torch.device(device or getattr(model, "device", None) or "cpu")
+    bounds = getattr(model, "bounds", None) or DomainBounds()
+    residual_fn = getattr(model, "_residual", None)
+    regions = ["interior"] + ["depleted_corner"] * bool(include_depleted_corner)
+
+    def sample(region: str, sample_seed: int) -> Tensor:
+        x = _sample_interior_sobol(dim, bounds, n_points, sample_seed, device, torch.float64, margin)
+        if region == "depleted_corner":
+            box = ((bounds.w_min, bounds.w_max), (bounds.a_min, bounds.a_max))
+            for col, ((lo, hi), (c_lo, c_hi)) in enumerate(zip(box, _CORNER_BOX)):
+                u = ((x[:, col] - lo) / (hi - lo) - margin) / (1.0 - 2.0 * margin)
+                x[:, col] = c_lo + (c_hi - c_lo) * u
+        return x
+
+    def shape_greeks(net: Any, tau: float, state: Tensor) -> dict[str, Tensor]:
+        w, a, *z = (col.detach().clone() for col in state.unbind(1))
+        with torch.enable_grad():
+            w.requires_grad_(), a.requires_grad_()
+            value = net(torch.full_like(w, tau), w, a, *z)
+            delta, va = torch.autograd.grad(value.sum(), (w, a), create_graph=True, materialize_grads=True)
+            gamma = torch.zeros_like(w)
+            if delta.requires_grad:
+                (gamma,) = torch.autograd.grad(delta.sum(), w, materialize_grads=True)
+        return {"delta": delta.detach(), "gamma": gamma.detach(), "va": va.detach()}
+
+    def verdict(greeks: dict[str, dict[str, Any]]) -> dict[str, bool]:
+        return {key: all(g[key] for g in greeks.values()) for key in ("passed_99pct", "passed_strict")}
+
+    slices: list[dict[str, Any]] = []
+    for k in periods:
+        net = nets[str(k)]
+        for i, fraction in enumerate(tau_slices):
+            tau = fraction * contract.dt
+            for j, region in enumerate(regions):
+                state = sample(region, seed + 1000 * k + 10 * i + j)
+                greeks = {name: _violations(x, state, dim)
+                          for name, x in shape_greeks(net, tau, state).items()}
+                rms = None
+                if callable(residual_fn):
+                    rows = torch.cat([torch.full_like(state[:, :1], tau), state], dim=1)
+                    residual = residual_fn(k, net, rows, False)[0]
+                    rms = float(residual.double().square().mean().sqrt())
+                slices.append({
+                    "period": k, "tau_fraction": fraction, "tau": tau, "t": k * contract.dt - tau,
+                    "region": region, "greeks": greeks, "pde_rms": rms,
+                    "passed_pde_residual": (
+                        None if rms is None or pde_rms_max is None else rms <= pde_rms_max
+                    ),
+                    **verdict(greeks),
+                })
+
+    anniversary_checks: list[dict[str, Any]] = []
+    eval_value = getattr(model, "eval_value", None)
+    if callable(eval_value):
+        parameters = inspect.signature(eval_value).parameters.values()
+        has_side = any(q.name == "side" or q.kind == q.VAR_KEYWORD for q in parameters)
+        options = {"side": "minus"} if has_side else {}
+        for k in (k for k in periods if k < contract.n_periods):
+            for j, region in enumerate(regions):
+                state = sample(region, seed + 1000 * k + 900 + j)
+
+                def value(col: int = 0, shift: float = 0.0) -> Tensor:
+                    x = state.clone()
+                    x[:, col] += shift
+                    out = eval_value(k * contract.dt, x[:, 0], x[:, 1],
+                                     **dict(zip(("v", "r", "mu"), x[:, 2:].unbind(1))), **options)
+                    return torch.as_tensor(out, dtype=torch.float64, device=device).reshape(-1)
+
+                with torch.no_grad():
+                    center = value()
+                    secants = {
+                        f"{name}_{side}": sign * (value(col, sign * _SECANT_STEP) - center) / _SECANT_STEP
+                        for col, name in enumerate(("delta", "va"))
+                        for side, sign in (("left", -1.0), ("right", 1.0))
+                    }
+                greeks = {name: _violations(x, state, dim) for name, x in secants.items()}
+                anniversary_checks.append({
+                    "period": k, "t": k * contract.dt, "region": region,
+                    "side": options.get("side", "default"), "greeks": greeks, **verdict(greeks),
+                })
+
+    records = slices + anniversary_checks
+    summary: dict[str, Any] = {}
+    for name in ("delta", "gamma", "va"):
+        entries = [(r, g) for r in records for key, g in r["greeks"].items() if key.split("_")[0] == name]
+        rank = {id(g): -math.inf if math.isnan(g["worst_value"]) else g["worst_value"] for _, g in entries}
+        record, worst = min(entries, key=lambda e: rank[id(e[1])])
+        summary[name] = {
+            "n_violations": sum(g["n_violations"] for _, g in entries),
+            "n_checks": n_points * len(entries),
+            "max_violations_per_slice": max(g["n_violations"] for _, g in entries),
+            "worst_value": worst["worst_value"],
+            "worst_at": {"period": record["period"], "t": record["t"], "region": record["region"],
+                         **worst["worst_coords"]},
+        }
+    rms = [r["pde_rms"] for r in slices if r["pde_rms"] is not None]
+    summary["max_pde_rms"] = None if not rms else max(rms, key=lambda x: math.inf if math.isnan(x) else x)
+    summary["n_slices_failing_99pct"] = sum(not r["passed_99pct"] for r in records)
+    summary["n_slices_failing_strict"] = sum(not r["passed_strict"] for r in records)
+    summary["n_slices_failing_pde"] = sum(r["passed_pde_residual"] is False for r in slices)
+
+    pde = [r["passed_pde_residual"] for r in slices]
+    passed_pde = None if None in pde else all(pde)
+    gate = pde_rms_max is None or passed_pde is True
+    flags = verdict({str(i): r for i, r in enumerate(records)})
+    return {
+        "dim": dim, "periods": periods, "tau_slices": tau_slices, "n_points": n_points,
+        "margin": float(margin), "seed": seed, "shape_tolerance": _SHAPE_TOL,
+        "pde_rms_max": None if pde_rms_max is None else float(pde_rms_max),
+        "slices": slices, "anniversary_checks": anniversary_checks, "summary": summary,
+        **flags, "passed_pde_residual": passed_pde,
+        "passed_all_gates_99pct": flags["passed_99pct"] and gate,
+        "passed_all_gates": flags["passed_strict"] and gate,
     }
 
 
 def format_sr11_7_report(diag: dict[str, Any]) -> str:
-    """Format an SR 11-7 diagnostic dictionary as a concise Markdown report."""
+    """Format the result of :func:`validate_model_pde_sr11_7` as a concise Markdown report."""
     status = "PASS" if diag.get("passed_basic_bounds", False) else "FAIL"
     lines: list[str] = [
         f"# SR 11-7 PDE Validation Report ({diag['dim']}D, t={diag['t_eval']:.4f})",
         "",
         f"- **Points evaluated**: {diag['n_points']}",
         f"- **Basic bounds check**: **{status}**",
+        *([] if diag.get("pde_rms_max") is None else [
+            f"- **PDE residual gate** (RMS <= {diag['pde_rms_max']:.1e}): "
+            f"**{'PASS' if diag['passed_pde_residual'] else 'FAIL'}**"
+        ]),
         "",
         "## PDE Residual Summary",
         "",

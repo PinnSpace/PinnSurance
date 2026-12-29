@@ -16,8 +16,15 @@ Terminal and boundary conditions:
 
 from __future__ import annotations
 
+from collections.abc import Iterable, Mapping
 from dataclasses import asdict, dataclass
+from datetime import datetime, timezone
+import hashlib
 import math
+from pathlib import Path
+import platform
+import subprocess
+import sys
 import time
 import tracemalloc
 from typing import Any, Sequence
@@ -27,6 +34,7 @@ import numpy as np
 import torch
 from torch import Tensor, nn
 
+from pinnsurance.models.fl_qvi_pinn import FLBackwardQVIPINN
 from pinnsurance.solvers.fd_2d import FD2DSolver
 from pinnsurance.specs import (
     BlackScholesParams,
@@ -41,10 +49,19 @@ __all__ = [
     "ARCHITECTURES",
     "AblationConfig",
     "build_ablation_model",
+    "build_run_manifest",
     "count_parameters",
     "default_ablation_configs",
     "format_ablation_markdown",
+    "format_fd_convergence_markdown",
+    "format_pinn_convergence_markdown",
+    "json_sanitize",
+    "run_2d_fd_grid_convergence",
+    "run_2d_fd_sensitivity",
     "run_fltorch_ablation",
+    "run_pinn_convergence_study",
+    "sha256_file",
+    "stamp_nonfinite_conversions",
 ]
 
 ARCHITECTURES: tuple[str, ...] = ("mlp", "modified_mlp", "rwf_mlp", "fourier_mlp")
@@ -55,6 +72,113 @@ _ACTIVATION_FACTORIES: dict[str, type[nn.Module]] = {
     "gelu": nn.GELU,
     "mish": nn.Mish,
 }
+
+
+# ---------------------------------------------------------------------------
+# Provenance and persistence helpers shared by the benchmark runners
+# ---------------------------------------------------------------------------
+def json_sanitize(obj: Any, nonfinite: list[str] | None = None, _path: str = "") -> Any:
+    """Convert ``obj`` to JSON types. Paths of floats replaced by ``null`` go to ``nonfinite``."""
+    if obj is None or isinstance(obj, (bool, str)):
+        return obj
+    if isinstance(obj, np.bool_):
+        return bool(obj)
+    if isinstance(obj, (int, np.integer)):
+        return int(obj)
+    if isinstance(obj, (float, np.floating)):
+        val = float(obj)
+        if math.isfinite(val):
+            return val
+        if nonfinite is not None:
+            nonfinite.append(_path or "/")
+        return None
+    if isinstance(obj, np.ndarray):
+        return json_sanitize(obj.tolist(), nonfinite, _path)
+    if isinstance(obj, Tensor):
+        return json_sanitize(obj.detach().cpu().tolist(), nonfinite, _path)
+    if isinstance(obj, Path):
+        return str(obj)
+    if isinstance(obj, Mapping):
+        return {str(k): json_sanitize(v, nonfinite, f"{_path}/{k}") for k, v in obj.items()}
+    if isinstance(obj, (list, tuple)):
+        return [json_sanitize(v, nonfinite, f"{_path}/{i}") for i, v in enumerate(obj)]
+    if hasattr(obj, "to_dict"):
+        return json_sanitize(obj.to_dict(), nonfinite, _path)
+    return str(obj)
+
+
+def stamp_nonfinite_conversions(data: Mapping[str, Any], label: str, max_paths: int = 50) -> dict[str, Any]:
+    """Sanitize a metrics payload, and report and store how many non-finite floats became ``null``.
+
+    Conversions recorded by an earlier save stay listed for as long as the value is still ``null``.
+    """
+    key = "json_nonfinite_conversions"
+    paths: list[str] = []
+    clean = json_sanitize({k: v for k, v in data.items() if k != key}, paths)
+    if paths:
+        shown = ", ".join(paths[:5]) + (", ..." if len(paths) > 5 else "")
+        print(f"[{label}] WARNING: stored {len(paths)} non-finite value(s) as null: {shown}", flush=True)
+
+    def still_null(path: str) -> bool:
+        node: Any = clean
+        for part in path.strip("/").split("/"):
+            if isinstance(node, dict) and part in node:
+                node = node[part]
+            elif isinstance(node, list) and part.isdigit() and int(part) < len(node):
+                node = node[int(part)]
+            else:
+                return False
+        return node is None
+
+    prior = data.get(key) or {}
+    paths += [p for p in prior.get("paths", ()) if p not in paths and still_null(p)]
+    clean[key] = {"count": len(paths), "paths": paths[:max_paths]}
+    return clean
+
+
+def sha256_file(path: str | Path) -> str:
+    """SHA-256 hex digest of a file."""
+    with Path(path).open("rb") as f:
+        return hashlib.file_digest(f, "sha256").hexdigest()
+
+
+def build_run_manifest(
+    argv: Sequence[str] | None = None,
+    device: torch.device | str = "cpu",
+    checkpoints: Iterable[str | Path] = (),
+) -> dict[str, Any]:
+    """Describe one run: time, software, hardware, code version, arguments and checkpoint hashes."""
+
+    def _git(*args: str) -> str | None:
+        try:
+            proc = subprocess.run(
+                ["git", *args], cwd=Path(__file__).resolve().parent, capture_output=True, text=True,
+                timeout=20, check=True,
+            )
+        except (OSError, subprocess.SubprocessError):
+            return None
+        return proc.stdout.strip()
+
+    on_cuda = torch.device(device).type == "cuda"
+    status = _git("status", "--porcelain", "--untracked-files=no")
+    return {
+        "started_utc": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+        "argv": list(sys.argv[1:] if argv is None else argv),
+        "device": str(device),
+        "gpu_name": torch.cuda.get_device_name(torch.device(device)) if on_cuda else None,
+        "python": platform.python_version(),
+        "platform": platform.platform(),
+        "torch": str(torch.__version__),
+        "cuda": torch.version.cuda,
+        "fltorch": getattr(fl, "__version__", None),
+        "numpy": np.__version__,
+        "git_head": _git("rev-parse", "HEAD"),
+        # The commit alone does not identify the code when tracked files are modified.
+        "git_dirty": None if status is None else bool(status),
+        "checkpoints_sha256": {
+            Path(p).name: sha256_file(p) for p in sorted(map(Path, checkpoints)) if p.is_file()
+        },
+    }
 
 
 @dataclass(frozen=True)
@@ -890,4 +1014,414 @@ def format_ablation_markdown(report: dict[str, Any]) -> str:
             )
             + " |"
         )
+    return "\n".join(lines)
+
+
+_PINN_METRICS = ("pde_rmse", "inception_err_bps", "surface_median_bps", "surface_max_bps")
+
+
+def _log_slope(results: list[dict[str, Any]], metric: str) -> float | None:
+    """OLS slope with an intercept. A zero error has no finite logarithm."""
+    y = np.asarray([row[metric] for row in results])
+    if np.any(y <= 0):
+        return None
+    x = np.log([row["n_pde"] for row in results])
+    return float(np.polyfit(x, np.log(y), 1)[0])
+
+
+def run_pinn_convergence_study(
+    *,
+    mode: str = "standard",
+    device: torch.device | str | None = None,
+    seed: int = 2026,
+    n_periods: int = 2,
+    levels: Sequence[tuple[int, int, int]] | None = None,
+    hidden_dim: int | None = None,
+    num_layers: int = 3,
+    arch: str = "rwf_mlp",
+    activation: str = "silu",
+    scaling: str = "identity",
+    contract: GMWBContract | None = None,
+    bs_params: BlackScholesParams | None = None,
+    bounds: DomainBounds | None = None,
+) -> dict[str, Any]:
+    """Vary collocation and LM budgets together with a fixed seed and architecture.
+
+    A supplied contract determines the period count and maturity. At least two
+    periods are needed because the final BS put can skip training. RMSEs are
+    maxima over period validation sets. Parameter count is per period network.
+    """
+    start = time.perf_counter()
+    if mode not in ("quick", "standard"):
+        raise ValueError("mode must be 'quick' or 'standard'")
+    quick = mode == "quick"
+    if levels is None:
+        levels = ((64, 4, 3), (128, 6, 4)) if quick else (
+            (256, 20, 12), (512, 35, 20), (1024, 55, 30), (2048, 80, 45),
+        )
+    _validate_triples(levels, "levels")
+    if any(a[0] >= b[0] for a, b in zip(levels, levels[1:])):
+        raise ValueError("levels must have strictly increasing n_pde")
+    if hidden_dim is None:
+        hidden_dim = 16 if quick else 48
+    if min(hidden_dim, num_layers) < 1:
+        raise ValueError("hidden_dim and num_layers must be positive")
+    if quick and num_layers == 3:
+        num_layers = 2
+    contract = contract or GMWBContract(n_periods=n_periods, maturity=float(n_periods))
+    if contract.n_periods < 2 or contract.maturity <= 0:
+        raise ValueError("the study requires at least two periods and positive maturity")
+    device = get_device() if device is None else torch.device(device)
+    grid = (61, 21, 16) if quick else (241, 76, 60)
+    mesh = _surface_mesh()
+    fd = FD2DSolver(contract, bs_params, bounds, *grid).solve()
+    fd_price = float(fd.price_at_inception())
+    fd_surface = np.asarray(fd.eval_value(0.0, *mesh))
+    results = []
+    for n_pde, first, warm in levels:
+        n_term = max(128, round(0.75 * n_pde))
+        n_bc = max(64, n_pde // 8)
+        set_seed(seed)
+        model = FLBackwardQVIPINN(
+            dim=2, contract=contract, market_params=bs_params, bounds=bounds,
+            hidden_dim=hidden_dim, num_layers=num_layers, activation=activation,
+            arch=arch, device=device,
+        )
+        n_params = count_parameters(model.period_nets["1"])
+        history = model.fit(
+            first_period_steps=first, warm_period_steps=warm, n_pde=n_pde,
+            n_term=n_term, n_bc=n_bc, seed=seed, scaling=scaling, log_every=0,
+        )
+        steps = [history["periods"][k]["steps"] for k in range(1, contract.n_periods + 1)]
+        errors = 1e4 * np.abs(np.asarray(model.eval_value(0.0, *mesh)) - fd_surface)
+        price = float(history["price_at_inception"])
+        results.append({
+            "n_pde": n_pde, "n_term": n_term, "n_bc": n_bc,
+            "rows": n_pde + n_term + 4 * n_bc, "n_params": n_params,
+            "first_steps": first, "warm_steps": warm, "steps": sum(steps),
+            "steps_by_period": steps,
+            "pde_rmse": history["max_pde_rmse"], "term_rmse": history["max_term_rmse"],
+            "inception_price": price, "inception_err_bps": 1e4 * abs(price - fd_price),
+            "surface_median_bps": float(np.median(errors)),
+            "surface_mean_bps": float(np.mean(errors)),
+            "surface_max_bps": float(np.max(errors)),
+            "train_sec": history["total_elapsed_sec"],
+        })
+    return {
+        "mode": mode, "device": str(device), "seed": seed,
+        "n_periods": contract.n_periods, "maturity": contract.maturity,
+        "arch": arch, "hidden_dim": hidden_dim, "num_layers": num_layers,
+        "activation": activation, "scaling": scaling,
+        "fd_grid": list(grid), "fd_price": fd_price, "results": results,
+        "slopes": {f"slope_{key}": _log_slope(results, key) for key in _PINN_METRICS},
+        "total_elapsed_sec": time.perf_counter() - start,
+    }
+
+
+def format_pinn_convergence_markdown(report: dict[str, Any]) -> str:
+    """Summarize the joint collocation and step study in one table."""
+    periods = report["n_periods"]
+    scope = " (full 10-period horizon)" if periods == 10 else " (full benchmark uses 10 periods)"
+    lines = [
+        f"### 2D QVI-PINN convergence over {periods} periods{scope}", "",
+        f"Fine-grid 2D FD reference {_dimensions(report['fd_grid'])}. "
+        "Price errors are absolute in bps on the 51×31 inception grid. "
+        "RMSEs are the largest held-out values across periods.", "",
+        "| PDE points | Budget (first/warm) | Steps taken | PDE RMSE | Terminal RMSE | "
+        "Inception | Median | Mean | Max | Train (s) |",
+        "|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|",
+    ]
+    for row in report["results"]:
+        lines.append(
+            f"| {row['n_pde']} | {row['first_steps']}/{row['warm_steps']} | {row['steps']} | "
+            f"{row['pde_rmse']:.3e} | {row['term_rmse']:.3e} | {row['inception_err_bps']:.3f} | "
+            f"{row['surface_median_bps']:.3f} | {row['surface_mean_bps']:.3f} | "
+            f"{row['surface_max_bps']:.3f} | {row['train_sec']:.2f} |"
+        )
+    slopes = report["slopes"]
+    labels = ("PDE RMSE", "inception", "surface median", "surface maximum")
+    summary = ", ".join(
+        f"{label} {_fmt_num(slopes['slope_' + key], '+.3f')}"
+        for label, key in zip(labels, _PINN_METRICS)
+    )
+    lines.extend([
+        "", f"Observed log-log OLS slopes against PDE points are {summary}.", "",
+        "Slopes reflect both collocation and step budgets. Fixed network capacity and "
+        "limited steps can constrain the maximum error near withdrawal kinks.",
+    ])
+    return "\n".join(lines)
+
+
+def _surface_mesh(
+    n_w: int = 51, n_a: int = 31,
+    w_range: tuple[float, float] = (0.0, 3.0),
+    a_range: tuple[float, float] = (0.0, 1.0),
+) -> tuple[np.ndarray, np.ndarray]:
+    for n, limits in ((n_w, w_range), (n_a, a_range)):
+        if n < 2 or not np.isfinite(limits).all() or limits[0] >= limits[1]:
+            raise ValueError("surface axes require at least two points and increasing finite limits")
+    return np.meshgrid(np.linspace(*w_range, n_w), np.linspace(*a_range, n_a), indexing="ij")
+
+
+def _validate_triples(values: Sequence[tuple[int, int, int]], name: str) -> None:
+    if len(values) < 2 or any(
+        len(row) != 3 or any(type(x) is not int or x <= 0 for x in row) for row in values
+    ):
+        raise ValueError(f"{name} requires at least two triples of positive integers")
+
+
+class _ActionGridFD(FD2DSolver):
+    """FD solver whose withdrawal search uses ``n_gamma`` uniform actions plus the payoff kinks.
+
+    The production solver adds grid-aligned actions, whose number follows ``n_a``. Leaving them out
+    separates the action resolution from the state grid. The state-dependent kink ``min(w, a)`` is
+    evaluated by both.
+    """
+
+    def __init__(self, n_gamma: int, *args: Any, **kwargs: Any) -> None:
+        self._n_gamma = n_gamma
+        super().__init__(*args, **kwargs)
+
+    def _build_anniversary_candidates(self) -> list[np.ndarray]:
+        g_step = self.contract.g_step
+        return [
+            np.unique(np.append(np.linspace(0.0, aj, self._n_gamma), min(g_step, aj)))
+            for aj in map(float, self.a_grid)
+        ]
+
+
+def _guarantee_kink_offset(fd: FD2DSolver) -> float:
+    """Largest distance from a multiple of the free withdrawal ``G`` to the guarantee grid, in cells."""
+    g_step = float(fd.contract.g_step)
+    a_grid = np.asarray(fd.a_grid)
+    kinks = np.arange(1, math.floor(a_grid[-1] / g_step + 1e-9) + 1) * g_step
+    if not kinks.size:
+        return 0.0
+    distance = np.abs(kinks[:, None] - a_grid[None, :]).min(axis=1)
+    return float(distance.max() / np.diff(a_grid).max())
+
+
+_DEFAULT_SENSITIVITY_LEVELS: dict[str, tuple[int, ...]] = {
+    "n_w": (81, 161, 321, 641),
+    "n_tau": (10, 20, 40, 80, 160),
+    "n_a": (26, 51, 101, 201),
+    "n_gamma": (11, 21, 51, 101, 201),
+}
+
+
+def run_2d_fd_sensitivity(
+    *,
+    base_grid: tuple[int, int, int] = (161, 51, 40),
+    levels: Mapping[str, Sequence[int]] | None = None,
+    contract: GMWBContract | None = None,
+    bs_params: BlackScholesParams | None = None,
+    bounds: DomainBounds | None = None,
+) -> dict[str, Any]:
+    """Refine one FD discretization parameter at a time around ``base_grid``.
+
+    ``n_w``, ``n_tau`` and ``n_a`` are state-grid sizes. ``n_gamma`` is the number of uniform
+    withdrawal actions, see :class:`_ActionGridFD`. Differences are signed, in bps of premium, and
+    measure the inception price against the finest level of the same study only.
+    """
+    levels = _DEFAULT_SENSITIVITY_LEVELS if levels is None else levels
+    unknown = set(levels) - set(_DEFAULT_SENSITIVITY_LEVELS)
+    if unknown:
+        raise ValueError(f"unknown sensitivity parameters: {sorted(unknown)}")
+    axes = ("n_w", "n_a", "n_tau")
+    studies: dict[str, Any] = {}
+    for name, values in levels.items():
+        values = sorted({int(v) for v in values})
+        if len(values) < 2 or values[0] < 2:
+            raise ValueError(f"{name} needs at least two distinct levels of 2 or more")
+        prices = []
+        for value in values:
+            if name == "n_gamma":
+                fd: FD2DSolver = _ActionGridFD(value, contract, bs_params, bounds, *base_grid)
+            else:
+                grid = [value if axis == name else size for axis, size in zip(axes, base_grid)]
+                fd = FD2DSolver(contract, bs_params, bounds, *grid)
+            prices.append(float(fd.solve().price_at_inception()))
+            del fd
+        studies[name] = {
+            "levels": values,
+            "inception_prices": prices,
+            "diff_vs_finest_bps": [1e4 * (p - prices[-1]) for p in prices],
+            "last_step_bps": 1e4 * (prices[-1] - prices[-2]),
+        }
+    return {"base_grid": list(base_grid), "studies": studies}
+
+
+def run_2d_fd_grid_convergence(
+    *,
+    grids: Sequence[tuple[int, int, int]] = (
+        (41, 14, 10), (81, 26, 20), (161, 51, 40), (321, 101, 80), (641, 201, 160),
+    ),
+    contract: GMWBContract | None = None,
+    bs_params: BlackScholesParams | None = None,
+    bounds: DomainBounds | None = None,
+    eval_n_w: int = 51,
+    eval_n_a: int = 31,
+    eval_w_range: tuple[float, float] = (0.0, 3.0),
+    eval_a_range: tuple[float, float] = (0.0, 1.0),
+    reference_grid: tuple[int, int, int] = (161, 51, 40),
+    include_sensitivity: bool = False,
+    sensitivity_levels: Mapping[str, Sequence[int]] | None = None,
+) -> dict[str, Any]:
+    """Compare inception values on successively refined grids.
+
+    Price differences are signed, surface errors absolute, in bps of premium.
+    Richardson assumes second order in the geometric mean of interval sizes. It is a sensitivity
+    estimate, not an error bound, because payoff and withdrawal kinks can keep the grids outside
+    the asymptotic regime. ``observed_order`` requires three levels with a common ratio and
+    same-sign changes. ``observed_orders`` lists it for every level, allowing 5% ratio mismatch.
+    ``include_sensitivity`` adds :func:`run_2d_fd_sensitivity` around ``reference_grid``.
+    """
+    start = time.perf_counter()
+    _validate_triples(grids, "grids")
+    ordered = sorted(map(tuple, grids), key=math.prod)
+    reference_grid = tuple(reference_grid)
+    if reference_grid not in ordered:
+        raise ValueError("reference_grid must be one of the grids")
+    intervals = np.asarray(ordered, dtype=float) - (1, 1, 0)
+    if np.any(intervals[0] < (4, 1, 1)) or np.any(np.diff(intervals, axis=0) <= 0):
+        raise ValueError("grids must refine all dimensions from at least (5, 2, 1)")
+    ratios = np.cbrt(np.prod(intervals[1:] / intervals[:-1], axis=1))
+    mesh = _surface_mesh(eval_n_w, eval_n_a, eval_w_range, eval_a_range)
+    records = []
+    prices = []
+    for grid in ordered:
+        tick = time.perf_counter()
+        fd = FD2DSolver(contract, bs_params, bounds, *grid).solve()
+        price = float(fd.price_at_inception())
+        surface = np.asarray(fd.eval_value(0.0, *mesh))
+        if grid == reference_grid:
+            reference_surface = surface
+        records.append({
+            "grid": list(grid),
+            "inception_price": price,
+            "elapsed_sec": time.perf_counter() - tick,
+            "step_diff_bps": 1e4 * (price - prices[-1]) if prices else None,
+            "guarantee_kink_offset_cells": _guarantee_kink_offset(fd),
+        })
+        prices.append(price)
+        del fd  # release the time slices before allocating the next grid
+
+    ratio = float(ratios[-1])
+    delta = prices[-1] - prices[-2]
+    richardson = prices[-1] + delta / (ratio**2 - 1)
+    order = None
+    if len(prices) >= 3 and math.isclose(ratios[-2], ratio):
+        previous = prices[-2] - prices[-3]
+        if previous * delta > 0:
+            order = math.log(previous / delta, ratio)
+
+    steps = np.diff(prices)
+    observed_orders: list[float | None] = [None] * min(2, len(prices))
+    for i in range(1, len(steps)):
+        comparable = math.isclose(ratios[i - 1], ratios[i], rel_tol=0.05) and steps[i - 1] * steps[i] > 0
+        observed_orders.append(
+            math.log(steps[i - 1] / steps[i], math.sqrt(ratios[i - 1] * ratios[i])) if comparable else None
+        )
+    # Second-order behaviour is supported only if the last two estimates both sit near 2.
+    last_two = observed_orders[-2:]
+    asymptotic = len(prices) >= 4 and all(p is not None and abs(p - 2.0) <= 0.5 for p in last_two)
+
+    ref_price = prices[ordered.index(reference_grid)]
+    errors = 1e4 * np.abs(reference_surface - surface)
+    sensitivity = (
+        run_2d_fd_sensitivity(
+            base_grid=reference_grid, levels=sensitivity_levels, contract=contract,
+            bs_params=bs_params, bounds=bounds,
+        )
+        if include_sensitivity
+        else None
+    )
+    return {
+        "grids": records,
+        "n_levels": len(records),
+        "richardson_assumed_order": 2,
+        "richardson_note": "2nd-order Richardson sensitivity (not a proven error bound)",
+        "observed_orders": observed_orders,
+        "second_order_regime_observed": asymptotic,
+        **({"sensitivity": sensitivity} if sensitivity is not None else {}),
+        "richardson_price": richardson,
+        "refinement_ratio": ratio,
+        "observed_order": order,
+        "finest_grid": list(ordered[-1]),
+        "standard_grid": {
+            "grid": list(reference_grid),
+            "inception_price": ref_price,
+            "inception_err_vs_richardson_bps": 1e4 * (ref_price - richardson),
+            "inception_err_vs_finest_bps": 1e4 * (ref_price - prices[-1]),
+            "surface_median_err_vs_finest_bps": float(np.median(errors)),
+            "surface_mean_err_vs_finest_bps": float(np.mean(errors)),
+            "surface_max_err_vs_finest_bps": float(np.max(errors)),
+        },
+        "eval_shape": [eval_n_w, eval_n_a],
+        "eval_w_range": list(eval_w_range),
+        "eval_a_range": list(eval_a_range),
+        "total_elapsed_sec": time.perf_counter() - start,
+    }
+
+
+def _dimensions(values: Sequence[int]) -> str:
+    return "×".join(map(str, values))
+
+
+def format_fd_convergence_markdown(report: dict[str, Any]) -> str:
+    """Render the measured FD differences and the second-order sensitivity estimate."""
+    orders = report.get("observed_orders") or [None] * len(report["grids"])
+    lines = [
+        "### Fine-grid 2D FD convergence", "",
+        "| Grid | Inception price | Change (bps) | Observed order | Kink offset (cells) | Seconds |",
+        "|:---|---:|---:|---:|---:|---:|",
+    ]
+    for row, order in zip(report["grids"], orders):
+        lines.append(
+            f"| {_dimensions(row['grid'])} | {row['inception_price']:.9f} | "
+            f"{_fmt_num(row['step_diff_bps'], '+.4f')} | {_fmt_num(order, '.2f')} | "
+            f"{_fmt_num(row.get('guarantee_kink_offset_cells'), '.2f')} | {row['elapsed_sec']:.3f} |"
+        )
+    ref = report["standard_grid"]
+    regime = (
+        "The last two observed orders are both within 0.5 of 2, which supports the assumed order at inception."
+        if report.get("second_order_regime_observed")
+        else "The observed orders do not settle near 2, so the grids may still be pre-asymptotic."
+    )
+    lines.extend([
+        "",
+        f"2nd-order Richardson sensitivity (not a proven error bound): price "
+        f"{report['richardson_price']:.9f}, assuming p = 2. "
+        f"Observed order of the finest three grids {_fmt_num(report['observed_order'], '.3f')}. {regime} "
+        "Payoff and withdrawal kinks limit smoothness. The kink offset is the largest distance from a "
+        "multiple of the free withdrawal G to the guarantee grid. When it changes between levels, part of "
+        "the price change is a kink-alignment effect rather than truncation error.",
+        "",
+        f"Grid {_dimensions(ref['grid'])} differs by "
+        f"{ref['inception_err_vs_richardson_bps']:+.4f} bps from Richardson and "
+        f"{ref['inception_err_vs_finest_bps']:+.4f} bps from the finest grid. "
+        f"Absolute errors over the {_dimensions(report['eval_shape'])} inception surface "
+        f"against the finest grid have median {ref['surface_median_err_vs_finest_bps']:.4f}, "
+        f"mean {ref['surface_mean_err_vs_finest_bps']:.4f} and "
+        f"maximum {ref['surface_max_err_vs_finest_bps']:.4f} bps.",
+    ])
+    sensitivity = report.get("sensitivity")
+    if sensitivity:
+        labels = {
+            "n_w": "Wealth grid `n_w`", "n_tau": "Time steps `n_tau`",
+            "n_a": "Guarantee grid `n_a`", "n_gamma": "Withdrawal actions `n_gamma`",
+        }
+        lines.extend([
+            "", f"#### One-parameter sensitivity around {_dimensions(sensitivity['base_grid'])}", "",
+            "Each row refines one parameter and holds the others fixed. Values are inception-price "
+            "differences in bps from the finest level of that row. The action study uses uniform actions "
+            "plus kinks, without the grid-aligned actions of the standard solver.", "",
+            "| Parameter | Levels | Difference from finest level (bps) |",
+            "|:---|:---|:---|",
+        ])
+        for name, study in sensitivity["studies"].items():
+            lines.append(
+                f"| {labels[name]} | {', '.join(map(str, study['levels']))} | "
+                f"{', '.join(f'{x:+.4f}' for x in study['diff_vs_finest_bps'])} |"
+            )
     return "\n".join(lines)

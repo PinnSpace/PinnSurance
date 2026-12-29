@@ -1,19 +1,27 @@
 """Run showcase benchmarks for the PinnSurance v3 extended modules.
 
 Sequentially executes:
-1. Heston + Hull-White 1F calibration to noisy synthetic quotes, plus an independent
-   hybrid Monte Carlo parity check of the implied-volatility formula
+1. Heston + Hull-White 1F calibration to noisy synthetic quotes, plus an independent hybrid
+   Monte Carlo parity check of the implied-volatility formula over parameter regimes and quotes
 1b. Time-dependent Hull-White 1F fit to a humped, inverted synthetic yield curve and caplets
 2. SR 11-7 interior PDE residual diagnostics & full Hessian cross-Greeks via
    ``fltorch.forward_operator`` polarization on saved ``fl_pinn_{2d,4d,5d}.pt``
+2b. SR 26-2 sweep of shape constraints and PDE residuals over all periods, time slices,
+   anniversaries and saved training seeds
 3. IFRS 17 VFA valuation, onerous cohort breakdown, and 10-year CSM amortization
-   on the newest available v4, v3 or v2 checkpoint, for an in-force
-   portfolio and a new-business cohort, plus importance-sampled Solvency II SCR
+   on the newest available v4, v3 or v2 checkpoint, for an in-force portfolio and a
+   new-business cohort, with non-financial and illustrative market-proxy risk adjustments
+3c. Solvency II: importance-sampled SCR, one-year forward run and FP32 parity
 4. Systematic ``fltorch`` architecture, solver, preconditioner, geodesic, and
-   NTK-balancing ablation against exact ``FD2DSolver``
+   NTK-balancing ablation against fine-grid 2D FD (``FD2DSolver``)
+4b. Grid convergence and one-parameter sensitivity of the 2D FD reference, and
+   collocation/step convergence of the 2D QVI-PINN
 5. Daily 2D FD and weekly 4D PINN hedging with no-trade bands
-5b. Weekly 4D hedging with an added gamma leg, with residual vanna and volga
-6. Fair-fee frontier from PINO inverse pricing, and the 4D surrender boundary
+5b. Weekly hedging with an added gamma leg and four-leg trading costs, with and without mortality
+6. Fair-fee frontier from PINO inverse pricing, repriced by Monte Carlo, and the 4D surrender boundary
+
+Quick mode (``--ablation-mode quick``) refuses to write into ``results/`` unless
+``--force-overwrite`` is given. Checkpoints are only read, from ``--checkpoint-dir``.
 
 Outputs:
     <out-dir>/v3_modules_metrics.json
@@ -23,10 +31,8 @@ Outputs:
 from __future__ import annotations
 
 import argparse
-from collections.abc import Callable
 import dataclasses
 import gc
-import inspect
 import json
 import math
 from pathlib import Path
@@ -46,24 +52,35 @@ from pinnsurance.analysis.higher_greeks import (
     compute_full_hessian_greeks,
     format_sr11_7_report,
     validate_model_pde_sr11_7,
+    validate_sr11_7_multi_period,
 )
 from pinnsurance.benchmarks.fltorch_ablation import (
+    build_run_manifest,
     format_ablation_markdown,
+    format_fd_convergence_markdown,
+    format_pinn_convergence_markdown,
+    run_2d_fd_grid_convergence,
     run_fltorch_ablation,
+    run_pinn_convergence_study,
+    stamp_nonfinite_conversions,
 )
 from pinnsurance.benchmarks.ifrs17 import (
     format_ifrs17_markdown,
+    generate_nonfinancial_scenarios,
     run_ifrs17_vfa_valuation,
 )
 from pinnsurance.benchmarks.solvency2 import (
     generate_portfolio,
     generate_solvency2_scenarios,
+    measure_fp32_vs_fp64_parity,
+    run_solvency2_1yr_forward,
+    run_solvency2_importance_sampling_scr,
 )
-from pinnsurance.calibration import market_calibrator
 from pinnsurance.calibration.market_calibrator import (
     bs_implied_vol,
     calibrate_heston_hw_market,
     generate_synthetic_market_data,
+    heston_hw_iv_surface,
     heston_iv_surface,
     hw1f_zcb_price,
 )
@@ -77,35 +94,30 @@ from pinnsurance.specs import (
     HestonHWParams,
     MortalityParams,
     PINOParamRanges,
+    gompertz_mortality,
     set_seed,
 )
 
 _IFRS17_AGE_EDGES = (55, 62, 69, 76)
 _IFRS17_G_EDGES = (0.05, 0.08, 0.11, 0.15)
+# Workload per mode. Values that also have a command-line flag are only its default.
+_SIZES: dict[str, dict[str, Any]] = {
+    "quick": {
+        "sr_points": 64, "mc_paths": 2_000, "parity_regimes": 2, "parity_strikes": 3,
+        "parity_maturities": (0.5, 1.0), "scr_scenarios": 256, "scr_replicates": 4, "equal_budget_mc": False,
+        "forward_policies": 50, "forward_scenarios": 1_000, "parity_policies": 50, "parity_scenarios": 50,
+        "band_paths": (40, 20), "hedge_paths": 200, "reprice_paths": 1_000,
+    },
+    "standard": {
+        "sr_points": 4_096, "mc_paths": 60_000, "parity_regimes": 5, "parity_strikes": 7,
+        "parity_maturities": (0.5, 1.0, 2.0, 3.0, 5.0), "scr_scenarios": 32_768, "scr_replicates": 32,
+        "equal_budget_mc": True, "forward_policies": 1_000, "forward_scenarios": 50_000,
+        "parity_policies": 1_000, "parity_scenarios": 1_000,
+        "band_paths": (500, 400), "hedge_paths": 50_000, "reprice_paths": 50_000,
+    },
+}
+_SR_TAU_SLICES = (0.05, 0.25, 0.5, 0.75, 0.95)
 _CALIBRATED_PARAM_NAMES = ("v0", "kappa_v", "theta_v", "xi", "rho_sv", "kappa_r", "theta_r", "sigma_r")
-
-
-def _json_sanitize(obj: Any) -> Any:
-    if obj is None or isinstance(obj, (bool, str)):
-        return obj
-    if isinstance(obj, (int, np.integer)):
-        return int(obj)
-    if isinstance(obj, (float, np.floating)):
-        v = float(obj)
-        return v if math.isfinite(v) else None
-    if isinstance(obj, np.ndarray):
-        return _json_sanitize(obj.tolist())
-    if isinstance(obj, torch.Tensor):
-        return _json_sanitize(obj.detach().cpu().tolist())
-    if isinstance(obj, Path):
-        return str(obj)
-    if isinstance(obj, dict):
-        return {str(k): _json_sanitize(v) for k, v in obj.items()}
-    if isinstance(obj, (list, tuple)):
-        return [_json_sanitize(v) for v in obj]
-    if hasattr(obj, "to_dict"):
-        return _json_sanitize(obj.to_dict())
-    return str(obj)
 
 
 def _cleanup() -> None:
@@ -114,20 +126,11 @@ def _cleanup() -> None:
         torch.cuda.empty_cache()
 
 
-def _accepts_kwarg(fn: Callable[..., Any], name: str) -> bool:
-    return name in inspect.signature(fn).parameters
-
-
-def _supported_kwargs(fn: Callable[..., Any], **kwargs: Any) -> dict[str, Any]:
-    """Keep only the keyword arguments that ``fn`` accepts."""
-    return {name: value for name, value in kwargs.items() if _accepts_kwarg(fn, name)}
-
-
 def _find_pino_checkpoint(
-    out_dir: Path, names: tuple[str, ...] = ("pino_4d_v4.pt", "pino_4d_v3.pt", "pino_4d.pt")
+    ckpt_dir: Path, names: tuple[str, ...] = ("pino_4d_v4.pt", "pino_4d_v3.pt", "pino_4d.pt")
 ) -> Path | None:
     """Return the first existing checkpoint, newest model generation first."""
-    paths = (out_dir / "checkpoints" / name for name in names)
+    paths = (ckpt_dir / name for name in names)
     return next((path for path in paths if path.exists()), None)
 
 
@@ -141,12 +144,12 @@ def _load_pino(ckpt_path: Path, device: torch.device) -> Any:
 
 
 def _mc_call_samples(
-    params: HestonHWParams, maturity: float, strike: float, n_paths: int, substeps_per_year: int, seed: int
+    params: HestonHWParams, maturity: float, strikes: np.ndarray, n_paths: int, substeps_per_year: int, seed: int
 ) -> np.ndarray:
-    """Discounted call payoffs, one value per antithetic pair, for spot 1 and no fee or mortality.
+    """Discounted call payoffs, one row per antithetic pair and one column per strike.
 
-    The discounted stock has mean exactly 1 in the simulated scheme, so it is used as a
-    control variate.
+    Spot is 1, without fee or mortality. The discounted stock has mean exactly 1 in the
+    simulated scheme, so it is used as a control variate.
     """
     ones = torch.ones(n_paths, dtype=torch.float64)
     sim = simulate_one_period(
@@ -165,12 +168,13 @@ def _mc_call_samples(
     )
     disc, stock = sim["discount_survival"].numpy(), sim["w"].numpy()
     half = n_paths // 2
-    payoff = disc * np.maximum(stock - strike, 0.0)
+    payoff = disc[:, None] * np.maximum(stock[:, None] - strikes[None, :], 0.0)
     control = disc * stock - 1.0
     payoff = 0.5 * (payoff[:half] + payoff[half:])
     control = 0.5 * (control[:half] + control[half:])
-    beta = np.cov(payoff, control)[0, 1] / np.var(control, ddof=1)
-    return payoff - beta * control
+    centered = control - control.mean()
+    beta = centered @ payoff / (centered @ centered)
+    return payoff - control[:, None] * beta
 
 
 def _iv_and_vega(price: float, strike: float, maturity: float, zero_yield: float) -> tuple[float, float]:
@@ -181,74 +185,119 @@ def _iv_and_vega(price: float, strike: float, maturity: float, zero_yield: float
     return iv, math.sqrt(maturity / (2.0 * math.pi)) * math.exp(-0.5 * d1 * d1)
 
 
+def _zero_yield(p: HestonHWParams, maturity: float) -> float:
+    return -math.log(hw1f_zcb_price(p.r0, p.kappa_r, p.theta_r, p.sigma_r, 0.0, maturity)) / maturity
+
+
+def _deterministic_rate_twin(params: HestonHWParams, maturity: float) -> HestonHWParams:
+    """Set ``sigma_r = 0`` and shift ``theta_r`` so that the zero yield to ``maturity`` is unchanged.
+
+    Without the shift the twin has another forward and discount factor, and the difference in
+    implied volatility would mix the rate-variance effect with a move along the smile.
+    """
+    flat = dataclasses.replace(params, sigma_r=0.0)
+    y0, y1 = (_zero_yield(dataclasses.replace(flat, theta_r=x), maturity) for x in (0.0, 1.0))
+    return dataclasses.replace(flat, theta_r=(_zero_yield(params, maturity) - y0) / (y1 - y0))
+
+
+def _parity_regimes(base: HestonHWParams) -> dict[str, HestonHWParams]:
+    return {
+        "base": base,
+        "high vol-of-vol": dataclasses.replace(base, xi=0.60, kappa_v=1.5),
+        "slow variance reversion": dataclasses.replace(base, v0=0.09, kappa_v=0.8),
+        "high rate volatility": dataclasses.replace(base, sigma_r=0.025, kappa_r=0.15),
+        "negative equity-rate correlation": dataclasses.replace(base, rho_sr=-0.30, rho_sv=-0.50),
+    }
+
+
 def run_hybrid_mc_parity(
     params: HestonHWParams,
     seed: int,
     n_paths: int = 60_000,
     substeps_per_year: int = 24,
-    maturities: tuple[float, ...] = (1.0, 3.0, 5.0),
-    strike: float = 1.0,
+    maturities: tuple[float, ...] = (0.5, 1.0, 2.0, 3.0, 5.0),
+    n_strikes: int = 7,
+    n_regimes: int = 5,
 ) -> dict[str, Any]:
     """Compare pure Heston and hybrid H1-HW implied vols with a full Heston + HW1F simulation.
 
-    Besides the direct MC implied vol, the rate-variance uplift is estimated against a twin
-    simulation with ``sigma_r = 0`` on the same random numbers. That difference has a much
-    smaller standard error than either level.
+    Runs ``n_regimes`` parameter sets, starting with ``params``. Strikes are placed at equal steps
+    of +-1.5 standard deviations around the forward of each maturity. The rate-variance uplift is
+    estimated against a ``sigma_r = 0`` twin on the same random numbers. The pure Heston formula,
+    the hybrid formula and both simulations use one zero yield, and so the same forward and
+    discount factor. The formula of the twin is exactly the pure Heston one, so
+    ``twin_minus_pure_bps`` measures the time-discretization error of the simulation.
     """
     if n_paths < 4 or n_paths % 2 != 0:
         raise ValueError(f"n_paths must be even and >= 4, got {n_paths}.")
     t0 = time.perf_counter()
-    hybrid_iv_fn = getattr(market_calibrator, "heston_hw_iv_surface", None)
-    twin = dataclasses.replace(params, sigma_r=0.0)
-    strikes = np.array([strike], dtype=np.float64)
-    heston_args = (params.v0, params.kappa_v, params.theta_v, params.xi, params.rho_sv)
-
-    def _zero_yield(p: HestonHWParams, mat: float) -> float:
-        return -math.log(hw1f_zcb_price(p.r0, p.kappa_r, p.theta_r, p.sigma_r, 0.0, mat)) / mat
-
+    regimes = dict(list(_parity_regimes(params).items())[:n_regimes])
+    moneyness = np.linspace(-1.5, 1.5, n_strikes) if n_strikes > 1 else np.zeros(1)
     rows: list[dict[str, Any]] = []
-    for i, mat in enumerate(maturities):
-        y_hyb, y_twin = _zero_yield(params, mat), _zero_yield(twin, mat)
-        mats = np.array([mat], dtype=np.float64)
-        pure_iv = float(heston_iv_surface(1.0, strikes, mats, y_hyb, 0.0, *heston_args)[0, 0])
-        hybrid_iv = (
-            float(
-                hybrid_iv_fn(
-                    1.0, strikes, mats, y_hyb, 0.0, *heston_args,
-                    kappa_r=params.kappa_r, sigma_r=params.sigma_r, rho_sr=params.rho_sr,
-                )[0, 0]
-            )
-            if hybrid_iv_fn is not None
-            else None
-        )
-        x_hyb = _mc_call_samples(params, mat, strike, n_paths, substeps_per_year, seed + i)
-        x_twin = _mc_call_samples(twin, mat, strike, n_paths, substeps_per_year, seed + i)
-        mc_iv, vega = _iv_and_vega(float(x_hyb.mean()), strike, mat, y_hyb)
-        twin_iv, twin_vega = _iv_and_vega(float(x_twin.mean()), strike, mat, y_twin)
-        root_n = math.sqrt(x_hyb.size)
-        se = float(np.std(x_hyb, ddof=1)) / vega / root_n
-        uplift_se = float(np.std(x_hyb / vega - x_twin / twin_vega, ddof=1)) / root_n
-        uplift = mc_iv - twin_iv
-        row: dict[str, Any] = {
-            "maturity": float(mat),
-            "strike": float(strike),
-            "pure_heston_iv": pure_iv,
-            "hybrid_h1hw_iv": hybrid_iv,
-            "mc_iv": mc_iv,
-            "mc_iv_se_bps": 1e4 * se,
-            "pure_minus_mc_bps": 1e4 * (pure_iv - mc_iv),
-            "hybrid_minus_mc_bps": None if hybrid_iv is None else 1e4 * (hybrid_iv - mc_iv),
-            "formula_uplift_bps": None if hybrid_iv is None else 1e4 * (hybrid_iv - pure_iv),
-            "mc_uplift_bps": 1e4 * uplift,
-            "mc_uplift_se_bps": 1e4 * uplift_se,
-        }
-        rows.append(row)
-        hyb_txt = "n/a" if hybrid_iv is None else f"{1e4 * hybrid_iv:.1f}"
-        form_txt = "n/a" if hybrid_iv is None else f"{row['formula_uplift_bps']:.1f}"
+    summary: list[dict[str, Any]] = []
+    for i_reg, (regime, p) in enumerate(regimes.items()):
+        if np.linalg.eigvalsh(p.correlation_matrix())[0] <= 0.0:
+            raise ValueError(f"Regime {regime!r} has an indefinite correlation matrix")
+        heston_args = (p.v0, p.kappa_v, p.theta_v, p.xi, p.rho_sv)
+        for i, mat in enumerate(maturities):
+            y = _zero_yield(p, mat)
+            twin = _deterministic_rate_twin(p, mat)
+            strikes = np.exp(y * mat + moneyness * math.sqrt(p.theta_v * mat))
+            mats = np.array([mat], dtype=np.float64)
+            pure = np.asarray(heston_iv_surface(1.0, strikes, mats, y, 0.0, *heston_args)).reshape(-1)
+            hybrid = np.asarray(heston_hw_iv_surface(
+                1.0, strikes, mats, y, 0.0, *heston_args,
+                kappa_r=p.kappa_r, sigma_r=p.sigma_r, rho_sr=p.rho_sr,
+            )).reshape(-1)
+            run_seed = seed + 100 * i_reg + i
+            x_hyb = _mc_call_samples(p, mat, strikes, n_paths, substeps_per_year, run_seed)
+            x_twin = _mc_call_samples(twin, mat, strikes, n_paths, substeps_per_year, run_seed)
+            root_n = math.sqrt(len(x_hyb))
+            for j, strike in enumerate(map(float, strikes)):
+                mc_iv, vega = _iv_and_vega(float(x_hyb[:, j].mean()), strike, mat, y)
+                twin_iv, twin_vega = _iv_and_vega(float(x_twin[:, j].mean()), strike, mat, y)
+                pure_iv, hybrid_iv = float(pure[j]), float(hybrid[j])
+                uplift_samples = x_hyb[:, j] / vega - x_twin[:, j] / twin_vega
+                rows.append({
+                    "regime": regime,
+                    "maturity": float(mat),
+                    "strike": strike,
+                    "moneyness_sd": float(moneyness[j]),
+                    "zero_yield": y,
+                    "pure_heston_iv": pure_iv,
+                    "hybrid_h1hw_iv": hybrid_iv,
+                    "mc_iv": mc_iv,
+                    "mc_iv_se_bps": 1e4 * float(np.std(x_hyb[:, j], ddof=1)) / vega / root_n,
+                    "pure_minus_mc_bps": 1e4 * (pure_iv - mc_iv),
+                    "hybrid_minus_mc_bps": 1e4 * (hybrid_iv - mc_iv),
+                    "formula_uplift_bps": 1e4 * (hybrid_iv - pure_iv),
+                    "mc_uplift_bps": 1e4 * (mc_iv - twin_iv),
+                    "mc_uplift_se_bps": 1e4 * float(np.std(uplift_samples, ddof=1)) / root_n,
+                    "twin_minus_pure_bps": 1e4 * (twin_iv - pure_iv),
+                })
+        part = [r for r in rows if r["regime"] == regime]
+        err = np.array([r["hybrid_minus_mc_bps"] for r in part])
+        uplift_err = np.array([r["formula_uplift_bps"] - r["mc_uplift_bps"] for r in part])
+        uplift_se = np.array([r["mc_uplift_se_bps"] for r in part])
+        summary.append({
+            "regime": regime,
+            "params": p.to_dict(),
+            "n_quotes": len(part),
+            "hybrid_rmse_bps": float(np.sqrt(np.mean(err**2))),
+            "hybrid_max_abs_bps": float(np.max(np.abs(err))),
+            "pure_rmse_bps": float(np.sqrt(np.mean([r["pure_minus_mc_bps"] ** 2 for r in part]))),
+            "mean_mc_se_bps": float(np.mean([r["mc_iv_se_bps"] for r in part])),
+            "uplift_rmse_bps": float(np.sqrt(np.mean(uplift_err**2))),
+            "uplift_max_abs_bps": float(np.max(np.abs(uplift_err))),
+            "n_uplift_outside_2se": int(np.sum(np.abs(uplift_err) > 2.0 * uplift_se)),
+            "discretization_rmse_bps": float(np.sqrt(np.mean([r["twin_minus_pure_bps"] ** 2 for r in part]))),
+        })
+        s = summary[-1]
         print(
-            f"[v3: hybrid MC] T={mat:g}: IV bps pure={1e4 * pure_iv:.1f}, hybrid={hyb_txt}, "
-            f"MC={1e4 * mc_iv:.1f} +/- {row['mc_iv_se_bps']:.1f} | uplift bps formula={form_txt}, "
-            f"MC={row['mc_uplift_bps']:.1f} +/- {row['mc_uplift_se_bps']:.1f}",
+            f"[v3: hybrid MC] {regime} ({s['n_quotes']} quotes): IV RMSE bps hybrid={s['hybrid_rmse_bps']:.1f}, "
+            f"pure={s['pure_rmse_bps']:.1f} (mean MC SE {s['mean_mc_se_bps']:.1f}) | uplift RMSE="
+            f"{s['uplift_rmse_bps']:.1f}, outside 2 SE {s['n_uplift_outside_2se']}/{s['n_quotes']} | "
+            f"simulation vs pure Heston={s['discretization_rmse_bps']:.1f}",
             flush=True,
         )
     return {
@@ -257,38 +306,36 @@ def run_hybrid_mc_parity(
         "antithetic": True,
         "substeps_per_year": int(substeps_per_year),
         "seed": int(seed),
-        "hybrid_formula_available": hybrid_iv_fn is not None,
+        "hybrid_formula_available": True,
+        "yield_convention": "one zero yield per regime and maturity for both formulas and both simulations",
+        "n_regimes": len(regimes),
+        "n_quotes_per_regime": len(maturities) * len(moneyness),
+        "regime_summary": summary,
         "rows": rows,
         "elapsed_sec": float(time.perf_counter() - t0),
     }
 
 
-def _calibration_limitations(hybrid: bool) -> list[str]:
+def _calibration_limitations(parity: Mapping[str, Any]) -> list[str]:
     return [
         "The rate curve is Vasicek (constant theta_r), so it cannot fit an arbitrary initial yield curve.",
         "The calibration errors are a round trip: the same formula generates and fits the quotes. They "
         "measure noise and identifiability, not the error of the formula against the simulated SDE.",
-        (
-            "The equity fit uses the H1-HW hybrid approximation, which replaces sqrt(v_t) by its "
-            "expectation in the equity-rate covariance."
-            if hybrid
-            else "The equity fit is pure Heston on deterministic yields and ignores stochastic-rate variance."
-        ),
-        "The Monte Carlo parity check is the evidence on SDE error. It covers one parameter set and one "
-        "strike, and includes time-discretization error from the Euler variance scheme.",
+        "The equity fit uses the H1-HW hybrid approximation, which replaces sqrt(v_t) by its "
+        "expectation in the equity-rate covariance.",
+        f"The Monte Carlo parity check is the evidence on SDE error. It covers {parity['n_regimes']} parameter "
+        f"sets with {parity['n_quotes_per_regime']} quotes each, and includes time-discretization error from "
+        "the Euler variance scheme.",
     ]
 
 
 def run_calibration_showcase(
-    seed: int, iv_noise_bps: float = 2.0, n_mc_paths: int = 60_000
+    seed: int, iv_noise_bps: float = 2.0, n_mc_paths: int = 60_000, **parity_options: Any
 ) -> dict[str, Any]:
     true_params = HestonHWParams()
-    # Generator and calibrator must use the same model, so enable the hybrid only if both support it.
-    hybrid = all(
-        _accepts_kwarg(fn, "hybrid_rate_variance")
-        for fn in (generate_synthetic_market_data, calibrate_heston_hw_market)
-    )
-    hybrid_kwargs: dict[str, Any] = {"hybrid_rate_variance": True} if hybrid else {}
+    # Generator and calibrator must use the same model.
+    hybrid = True
+    hybrid_kwargs: dict[str, Any] = {"hybrid_rate_variance": hybrid}
     data = generate_synthetic_market_data(
         true_params, spot=1.0, q=0.0, iv_noise_bps=iv_noise_bps, seed=seed, **hybrid_kwargs
     )
@@ -364,8 +411,8 @@ def run_calibration_showcase(
         + ", ".join(f"{k}={v['error']:+.2e} ({v['relative_error_pct']:+.2f}%)" for k, v in recovery.items()),
         flush=True,
     )
-    out["hybrid_mc_parity"] = run_hybrid_mc_parity(true_params, seed=seed, n_paths=n_mc_paths)
-    out["model_limitations"] = _calibration_limitations(hybrid)
+    out["hybrid_mc_parity"] = run_hybrid_mc_parity(true_params, seed=seed, n_paths=n_mc_paths, **parity_options)
+    out["model_limitations"] = _calibration_limitations(out["hybrid_mc_parity"])
     out["calibrator_model_limitations"] = res.get("model_limitations")
     return out
 
@@ -395,28 +442,45 @@ def format_calibration_markdown(calib: Mapping[str, Any]) -> str:
             f"| {row['relative_error_pct']:+.2f}% |"
         )
 
-    def _num(value: float | None, scale: float = 1.0) -> str:
-        return "n/a" if value is None else f"{scale * value:.1f}"
-
     lines.extend(
         [
             "",
             "### Hybrid Monte Carlo Parity",
             "",
-            f"Full Heston + HW1F simulation at the true parameters: {parity['n_paths']:,} antithetic paths, "
-            f"{parity['substeps_per_year']} substeps per year. Uplift is the implied-vol increase caused by "
-            "stochastic rates; the MC uplift uses a `sigma_r = 0` twin run on the same random numbers. "
-            "All values except `T` and `K` are in bps, with one standard error after `±`.",
+            f"Full Heston + HW1F simulation: {parity['n_paths']:,} antithetic paths and "
+            f"{parity['substeps_per_year']} substeps per year, for {parity['n_regimes']} parameter regimes with "
+            f"{parity['n_quotes_per_regime']} quotes each. Both formulas and both simulations use the same zero "
+            "yield per maturity. Uplift is the implied-vol increase caused by stochastic rates; the MC uplift "
+            "uses a `sigma_r = 0` twin run on the same random numbers. The last column compares that twin with the "
+            "pure Heston formula, which it should reproduce, so it measures simulation error. Values are in bps.",
+            "",
+            "| Regime | Hybrid − MC RMSE | Hybrid − MC max | Pure − MC RMSE | Mean MC SE | Uplift RMSE "
+            "| Uplift outside 2 SE | Simulation error RMSE |",
+            "| :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |",
+        ]
+    )
+    for s in parity["regime_summary"]:
+        lines.append(
+            f"| {s['regime']} | {s['hybrid_rmse_bps']:.1f} | {s['hybrid_max_abs_bps']:.1f} | {s['pure_rmse_bps']:.1f} "
+            f"| {s['mean_mc_se_bps']:.1f} | {s['uplift_rmse_bps']:.1f} | {s['n_uplift_outside_2se']} / {s['n_quotes']} "
+            f"| {s['discretization_rmse_bps']:.1f} |"
+        )
+    lines.extend(
+        [
+            "",
+            "At-the-forward quotes of the base regime, with one standard error after `±`:",
             "",
             "| T | K | Pure Heston IV | Hybrid IV | MC IV | Hybrid − MC | Formula uplift | MC uplift |",
             "| ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |",
         ]
     )
     for row in parity["rows"]:
+        if row["regime"] != "base" or abs(row["moneyness_sd"]) > 1e-9:
+            continue
         lines.append(
-            f"| {row['maturity']:g} | {row['strike']:g} | {_num(row['pure_heston_iv'], 1e4)} "
-            f"| {_num(row['hybrid_h1hw_iv'], 1e4)} | {_num(row['mc_iv'], 1e4)} ± {row['mc_iv_se_bps']:.1f} "
-            f"| {_num(row['hybrid_minus_mc_bps'])} | {_num(row['formula_uplift_bps'])} "
+            f"| {row['maturity']:g} | {row['strike']:.4f} | {1e4 * row['pure_heston_iv']:.1f} "
+            f"| {1e4 * row['hybrid_h1hw_iv']:.1f} | {1e4 * row['mc_iv']:.1f} ± {row['mc_iv_se_bps']:.1f} "
+            f"| {row['hybrid_minus_mc_bps']:.1f} | {row['formula_uplift_bps']:.1f} "
             f"| {row['mc_uplift_bps']:.1f} ± {row['mc_uplift_se_bps']:.1f} |"
         )
     lines.extend(["", "### Model Limitations", ""])
@@ -537,13 +601,12 @@ def format_yield_curve_markdown(report: Mapping[str, Any]) -> str:
 
 
 def run_sr11_7_showcase(
-    out_dir: Path,
+    ckpt_dir: Path,
     device: torch.device,
     seed: int,
     n_points: int = 512,
     t_eval: float = 0.5,
 ) -> tuple[dict[str, Any], list[str]]:
-    ckpt_dir = out_dir / "checkpoints"
     bounds = DomainBounds()
     contract = GMWBContract()
     bs = BlackScholesParams()
@@ -622,6 +685,73 @@ def run_sr11_7_showcase(
     return results, md_sections
 
 
+def run_sr26_2_multi_period_showcase(
+    ckpt_dir: Path, device: torch.device, seed: int, n_points: int = 4_096
+) -> tuple[dict[str, Any], str]:
+    """Sweep every period, time slice and saved training seed, plus the depleted corner and anniversaries."""
+    t0 = time.perf_counter()
+    report: dict[str, Any] = {
+        "guidance": "SR 26-2 (April 17, 2026), which superseded SR 11-7",
+        "tau_slices": list(_SR_TAU_SLICES), "n_points": int(n_points), "models": {},
+    }
+    lines = [
+        f"All contract periods x {len(_SR_TAU_SLICES)} time slices (tau / dt = "
+        f"{', '.join(f'{x:g}' for x in _SR_TAU_SLICES)}) x every saved training seed, with {n_points:,} Sobol "
+        "states per slice in the interior and again in the depleted corner. Interior anniversaries use "
+        "one-sided secants, because the value has kinks there. Values below `-1e-3` are violations. "
+        "The 99% rule and the residual limit are project choices, not requirements of the guidance.",
+        "",
+        "| Model | Checkpoint | Delta violations (worst) | Gamma violations (worst) | V_a violations (worst) "
+        "| Max PDE RMS | Slices failing 99% | Slices failing PDE limit | 99% gate | Strict gate |",
+        "|---|---|---:|---:|---:|---:|---:|---:|:---:|:---:|",
+    ]
+    for dim in (2, 4, 5):
+        for path in sorted(ckpt_dir.glob(f"fl_pinn_{dim}d.pt")) + sorted(ckpt_dir.glob(f"fl_pinn_{dim}d_s*.pt")):
+            started = time.perf_counter()
+            model = FLBackwardQVIPINN.load(path, device=device)
+            res = validate_sr11_7_multi_period(
+                model, dim, periods=range(1, model.contract.n_periods + 1), tau_slices=_SR_TAU_SLICES,
+                n_points=n_points, include_depleted_corner=True, seed=seed + dim, device=device,
+            )
+            if not res["anniversary_checks"]:
+                raise RuntimeError(f"No anniversary checks were run for {path}")
+            res.update(checkpoint=str(path), elapsed_sec=time.perf_counter() - started)
+            # Flags per Greek follow from the counts, so only counts and worst cases are stored.
+            for record in res["slices"] + res["anniversary_checks"]:
+                record["greeks"] = {
+                    name: {k: g[k] for k in ("n_violations", "worst_value", "worst_coords")}
+                    for name, g in record["greeks"].items()
+                }
+            report["models"].setdefault(f"{dim}d", {})[path.stem] = res
+            s = res["summary"]
+            cells = [
+                f"{s[g]['n_violations']:,} / {s[g]['n_checks']:,} ({s[g]['worst_value']:.2e})"
+                for g in ("delta", "gamma", "va")
+            ]
+            rms = "n/a" if s["max_pde_rms"] is None else f"{s['max_pde_rms']:.2e}"
+            n_slices = len(res["slices"]) + len(res["anniversary_checks"])
+            lines.append(
+                f"| {dim}D | `{path.name}` | {' | '.join(cells)} | {rms} | {s['n_slices_failing_99pct']} / {n_slices} "
+                f"| {s['n_slices_failing_pde']} / {len(res['slices'])} "
+                f"| {'PASS' if res['passed_all_gates_99pct'] else 'FAIL'} "
+                f"| {'PASS' if res['passed_all_gates'] else 'FAIL'} |"
+            )
+            print(
+                f"[v3: sr26_2 {path.stem}] violations delta/gamma/V_a={s['delta']['n_violations']}/"
+                f"{s['gamma']['n_violations']}/{s['va']['n_violations']}, max PDE RMS={rms}, slices failing 99%="
+                f"{s['n_slices_failing_99pct']}/{n_slices}, 99% gate={res['passed_all_gates_99pct']}, "
+                f"strict={res['passed_all_gates']}, {res['elapsed_sec']:.1f}s",
+                flush=True,
+            )
+            del model
+            _cleanup()
+    if not report["models"]:
+        print(f"[v3: sr26_2] Skipping (no fl_pinn checkpoints in {ckpt_dir})", flush=True)
+        return {}, ""
+    report["elapsed_sec"] = float(time.perf_counter() - t0)
+    return report, "\n".join(lines)
+
+
 def generate_new_business_portfolio(
     n_policies: int,
     seed: int,
@@ -669,8 +799,47 @@ def generate_new_business_portfolio(
     return policies
 
 
+def _csm_group_release_markdown(report: Mapping[str, Any]) -> str:
+    """CSM release per profitable group. Groups are amortized separately and never offset each other."""
+    groups = report["csm_group_schedules"]
+    if not groups:
+        return "No group has a positive CSM, so there is no release schedule."
+    ages, gs = report["cohort_matrix"]["age_edges"], report["cohort_matrix"]["g_edges"]
+    years = [y for y in (1, 2, 3, 5, 10) if y <= report["horizon_years"]]
+    lines = [
+        "### CSM Release per Group", "",
+        f"| Age | G | Initial CSM | {' | '.join(f'Year {y}' for y in years)} | Closing CSM | Reconciliation error |",
+        "| :--- | :--- | ---: |" + " ---: |" * (len(years) + 2),
+    ]
+    for grp in groups:
+        i, j = grp["age_bin_index"], grp["g_bin_index"]
+        released = " | ".join(f"{grp['csm_released'][y - 1]:,.2f}" for y in years)
+        lines.append(
+            f"| {ages[i]:g}-{ages[i + 1]:g} | {gs[j]:.0%}-{gs[j + 1]:.0%} | {grp['initial_csm']:,.2f} | {released} "
+            f"| {grp['closing_csm'][-1]:,.2f} | {grp['reconciliation_err']:.1e} |"
+        )
+    return "\n".join(lines) + "\n"
+
+
+def _ra_basis_markdown(non_financial: Mapping[str, Any], proxy: Mapping[str, Any]) -> str:
+    lines = [
+        "### Risk Adjustment Basis", "",
+        "| RA basis | RA | CSM | Loss component | Profitable / onerous groups | Status |",
+        "| :--- | ---: | ---: | ---: | ---: | :--- |",
+    ]
+    for name, rep, status in (
+        ("Mortality and lapse shocks", non_financial, "headline; shock sizes are not calibrated to experience"),
+        ("Market shocks (proxy)", proxy, "illustrative only, not an IFRS 17 risk adjustment"),
+    ):
+        lines.append(
+            f"| {name} | {rep['ra']:,.2f} | {rep['csm']:,.2f} | {rep['loss_component']:,.2f} "
+            f"| {rep['profitable_group_count']} / {rep['onerous_group_count']} | {status} |"
+        )
+    return "\n".join(lines) + "\n"
+
+
 def run_ifrs17_showcase(
-    out_dir: Path,
+    ckpt_dir: Path,
     device: torch.device,
     seed: int,
     n_policies: int = 1000,
@@ -679,9 +848,10 @@ def run_ifrs17_showcase(
 ) -> tuple[dict[str, dict[str, Any]], dict[str, str]]:
     """Value the in-force portfolio and the new-business cohort.
 
-    Return reports and Markdown for both cohorts and the Solvency II SCR estimate.
+    ``ifrs17`` and ``ifrs17_new_business`` use the risk adjustment for non-financial (mortality and
+    lapse) risk. The ``*_market_proxy`` reports use financial shocks and are illustrative only.
     """
-    ckpt_path = _find_pino_checkpoint(out_dir)
+    ckpt_path = _find_pino_checkpoint(ckpt_dir)
     if ckpt_path is None:
         print("[v3: ifrs17] Skipping (no pino_4d checkpoint found)", flush=True)
         return {"ifrs17": {}, "ifrs17_new_business": {}}, {"ifrs17": "", "ifrs17_new_business": ""}
@@ -689,13 +859,17 @@ def run_ifrs17_showcase(
     hhw = HestonHWParams()
     contract = GMWBContract()
     pino = _load_pino(ckpt_path, device)
-    scenarios = generate_solvency2_scenarios(n_scenarios=n_scenarios, hhw_params=hhw, seed=seed + 1)
+    scenarios = {
+        "non_financial": generate_nonfinancial_scenarios(n_scenarios=n_scenarios, seed=seed + 3),
+        "market_proxy": generate_solvency2_scenarios(n_scenarios=n_scenarios, hhw_params=hhw, seed=seed + 1),
+    }
 
-    def _value(label: str, policies: dict[str, np.ndarray]) -> dict[str, Any]:
+    def _value(label: str, policies: dict[str, np.ndarray], ra_risk_type: str = "non_financial") -> dict[str, Any]:
         report = run_ifrs17_vfa_valuation(
             pino,
             policies,
-            scenarios,
+            scenarios[ra_risk_type],
+            ra_risk_type=ra_risk_type,
             contract=contract,
             confidence_level=0.75,
             ra_method="var",
@@ -707,7 +881,7 @@ def run_ifrs17_showcase(
         )
         report["checkpoint"] = str(ckpt_path)
         print(
-            f"[v3: {label}] ({ckpt_path.name}) Prem={report['premium']:,.2f}, BEL={report['bel']:,.2f}, "
+            f"[v3: {label}, RA {ra_risk_type}] ({ckpt_path.name}) Prem={report['premium']:,.2f}, BEL={report['bel']:,.2f}, "
             f"RA={report['ra']:,.2f}, CSM={report['csm']:,.2f}, Loss={report['loss_component']:,.2f}, "
             f"closing CSM={report['csm_amortization_summary']['final_closing_csm']:,.2f}, "
             f"rel_err={report['relative_identity_error']:.3e}, elapsed={report['elapsed_sec']:.2f}s",
@@ -715,15 +889,15 @@ def run_ifrs17_showcase(
         )
         return report
 
-    in_force = _value(
-        "ifrs17", generate_portfolio(n_policies=n_policies, seed=seed, fixed_rho_sv=hhw.rho_sv)
-    )
+    in_force_policies = generate_portfolio(n_policies=n_policies, seed=seed, fixed_rho_sv=hhw.rho_sv)
+    in_force = _value("ifrs17", in_force_policies)
+    in_force_proxy = _value("ifrs17", in_force_policies, "market_proxy")
 
     ranges = pino.param_ranges
     nb_args = {"n_policies": n_policies, "seed": seed + 2, "rho_sv": hhw.rho_sv, "ranges": ranges}
-    new_business = _value(
-        "ifrs17_new_business", generate_new_business_portfolio(**nb_args, front_load=new_business_load)
-    )
+    nb_policies = generate_new_business_portfolio(**nb_args, front_load=new_business_load)
+    new_business = _value("ifrs17_new_business", nb_policies)
+    new_business_proxy = _value("ifrs17_new_business", nb_policies, "market_proxy")
     # Same policies without the sales charge, so the source of the CSM stays visible.
     no_load = _value("ifrs17_new_business, no load", generate_new_business_portfolio(**nb_args))
     account_value = no_load["premium"]
@@ -760,34 +934,100 @@ def run_ifrs17_showcase(
         f"{no_load['onerous_group_count']} onerous groups.",
         "",
     ]
-    from pinnsurance.benchmarks.solvency2 import run_solvency2_importance_sampling_scr
-
-    scr = run_solvency2_importance_sampling_scr(
-        pino, contract=contract, hhw_params=hhw, ranges=ranges, n_policies=1000,
-        n_scenarios=4000, n_replicates=8, seed=seed, device=device,
-        **_supported_kwargs(run_solvency2_importance_sampling_scr, fast_fp32=True),
-    )
-    scr = {k: v for k, v in scr.items() if k not in ("scenario_losses", "weights")}
-    scr["checkpoint"] = str(ckpt_path)
-    scr["baseline_mode"] = getattr(pino, "baseline_mode", None)
-    # Only the v4 pricer has an FP32 path. Older checkpoints ignore the request.
-    scr["fast_fp32"] = _accepts_kwarg(run_solvency2_importance_sampling_scr, "fast_fp32") and _accepts_kwarg(
-        pino.price_portfolio_scenarios, "fast_fp32"
-    )
-    risk = scr["scr_metrics"]
     del pino
     _cleanup()
     return (
-        {"ifrs17": in_force, "ifrs17_new_business": new_business, "solvency2_is": scr},
         {
-            "solvency2_is": (
-                f"Using `{ckpt_path.name}` for 1,000 policies and 4,000 scenarios across 8 replicates, "
-                f"99.5% VaR was {risk['var_995']:,.2f} and expected shortfall was {risk['es_995']:,.2f}."
-            ),
-            "ifrs17": format_ifrs17_markdown(in_force),
-            "ifrs17_new_business": "\n".join(nb_notes) + "\n" + format_ifrs17_markdown(new_business),
+            "ifrs17": in_force,
+            "ifrs17_market_proxy": in_force_proxy,
+            "ifrs17_new_business": new_business,
+            "ifrs17_new_business_market_proxy": new_business_proxy,
+        },
+        {
+            "ifrs17": "\n".join((
+                format_ifrs17_markdown(in_force),
+                _csm_group_release_markdown(in_force),
+                _ra_basis_markdown(in_force, in_force_proxy),
+            )),
+            "ifrs17_new_business": "\n".join((
+                *nb_notes,
+                format_ifrs17_markdown(new_business),
+                _csm_group_release_markdown(new_business),
+                _ra_basis_markdown(new_business, new_business_proxy),
+            )),
         },
     )
+
+
+def run_solvency2_showcase(
+    ckpt_dir: Path, device: torch.device, seed: int, sizes: Mapping[str, Any]
+) -> tuple[dict[str, Any], str]:
+    """Importance-sampled SCR, one-year forward run and FP32 parity on the newest PINO."""
+    ckpt_path = _find_pino_checkpoint(ckpt_dir)
+    if ckpt_path is None:
+        print("[v3: solvency2] Skipping (no pino_4d checkpoint found)", flush=True)
+        return {}, ""
+    pino = _load_pino(ckpt_path, device)
+    is_v4 = ckpt_path.name == "pino_4d_v4.pt"  # only v4 has an FP32 inference path
+    common = dict(
+        contract=GMWBContract(), hhw_params=HestonHWParams(), ranges=pino.param_ranges, seed=seed, device=device
+    )
+    scr = run_solvency2_importance_sampling_scr(
+        pino, **common, n_policies=1000, n_scenarios=sizes["scr_scenarios"],
+        n_replicates=sizes["scr_replicates"], run_equal_budget_mc=sizes["equal_budget_mc"], fast_fp32=is_v4,
+    )
+    scr = {k: v for k, v in scr.items() if k not in ("scenario_losses", "weights")}
+    scr.update(checkpoint=str(ckpt_path), baseline_mode=getattr(pino, "baseline_mode", None), fast_fp32=is_v4)
+    forward = run_solvency2_1yr_forward(
+        pino, **common, n_policies=sizes["forward_policies"], n_scenarios=sizes["forward_scenarios"],
+        fast_fp32=is_v4,
+    )
+    forward = {k: v for k, v in forward.items() if k != "scenario_losses"}
+    forward["checkpoint"] = str(ckpt_path)
+    parity = measure_fp32_vs_fp64_parity(
+        pino, **common, n_policies=sizes["parity_policies"], n_scenarios=sizes["parity_scenarios"]
+    )
+    parity["checkpoint"] = str(ckpt_path)
+    del pino
+    _cleanup()
+
+    risk, fwd = scr["scr_metrics"], forward["scr_metrics"]
+    lines = [
+        f"All runs use `{ckpt_path.name}`. {forward['scope_disclaimer']}",
+        "",
+        f"- **Importance-sampled instantaneous SCR:** {scr['n_policies']:,} policies and {scr['n_scenarios']:,} "
+        f"scenarios over {scr['n_replicates']} scrambled Sobol replicates. 99.5% VaR "
+        f"{risk['var_995']:,.2f} (SE {risk['var_995_se']:,.2f}), expected shortfall {risk['es_995']:,.2f} "
+        f"(SE {risk['es_995_se']:,.2f}).",
+    ]
+    mc = scr["equal_budget_mc"]
+    if mc:
+        lines.append(
+            f"- **Equal-budget plain MC, measured:** 99.5% VaR {mc['var_995']:,.2f} (SE {mc['var_995_se']:,.2f}). "
+            f"The measured SE reduction is {mc['measured_se_reduction_var']:.1f}x for VaR and "
+            f"{mc['measured_se_reduction_es']:.1f}x for expected shortfall."
+        )
+    lines.append(
+        f"- **One-year forward run:** {forward['n_policies']:,} policies x {forward['n_scenarios']:,} scenarios, "
+        f"99.5% VaR {fwd['var_995']:,.2f}, mean first-year death benefit PV "
+        f"{forward['mean_first_year_death_benefit_pv']:,.4g}, surrender fraction {forward['surrender_fraction']:.2%}."
+    )
+    if parity["fast_fp32_supported"]:
+        lines.append(
+            f"- **FP32 vs {parity['reference_dtype']} inference:** {parity['n_policies']:,} policies x "
+            f"{parity['n_scenarios']:,} scenarios, max price difference {parity['max_abs_price_err_bps']:.2e} bps, "
+            f"RMSE {parity['rmse_price_err_bps']:.2e} bps, 99.5% VaR difference "
+            f"{parity['var_995_rel_diff_pct']:.2e}%."
+        )
+    else:
+        lines.append("- **FP32 parity:** not measured, because this checkpoint has no FP32 inference path.")
+    print(
+        f"[v3: solvency2] ({ckpt_path.name}) IS VaR={risk['var_995']:,.0f} +/- {risk['var_995_se']:,.0f}, "
+        f"forward VaR={fwd['var_995']:,.0f} ({forward['elapsed_sec']:.1f}s), FP32 max price error="
+        f"{parity['max_abs_price_err_bps']:.2e} bps",
+        flush=True,
+    )
+    return {"solvency2_is": scr, "solvency2_forward_1yr": forward, "fp32_parity": parity}, "\n".join(lines)
 
 
 def run_ablation_showcase(
@@ -806,8 +1046,41 @@ def run_ablation_showcase(
     return report, md
 
 
+def run_convergence_showcase(
+    mode: str, device: torch.device, seed: int
+) -> tuple[dict[str, Any], dict[str, Any], str]:
+    """Measure the error of the 2D FD reference and how the 2D QVI-PINN error falls with budget."""
+    if mode == "quick":
+        fd = run_2d_fd_grid_convergence(
+            grids=((21, 6, 5), (41, 11, 10), (61, 16, 15), (81, 21, 20), (121, 31, 30)),
+            reference_grid=(41, 11, 10), include_sensitivity=True,
+            sensitivity_levels={"n_w": (21, 41, 81), "n_tau": (5, 10, 20), "n_a": (6, 11, 21), "n_gamma": (11, 51)},
+        )
+    else:
+        fd = run_2d_fd_grid_convergence(include_sensitivity=True)
+    ref = fd["standard_grid"]
+    print(
+        f"[v3: convergence] fine-grid 2D FD {ref['grid']}: {ref['inception_err_vs_richardson_bps']:+.3f} bps vs "
+        f"2nd-order Richardson (sensitivity, not a bound), surface max {ref['surface_max_err_vs_finest_bps']:.3f} bps vs {fd['finest_grid']}, "
+        f"elapsed={fd['total_elapsed_sec']:.2f}s",
+        flush=True,
+    )
+    pinn = run_pinn_convergence_study(mode=mode, device=device, seed=seed)
+    first, last = pinn["results"][0], pinn["results"][-1]
+    print(
+        f"[v3: convergence] QVI-PINN, {first['n_pde']} -> {last['n_pde']} PDE points: "
+        f"PDE RMSE {first['pde_rmse']:.2e} -> {last['pde_rmse']:.2e}, surface median "
+        f"{first['surface_median_bps']:.2f} -> {last['surface_median_bps']:.2f} bps, "
+        f"elapsed={pinn['total_elapsed_sec']:.2f}s",
+        flush=True,
+    )
+    _cleanup()
+    md = format_fd_convergence_markdown(fd) + "\n\n" + format_pinn_convergence_markdown(pinn)
+    return fd, pinn, md
+
+
 def run_no_trade_band_showcase(
-    out_dir: Path, device: torch.device, seed: int,
+    ckpt_dir: Path, device: torch.device, seed: int, n_paths: tuple[int, int] = (500, 400),
 ) -> tuple[dict[str, Any], str]:
     """Compare discounted trading costs and net hedge risk on common paths."""
     from pinnsurance.hedging.backtest import run_no_trade_band_hedging
@@ -817,7 +1090,7 @@ def run_no_trade_band_showcase(
     fd = FD2DSolver().solve()
     report: dict[str, Any] = {"2d": {}}
     lines = [
-        "Trading costs are 10 bps. The daily FD hedge uses 500 paths and the weekly 4D hedge uses 400.",
+        f"Trading costs are 10 bps. The daily FD hedge uses {n_paths[0]} paths and the weekly 4D hedge {n_paths[1]}.",
         "", "| Hedge | Band scale | Mean trading cost (bps) | Net P&L std (bps) |",
         "|---|---:|---:|---:|",
     ]
@@ -827,19 +1100,19 @@ def run_no_trade_band_showcase(
 
     for scale in (0.0, 0.1):
         run = run_no_trade_band_hedging(
-            fd, n_paths=500, substeps_per_year=252, tc_bps=10.0, band_scale=scale,
+            fd, n_paths=n_paths[0], substeps_per_year=252, tc_bps=10.0, band_scale=scale,
             seed=seed, device=device,
         )
         stats = run["strategies"]["fd_delta_band"]["summary"]
         report["2d"][str(scale)] = stats
         add_row("2D FD delta", scale, stats)
 
-    path = out_dir / "checkpoints" / "fl_pinn_4d.pt"
+    path = ckpt_dir / "fl_pinn_4d.pt"
     if path.exists():
         model = FLBackwardQVIPINN.load(path, device=device)
         frontier = run_hedging_efficiency_frontier(
             model, substeps_list=(52,), tc_bps_list=(10.0,), band_scales=(0.1,),
-            n_paths=400, seed=seed, device=device,
+            n_paths=n_paths[1], seed=seed, device=device,
         )
         report["4d"] = frontier
         for key, scale in (("pinn_dvr", 0.0), ("pinn_dvr_band", 0.1)):
@@ -849,74 +1122,250 @@ def run_no_trade_band_showcase(
     return report, "\n".join(lines)
 
 
-def run_second_order_hedge_showcase(
-    out_dir: Path, device: torch.device, seed: int, n_paths: int = 400,
-) -> tuple[dict[str, Any], str]:
-    """Compare delta/vega/rho hedging with and without a gamma leg on common paths."""
-    path = out_dir / "checkpoints" / "fl_pinn_4d.pt"
-    if not path.exists():
-        print(f"[v3: second-order hedge] Skipping (missing {path})", flush=True)
-        return {}, ""
-    from pinnsurance.hedging.second_order_hedge import run_second_order_hedging_backtest
+class _MeanHazardView:
+    """A 5D stochastic-mortality model evaluated at its expected hazard, as a four-factor model.
 
-    model = FLBackwardQVIPINN.load(path, device=device)
-    cross = _supported_kwargs(run_second_order_hedging_backtest, compute_fl_cross_greeks=True)
-    report: dict[str, Any] = {
-        "checkpoint": str(path), "n_paths": n_paths, "substeps_per_year": 52,
-        "cross_greeks": bool(cross), "runs": {},
-    }
+    The gamma-hedging backtest simulates four factors and a Gompertz hazard. ``mortality_age_x0``
+    is the issue age whose Gompertz hazard gives the same survival to maturity as the mean of the
+    model's CIR hazard, so deaths are paid at nearly the priced rate. Unexpected changes in
+    mortality are not simulated, so their hedging risk is missing from the results.
+    """
+
+    def __init__(self, model: Any) -> None:
+        self.model, self.contract, self.market_params = model, model.contract, model.market_params
+        self.bounds, self.device = model.bounds, model.device
+        self.mort = model.mortality_params or MortalityParams()
+        # One value per day is enough for both integrated hazards.
+        t = np.linspace(0.0, self.contract.maturity, round(365 * self.contract.maturity) + 1)
+        base = np.trapezoid(gompertz_mortality(t, 60.0), t)
+        slope = math.log(gompertz_mortality(1.0, 60.0) / gompertz_mortality(0.0, 60.0))
+        self.mortality_age_x0 = 60.0 + math.log(np.trapezoid(self.mean_hazard(t), t) / base) / slope
+
+    def mean_hazard(self, t: Any) -> Any:
+        """``E[mu_t]`` for the CIR hazard with target ``mu_bar0 * exp(b t)``."""
+        m = self.mort
+        decay = np.exp(-m.kappa_mu * np.asarray(t))
+        drift = m.kappa_mu * m.mu_bar0 / (m.kappa_mu + m.gompertz_b)
+        return m.mu0 * decay + drift * (np.exp(m.gompertz_b * np.asarray(t)) - decay)
+
+    def price_at_inception(self) -> float:
+        return float(self.model.price_at_inception())
+
+    def eval_value_and_greeks(self, t: Any, w: Any, a: Any, v: Any = None, r: Any = None, **kwargs: Any) -> Any:
+        mu = np.full_like(np.asarray(w, dtype=np.float64), float(self.mean_hazard(t)))
+        return self.model.eval_value_and_greeks(t, w, a, v=v, r=r, mu=mu, **kwargs)
+
+    def policy_fn(self, k: int, w: Any, a: Any, v: Any = None, r: Any = None, **kwargs: Any) -> Any:
+        mu = np.full_like(np.asarray(w, dtype=np.float64), float(self.mean_hazard(k * self.contract.dt)))
+        return self.model.policy_fn(k, w, a, v=v, r=r, mu=mu, **kwargs)
+
+
+_TC_LEGS = ("tc_equity_bps", "tc_bond_bps", "tc_varswap_bps", "tc_option_bps", "tc_total_bps")
+
+
+def run_second_order_hedge_showcase(
+    ckpt_dir: Path, device: torch.device, seed: int, n_paths: int = 50_000,
+) -> tuple[dict[str, Any], str]:
+    """Compare delta/vega/rho hedging with and without a gamma leg, with and without mortality.
+
+    Trading costs are charged on all four legs. ``runs`` holds the mortality-off results, and
+    ``mortality_on`` those of the 5D checkpoint and of the self-consistent 4D Gompertz checkpoint.
+    """
+    from pinnsurance.hedging.second_order_hedge import run_second_order_hedging_backtest
+    from pinnsurance.models.fl_ratchet_pinn import FLRatchetQVIPINN
+
+    cases = (
+        ("4d_no_mortality", "4D, mortality off", "fl_pinn_4d.pt", FLBackwardQVIPINN.load, True),
+        ("5d_mean_hazard", "5D, mortality on (expected hazard)", "fl_pinn_5d.pt",
+         lambda path, device: _MeanHazardView(FLBackwardQVIPINN.load(path, device=device)), False),
+        ("4d_gompertz", "4D, mortality on (Gompertz)", "fl_plain_4d_mort.pt", FLRatchetQVIPINN.load, False),
+    )
+    keys = ("rmse_bps", "cvar_99_bps", "mean_bps", "std_bps", "mean_tc_bps", "max_conservation_err_bps", *_TC_LEGS)
+    reports: dict[str, dict[str, Any]] = {}
     lines = [
-        f"Weekly rebalancing on {n_paths} common paths. `pinn_dvr` hedges delta, vega and rho. "
+        f"Weekly rebalancing on {n_paths:,} common paths. `pinn_dvr` hedges delta, vega and rho. "
         "`pinn_dvr_gamma` adds a rolling at-the-money straddle sized to gamma. One option cannot also "
-        "hedge vanna and volga, so their residuals are reported. Residuals are mean absolute values. "
-        "Residual gamma is not zero because the straddle position is capped (`h_max`).",
+        "hedge vanna and volga, so their residuals are reported where available. Residuals are mean "
+        "absolute values. Residual gamma is not zero because the straddle position is capped (`h_max`).",
         "",
-        "| Cost (bps) | Band scale | Strategy | RMSE (bps) | CVaR 99% (bps) | Mean cost (bps) "
-        "| Residual gamma | Residual vanna | Residual volga | Ledger error (bps) |",
-        "|---:|---:|---|---:|---:|---:|---:|---:|---:|---:|",
+        "Costs are charged on every leg: equity at the quoted rate, bonds at 0.2x, variance swaps at 0.5x "
+        "and option premium at 2x of it. These ratios are illustrative, not market data. The straddle is a "
+        "synthetic instrument without smile or quote risk, so its benefit is an upper-end estimate.",
+        "",
+        "The 5D row evaluates the stochastic-mortality model at its expected hazard and pays deaths at a "
+        "Gompertz hazard with the same survival to maturity. It leaves out unexpected mortality changes.",
+        "",
+        "| Model | Cost (bps) | Band | Strategy | RMSE (bps) | CVaR 99% (bps) | Equity cost | Bond cost "
+        "| Var-swap cost | Option cost | Total cost (bps) | Residual gamma | Residual vanna | Residual volga "
+        "| Ledger error (bps) |",
+        "|---|---:|---:|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|",
     ]
 
     def _fmt(value: float | None) -> str:
         return "n/a" if value is None else f"{value:.4f}"
 
-    keys = ("rmse_bps", "cvar_99_bps", "mean_bps", "std_bps", "mean_tc_bps", "max_conservation_err_bps")
-    for tc_bps, band_scale in ((0.0, 0.0), (10.0, 0.1)):
-        t0 = time.perf_counter()
-        run = run_second_order_hedging_backtest(
-            model, n_paths=n_paths, substeps_per_year=52, seed=seed, device=device,
-            tc_bps=tc_bps, band_scale=band_scale, **cross,
-        )
-        elapsed = time.perf_counter() - t0
-        rows: dict[str, Any] = {}
-        for name in ("pinn_dvr", "pinn_dvr_gamma"):
-            stats = run["strategies"][name]["summary"]
-            row = {key: stats[key] for key in keys}
-            for greek in ("gamma", "vanna", "volga"):
-                row[f"residual_{greek}"] = stats.get(f"mean_abs_residual_{greek}")
-            rows[name] = row
-            lines.append(
-                f"| {tc_bps:g} | {band_scale:g} | `{name}` | {row['rmse_bps']:.2f} | {row['cvar_99_bps']:.2f} "
-                f"| {row['mean_tc_bps']:.2f} | {_fmt(row['residual_gamma'])} | {_fmt(row['residual_vanna'])} "
-                f"| {_fmt(row['residual_volga'])} | {row['max_conservation_err_bps']:.1e} |"
-            )
-        report["runs"][f"tc_{tc_bps:g}bps"] = {
-            "tc_bps": tc_bps, "band_scale": band_scale, "strategies": rows,
-            "max_conservation_err_bps": run["max_conservation_err_bps"], "elapsed_sec": elapsed,
+    for case, label, filename, load, cross in cases:
+        path = ckpt_dir / filename
+        if not path.exists():
+            print(f"[v3: second-order hedge] Skipping {label} (missing {path})", flush=True)
+            lines.append(f"| {label} |" + " |" * 13 + f" skipped, `{filename}` is missing |")
+            continue
+        model = load(path, device=device)
+        report: dict[str, Any] = {
+            "label": label, "checkpoint": str(path), "n_paths": n_paths, "substeps_per_year": 52,
+            "cross_greeks": cross, "multi_leg_tc": True,
+            "mortality_age_x0": getattr(model, "mortality_age_x0", None), "runs": {},
         }
-        print(
-            f"[v3: second-order hedge] tc={tc_bps:g} bps, band={band_scale:g}: RMSE bps "
-            f"dvr={rows['pinn_dvr']['rmse_bps']:.2f}, dvr+gamma={rows['pinn_dvr_gamma']['rmse_bps']:.2f}, "
-            f"ledger err={run['max_conservation_err_bps']:.1e} bps, elapsed={elapsed:.2f}s",
-            flush=True,
+        for tc_bps, band_scale in ((0.0, 0.0), (10.0, 0.1)):
+            t0 = time.perf_counter()
+            run = run_second_order_hedging_backtest(
+                model, n_paths=n_paths, substeps_per_year=52, seed=seed, device=device,
+                tc_bps=tc_bps, band_scale=band_scale, multi_leg_tc=True, compute_fl_cross_greeks=cross,
+            )
+            elapsed = time.perf_counter() - t0
+            rows: dict[str, Any] = {}
+            for name in ("pinn_dvr", "pinn_dvr_gamma"):
+                stats = run["strategies"][name]["summary"]
+                row = {key: stats[key] for key in keys}
+                for greek in ("gamma", "vanna", "volga"):
+                    row[f"residual_{greek}"] = stats.get(f"mean_abs_residual_{greek}")
+                rows[name] = row
+                lines.append(
+                    f"| {label} | {tc_bps:g} | {band_scale:g} | `{name}` | {row['rmse_bps']:.2f} "
+                    f"| {row['cvar_99_bps']:.2f} | {' | '.join(f'{row[key]:.2f}' for key in _TC_LEGS)} "
+                    f"| {_fmt(row['residual_gamma'])} | {_fmt(row['residual_vanna'])} "
+                    f"| {_fmt(row['residual_volga'])} | {row['max_conservation_err_bps']:.1e} |"
+                )
+            report["runs"][f"tc_{tc_bps:g}bps"] = {
+                "tc_bps": tc_bps, "band_scale": band_scale, "strategies": rows,
+                "tc_rates_bps": run["tc_rates_bps"], "tc_scope": run["tc_scope"],
+                "option_pricing_mode": run["option_pricing_mode"],
+                "nonfinite_greek_count": run["nonfinite_greek_count"],
+                "max_conservation_err_bps": run["max_conservation_err_bps"], "elapsed_sec": elapsed,
+            }
+            print(
+                f"[v3: second-order hedge] {label}, tc={tc_bps:g} bps, band={band_scale:g}: RMSE bps "
+                f"dvr={rows['pinn_dvr']['rmse_bps']:.2f}, dvr+gamma={rows['pinn_dvr_gamma']['rmse_bps']:.2f}, "
+                f"total cost bps {rows['pinn_dvr']['tc_total_bps']:.2f} / {rows['pinn_dvr_gamma']['tc_total_bps']:.2f}, "
+                f"ledger err={run['max_conservation_err_bps']:.1e} bps, elapsed={elapsed:.2f}s",
+                flush=True,
+            )
+        reports[case] = report
+        del model
+        _cleanup()
+    if not reports:
+        return {}, ""
+    return (
+        {
+            **reports.get("4d_no_mortality", {}),
+            "mortality_on": {k: v for k, v in reports.items() if k != "4d_no_mortality"},
+        },
+        "\n".join(lines),
+    )
+
+
+# Central-difference steps for the implicit-function sensitivities, in the units of each parameter.
+_IFT_BUMPS = {"g": 1e-4, "kappa": 1e-4, "x0": 1e-2, "rho_sv": 1e-3}
+
+
+def verify_fair_fees(
+    pino: Any, report: Mapping[str, Any], device: torch.device, seed: int, n_paths: int
+) -> dict[str, Any]:
+    """Check the converged fair-fee roots against Monte Carlo and finite differences.
+
+    ``eps`` is the simulated value of the PINO's own policy at the root minus the target value.
+    To first order, the fee that removes it differs by ``Delta_alpha = -eps / V_alpha``. The
+    simulated value is a lower bound on the optimal one, so the corrected fee tends to be low.
+    """
+    from pinnsurance.analysis.fair_fee_surface import solve_fair_fee_newton
+    from pinnsurance.solvers.lsm import evaluate_policy_oos
+
+    t0 = time.perf_counter()
+    kappa, rho = report["kappa"], report["rho_sv"]
+    rows: list[dict[str, Any]] = []
+    for i, root in enumerate(report["rows"]):
+        row: dict[str, Any] = {"g": root["g"], "x0": root["x0"], "alpha_star": root["alpha_star"]}
+        rows.append(row)
+        if not root["converged"]:
+            row["skipped"] = "root did not converge"
+            continue
+        psi = np.array([root["alpha_star"], root["g"], kappa, root["x0"], rho])
+        contract = dataclasses.replace(
+            pino.contract, fee_rate=root["alpha_star"], guaranteed_rate=root["g"], surrender_penalty=kappa
         )
-    del model
-    _cleanup()
-    return report, "\n".join(lines)
+        params = dataclasses.replace(pino.hhw_params, rho_sv=rho, mortality_age_x0=root["x0"])
+        oos = evaluate_policy_oos(
+            pino.policy_fn_for_params(psi), dim=4, contract=contract, params=params, n_paths=n_paths,
+            seed=seed + 7_000 + i, device=device, mortality_age_x0=root["x0"], control_variate=True,
+        )
+        slope = root["dV_dalpha"]
+        eps = float(oos["price"]) - root["value_at_alpha"]
+        delta = -eps / slope
+        row.update(
+            mc_price=float(oos["price"]), mc_se=float(oos["std_err"]), eps_bps=1e4 * eps,
+            z_score=eps / float(oos["std_err"]) if oos["std_err"] > 0 else None,
+            dV_dalpha=slope, fee_error_bps=1e4 * delta,
+            fee_error_se_bps=1e4 * float(oos["std_err"]) / abs(slope), sensitivities={},
+        )
+        base = {"g": root["g"], "kappa": kappa, "x0": root["x0"], "rho_sv": rho}
+        for name, h in _IFT_BUMPS.items():
+            up, down = (
+                solve_fair_fee_newton(pino, **{**base, name: base[name] + sign * h}, tol=1e-11, max_iter=40)
+                for sign in (1.0, -1.0)
+            )
+            fd = (
+                (up["alpha_star"] - down["alpha_star"]) / (2.0 * h)
+                if up["converged"] and down["converged"]
+                else None
+            )
+            ift = root["ift_sensitivities"][name]
+            row["sensitivities"][name] = {
+                "ift": ift, "central_fd": fd,
+                "relative_diff": None if fd is None else abs(ift - fd) / max(abs(fd), 1e-12),
+            }
+    checked = [r for r in rows if "skipped" not in r]
+    diffs = [
+        s["relative_diff"] for r in checked for s in r["sensitivities"].values() if s["relative_diff"] is not None
+    ]
+    return {
+        "n_paths": int(n_paths), "bumps": dict(_IFT_BUMPS), "rows": rows, "n_checked": len(checked),
+        "max_abs_fee_error_bps": max((abs(r["fee_error_bps"]) for r in checked), default=None),
+        "max_abs_eps_bps": max((abs(r["eps_bps"]) for r in checked), default=None),
+        "max_ift_relative_diff": max(diffs, default=None),
+        "n_fd_unavailable": 4 * len(checked) - len(diffs),
+        "elapsed_sec": float(time.perf_counter() - t0),
+    }
 
 
-def run_fair_fee_showcase(out_dir: Path, device: torch.device) -> tuple[dict[str, Any], str]:
+def _format_fair_fee_check(check: Mapping[str, Any]) -> str:
+    lines = [
+        "### Independent check of the roots", "",
+        f"Each root is repriced with {check['n_paths']:,} Monte Carlo paths under the PINO's own policy. `eps` is "
+        "that value minus the PINO value at the root, and `Delta_alpha = -eps / V_alpha` the first-order fee error "
+        "it implies, with one standard error. The simulated value is a lower bound, so the corrected fee tends to "
+        "be low. IFT sensitivities are compared with central differences of re-solved roots.", "",
+        "| Guarantee | Age | Fee (bp) | MC value ± SE | eps (bps) | Delta_alpha (bp) | Largest IFT vs FD difference |",
+        "|---:|---:|---:|---:|---:|---:|---:|",
+    ]
+    for r in check["rows"]:
+        head = f"| {r['g']:.2%} | {r['x0']:g} | {1e4 * r['alpha_star']:.2f} "
+        if "skipped" in r:
+            lines.append(head + f"| {r['skipped']} | — | — | — |")
+            continue
+        diffs = [s["relative_diff"] for s in r["sensitivities"].values() if s["relative_diff"] is not None]
+        lines.append(
+            head + f"| {r['mc_price']:.5f} ± {r['mc_se']:.5f} | {r['eps_bps']:+.1f} "
+            f"| {r['fee_error_bps']:+.2f} ± {r['fee_error_se_bps']:.2f} "
+            f"| {f'{max(diffs):.1e}' if diffs else 'n/a'} |"
+        )
+    return "\n".join(lines)
+
+
+def run_fair_fee_showcase(
+    ckpt_dir: Path, device: torch.device, seed: int = 2026, n_paths: int = 50_000
+) -> tuple[dict[str, Any], str]:
     """Solve for fees that make the contract worth its premium, using the v4 or v3 PINO."""
-    path = _find_pino_checkpoint(out_dir, ("pino_4d_v4.pt", "pino_4d_v3.pt"))
+    path = _find_pino_checkpoint(ckpt_dir, ("pino_4d_v4.pt", "pino_4d_v3.pt"))
     if path is None:
         print("[v3: fair fee] Skipping (no v4 or v3 PINO checkpoint found)", flush=True)
         return {}, ""
@@ -928,12 +1377,21 @@ def run_fair_fee_showcase(out_dir: Path, device: torch.device) -> tuple[dict[str
     rows = report["rows"]
     report["checkpoint"] = str(path)
     report["n_converged"] = sum(bool(row["converged"]) for row in rows)
+    check = verify_fair_fees(pino, report, device, seed, n_paths)
+    report["verification"] = check
     report["elapsed_sec"] = float(time.perf_counter() - t0)
     print(
         f"[v3: fair fee] ({path.name}) {report['n_converged']}/{len(rows)} roots converged, "
         f"max iterations={max(row['iterations'] for row in rows)}, elapsed={report['elapsed_sec']:.2f}s",
         flush=True,
     )
+    if check["n_checked"]:
+        ift_note = "n/a" if check["max_ift_relative_diff"] is None else f"{check['max_ift_relative_diff']:.1e}"
+        print(
+            f"[v3: fair fee] MC repricing of {check['n_checked']} roots: max |eps|={check['max_abs_eps_bps']:.1f} bps, "
+            f"max |Delta_alpha|={check['max_abs_fee_error_bps']:.2f} bp, max IFT vs FD relative difference={ift_note}",
+            flush=True,
+        )
     # The summary supplies its own section heading.
     table = format_fair_fee_markdown(report).removeprefix("## Fair fee frontier").strip()
     note = (
@@ -942,18 +1400,18 @@ def run_fair_fee_showcase(out_dir: Path, device: torch.device) -> tuple[dict[str
     )
     del pino
     _cleanup()
-    return report, f"{note}\n\n{table}"
+    return report, f"{note}\n\n{table}\n\n{_format_fair_fee_check(check)}"
 
 
 def run_free_boundary_showcase(
-    out_dir: Path, device: torch.device, k: int = 5, a_val: float = 1.0, reference_k: int = 1,
+    ckpt_dir: Path, device: torch.device, k: int = 5, a_val: float = 1.0, reference_k: int = 1,
 ) -> tuple[dict[str, Any], str]:
     """Locate the 4D surrender boundary and its shift with variance and the short rate.
 
     With the default fee and penalty no surrender region exists at ``k = 5``, so an early
     anniversary is evaluated as well.
     """
-    path = out_dir / "checkpoints" / "fl_pinn_4d.pt"
+    path = ckpt_dir / "fl_pinn_4d.pt"
     if not path.exists():
         print(f"[v3: free boundary] Skipping (missing {path})", flush=True)
         return {}, ""
@@ -1023,7 +1481,22 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--device", choices=["auto", "cuda", "cpu"], default="auto")
     p.add_argument("--ablation-mode", choices=["quick", "standard"], default="standard")
     p.add_argument("--seed", type=int, default=2026)
-    p.add_argument("--out-dir", type=str, default="results")
+    p.add_argument(
+        "--out-dir", type=str, default=None,
+        help="output directory (default: results in standard mode, results_quick in quick mode)",
+    )
+    p.add_argument(
+        "--checkpoint-dir", type=str, default=None,
+        help="directory of saved models, read only (default: OUT_DIR/checkpoints, or results/checkpoints if it has none)",
+    )
+    p.add_argument(
+        "--force-overwrite", action="store_true",
+        help="allow --ablation-mode quick to write into results/ and replace the standard outputs there",
+    )
+    p.add_argument(
+        "--sr-points", type=int, default=None,
+        help="states per slice of the multi-period SR 26-2 sweep (default: 4096 standard, 64 quick)",
+    )
     p.add_argument("--n-sr11-points", type=int, default=512)
     p.add_argument("--ifrs17-policies", type=int, default=1000)
     p.add_argument("--ifrs17-scenarios", type=int, default=500)
@@ -1034,59 +1507,109 @@ def build_parser() -> argparse.ArgumentParser:
         help="front-end sales charge of the IFRS 17 new-business cohort, as a fraction of account value",
     )
     p.add_argument(
-        "--mc-paths", type=int, default=60_000, help="antithetic paths for the hybrid MC parity check (even)"
+        "--mc-paths", type=int, default=None,
+        help="antithetic paths for the hybrid MC parity check, even (default: 60000 standard, 2000 quick)",
     )
     return p
 
 
+def _resolve_dirs(args: argparse.Namespace) -> tuple[Path, Path]:
+    """Output and checkpoint directories, refusing quick-mode writes into the standard ``results/``."""
+    quick = args.ablation_mode == "quick"
+    out_dir = Path(args.out_dir or ("results_quick" if quick else "results"))
+    protected = {Path("results").resolve(), (_REPO_ROOT / "results").resolve()}
+    if quick and out_dir.resolve() in protected and not args.force_overwrite:
+        raise ValueError(
+            f"--ablation-mode quick would overwrite the standard metrics in '{out_dir}'. "
+            "Use another --out-dir (default: results_quick) or pass --force-overwrite."
+        )
+    if args.checkpoint_dir is not None:
+        return out_dir, Path(args.checkpoint_dir)
+    ckpt_dir = out_dir / "checkpoints"
+    if not any(ckpt_dir.glob("*.pt")):
+        ckpt_dir = _REPO_ROOT / "results" / "checkpoints"
+    return out_dir, ckpt_dir
+
+
 def main(argv: list[str] | None = None) -> int:
-    args = build_parser().parse_args(argv)
+    parser = build_parser()
+    args = parser.parse_args(argv)
+    try:
+        out_dir, ckpt_dir = _resolve_dirs(args)
+    except ValueError as exc:
+        parser.error(str(exc))
+    sizes = _SIZES[args.ablation_mode]
+    sr_points = args.sr_points if args.sr_points is not None else sizes["sr_points"]
     set_seed(args.seed)
     device = (
         torch.device("cuda" if torch.cuda.is_available() else "cpu")
         if args.device == "auto"
         else torch.device(args.device)
     )
-    out_dir = Path(args.out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
     (out_dir / "tables").mkdir(parents=True, exist_ok=True)
 
     t_all = time.perf_counter()
-    print(f"=== PinnSurance v3 Modules Showcase | device={device} | ablation={args.ablation_mode} ===", flush=True)
+    print(
+        f"=== PinnSurance v3 Modules Showcase | device={device} | ablation={args.ablation_mode} | "
+        f"checkpoints={ckpt_dir} ===",
+        flush=True,
+    )
+    manifest = build_run_manifest(argv, device, ckpt_dir.glob("*.pt"))
+    manifest["checkpoint_dir"] = str(ckpt_dir)
 
-    calib = run_calibration_showcase(seed=args.seed, n_mc_paths=args.mc_paths)
+    calib = run_calibration_showcase(
+        seed=args.seed,
+        n_mc_paths=args.mc_paths if args.mc_paths is not None else sizes["mc_paths"],
+        maturities=sizes["parity_maturities"],
+        n_strikes=sizes["parity_strikes"],
+        n_regimes=sizes["parity_regimes"],
+    )
     yield_curve = run_yield_curve_showcase(args.seed)
     sr11_7, sr11_md = run_sr11_7_showcase(
-        out_dir=out_dir, device=device, seed=args.seed, n_points=args.n_sr11_points
+        ckpt_dir=ckpt_dir, device=device, seed=args.seed, n_points=args.n_sr11_points
     )
+    sr26_2, sr26_md = run_sr26_2_multi_period_showcase(ckpt_dir, device, args.seed, n_points=sr_points)
     ifrs17_reports, ifrs17_md = run_ifrs17_showcase(
-        out_dir=out_dir,
+        ckpt_dir=ckpt_dir,
         device=device,
         seed=args.seed,
         n_policies=args.ifrs17_policies,
         n_scenarios=args.ifrs17_scenarios,
         new_business_load=args.new_business_load,
     )
+    solvency2, solvency2_md = run_solvency2_showcase(ckpt_dir, device, args.seed, sizes)
     ablation, ablation_md = run_ablation_showcase(
         mode=args.ablation_mode, device=device, seed=args.seed
     )
+    fd_convergence, pinn_convergence, convergence_md = run_convergence_showcase(
+        mode=args.ablation_mode, device=device, seed=args.seed
+    )
 
-    bands, bands_md = run_no_trade_band_showcase(out_dir, device, args.seed)
-    second_order, second_order_md = run_second_order_hedge_showcase(out_dir, device, args.seed)
-    fair_fee, fair_fee_md = run_fair_fee_showcase(out_dir, device)
-    boundary, boundary_md = run_free_boundary_showcase(out_dir, device)
+    bands, bands_md = run_no_trade_band_showcase(ckpt_dir, device, args.seed, sizes["band_paths"])
+    second_order, second_order_md = run_second_order_hedge_showcase(
+        ckpt_dir, device, args.seed, n_paths=sizes["hedge_paths"]
+    )
+    fair_fee, fair_fee_md = run_fair_fee_showcase(ckpt_dir, device, args.seed, sizes["reprice_paths"])
+    boundary, boundary_md = run_free_boundary_showcase(ckpt_dir, device)
     payload: dict[str, Any] = {
+        "run_manifest": manifest,
         "meta": {
             "device": str(device),
             "seed": int(args.seed),
             "ablation_mode": args.ablation_mode,
+            "sr_points": int(sr_points),
             "total_elapsed_sec": float(time.perf_counter() - t_all),
         },
         "calibration": calib,
         "yield_curve_hw": yield_curve,
         "sr11_7": sr11_7,
+        "sr26_2_multi_period": sr26_2,
         **ifrs17_reports,
+        **solvency2,
         "ablation": ablation,
+        "fd_convergence": fd_convergence,
+        "pinn_convergence": pinn_convergence,
         "no_trade_band": bands,
         "second_order_hedge": second_order,
         "fair_fee_frontier": fair_fee,
@@ -1094,8 +1617,15 @@ def main(argv: list[str] | None = None) -> int:
     }
 
     json_path = out_dir / "v3_modules_metrics.json"
+    if json_path.exists():
+        with json_path.open(encoding="utf-8") as f:
+            previous = json.load(f)
+        payload["run_manifest_history"] = previous.get("run_manifest_history", []) + (
+            [previous["run_manifest"]] if previous.get("run_manifest") else []
+        )
+    payload = stamp_nonfinite_conversions(payload, "v3")
     with json_path.open("w", encoding="utf-8") as f:
-        json.dump(_json_sanitize(payload), f, indent=2)
+        json.dump(payload, f, indent=2)
 
     md_parts = [
         "# PinnSurance v3 Extended Modules Summary",
@@ -1113,16 +1643,19 @@ def main(argv: list[str] | None = None) -> int:
     ]
     if sr11_md:
         md_parts.extend(["## 2. SR 11-7 PDE Residual Validation & Hessian Cross-Greeks", "", *sr11_md, ""])
+    if sr26_md:
+        md_parts.extend(["## 2b. SR 26-2 Multi-Period Validation (supersedes SR 11-7)", "", sr26_md, ""])
     if ifrs17_md["ifrs17"]:
         md_parts.extend(["## 3a. IFRS 17 VFA: In-Force Portfolio", "", ifrs17_md["ifrs17"], ""])
     if ifrs17_md["ifrs17_new_business"]:
         md_parts.extend(
             ["## 3b. IFRS 17 VFA: New-Business Cohort", "", ifrs17_md["ifrs17_new_business"], ""]
         )
-    if ifrs17_md.get("solvency2_is"):
-        md_parts.extend(["## 3c. Solvency II importance sampling", "", ifrs17_md["solvency2_is"], ""])
+    if solvency2_md:
+        md_parts.extend(["## 3c. Solvency II: Importance Sampling, One-Year Forward Run and FP32 Parity", "", solvency2_md, ""])
     if ablation_md:
         md_parts.extend(["## 4. `fltorch` Architecture & Solver Ablation", "", ablation_md, ""])
+    md_parts.extend(["## 4b. Convergence Analysis", "", convergence_md, ""])
 
     md_parts.extend(["## 5. No-trade band hedging", "", bands_md, ""])
     if second_order_md:

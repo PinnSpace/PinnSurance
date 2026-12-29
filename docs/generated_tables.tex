@@ -1,0 +1,661 @@
+% GENERATED FILE. Do not edit. Source: scripts/build_report_tables.py
+% Every number below is formatted from the JSON files listed in that script.
+\makeatletter
+\providecommand{\V}{}
+\DeclareRobustCommand{\V}[1]{\ifcsname val@#1\endcsname\csname val@#1\endcsname\else\PackageError{report}{Undefined value key '#1'}{}\fi}
+\providecommand{\Tab}{}
+\DeclareRobustCommand{\Tab}[1]{\ifcsname tab@#1\endcsname\csname tab@#1\endcsname\else\PackageError{report}{Undefined table '#1'}{}\fi}
+
+\expandafter\def\csname val@abl.fouriermlp\endcsname{977.8}
+\expandafter\def\csname val@abl.mlp\endcsname{10.5}
+\expandafter\def\csname val@abl.modifiedmlp\endcsname{34.0}
+\expandafter\def\csname val@abl.rwfmlp\endcsname{9.7}
+\expandafter\def\csname val@adam.2d.gap\endcsname{28.1}
+\expandafter\def\csname val@adam.2d.maxpde\endcsname{\ensuremath{+}63.9}
+\expandafter\def\csname val@adam.2d.med\endcsname{3.29}
+\expandafter\def\csname val@adam.2d.pde\endcsname{\ensuremath{+}13.9}
+\expandafter\def\csname val@adam.2d.time\endcsname{2.27}
+\expandafter\def\csname val@adam.4d.gap\endcsname{86.2}
+\expandafter\def\csname val@adam.4d.maxpde\endcsname{\ensuremath{-}10.9}
+\expandafter\def\csname val@adam.4d.pde\endcsname{\ensuremath{-}17.3}
+\expandafter\def\csname val@adam.4d.time\endcsname{1.38}
+\expandafter\def\csname val@adam.5d.gap\endcsname{109.1}
+\expandafter\def\csname val@adam.5d.maxpde\endcsname{\ensuremath{-}32.8}
+\expandafter\def\csname val@adam.5d.pde\endcsname{\ensuremath{-}28.0}
+\expandafter\def\csname val@adam.5d.time\endcsname{1.28}
+\expandafter\def\csname val@arch.bc\endcsname{256}
+\expandafter\def\csname val@arch.h\endcsname{48}
+\expandafter\def\csname val@arch.l\endcsname{3}
+\expandafter\def\csname val@arch.noarb\endcsname{1{,}024}
+\expandafter\def\csname val@arch.pde\endcsname{3{,}584}
+\expandafter\def\csname val@arch.term\endcsname{2{,}048}
+\expandafter\def\csname val@band.a\endcsname{105.2}
+\expandafter\def\csname val@band.b\endcsname{52.5}
+\expandafter\def\csname val@band.ra\endcsname{122.0}
+\expandafter\def\csname val@band.rb\endcsname{75.1}
+\expandafter\def\csname val@bonf3\endcsname{0.0167}
+\expandafter\def\csname val@cal.bias.high\endcsname{\ensuremath{-}14.3}
+\expandafter\def\csname val@cal.bias.slow\endcsname{\ensuremath{-}4.6}
+\expandafter\def\csname val@cal.hmax\endcsname{23.2}
+\expandafter\def\csname val@cal.hmin\endcsname{6.3}
+\expandafter\def\csname val@cal.noise\endcsname{2}
+\expandafter\def\csname val@cal.paths\endcsname{60{,}000}
+\expandafter\def\csname val@cal.pmax\endcsname{98.5}
+\expandafter\def\csname val@cal.pmin\endcsname{31.5}
+\expandafter\def\csname val@cal.rmse\endcsname{1.653}
+\expandafter\def\csname val@cert.above\endcsname{4}
+\expandafter\def\csname val@cert.below\endcsname{17}
+\expandafter\def\csname val@cert.ci\endcsname{30.4}
+\expandafter\def\csname val@cert.cross\endcsname{17}
+\expandafter\def\csname val@cert.crossgap\endcsname{\ensuremath{-}7.1}
+\expandafter\def\csname val@cert.grid\endcsname{\ensuremath{31\times15}}
+\expandafter\def\csname val@cert.in\endcsname{39}
+\expandafter\def\csname val@cert.max\endcsname{61.2}
+\expandafter\def\csname val@cert.mg\endcsname{\ensuremath{+}19.1}
+\expandafter\def\csname val@cert.min\endcsname{4.7}
+\expandafter\def\csname val@cert.nlb\endcsname{100{,}000}
+\expandafter\def\csname val@cert.nout\endcsname{64}
+\expandafter\def\csname val@cert.pct\endcsname{65}
+\expandafter\def\csname val@cert.time\endcsname{1{,}441}
+\expandafter\def\csname val@clip.if\endcsname{33{,}101}
+\expandafter\def\csname val@clip.ifm\endcsname{0}
+\expandafter\def\csname val@clip.nb\endcsname{35{,}538}
+\expandafter\def\csname val@clip.nbm\endcsname{0}
+\expandafter\def\csname val@cv3v2\endcsname{\ensuremath{+}7.5\,\ensuremath{\pm}\,3.5}
+\expandafter\def\csname val@cv3v2.w\endcsname{26}
+\expandafter\def\csname val@cv4v2\endcsname{\ensuremath{-}7.3\,\ensuremath{\pm}\,1.8}
+\expandafter\def\csname val@cv4v2.w\endcsname{42}
+\expandafter\def\csname val@cv4v3\endcsname{\ensuremath{-}14.8\,\ensuremath{\pm}\,3.4}
+\expandafter\def\csname val@cv4v3.w\endcsname{44}
+\expandafter\def\csname val@fb.1\endcsname{2.0992}
+\expandafter\def\csname val@fb.25\endcsname{0.8271}
+\expandafter\def\csname val@fb.5\endcsname{1.3729}
+\expandafter\def\csname val@fb.75\endcsname{1.8075}
+\expandafter\def\csname val@fb.dr\endcsname{\ensuremath{-}3.19}
+\expandafter\def\csname val@fb.drag1\endcsname{0.126}
+\expandafter\def\csname val@fb.drag5\endcsname{0.072}
+\expandafter\def\csname val@fb.dv\endcsname{\ensuremath{+}1.33}
+\expandafter\def\csname val@fb.kappa\endcsname{0.10}
+\expandafter\def\csname val@fd.finest\endcsname{\ensuremath{-}0.162}
+\expandafter\def\csname val@fd.ord.first\endcsname{\ensuremath{-}0.17}
+\expandafter\def\csname val@fd.ord.kink\endcsname{3.92}
+\expandafter\def\csname val@fd.ord.last\endcsname{1.93}
+\expandafter\def\csname val@fd.price\endcsname{1.022123}
+\expandafter\def\csname val@fd.rich\endcsname{\ensuremath{-}0.173}
+\expandafter\def\csname val@fd.rich.price\endcsname{1.0221405}
+\expandafter\def\csname val@fd.step4\endcsname{0.128}
+\expandafter\def\csname val@fd.step5\endcsname{0.034}
+\expandafter\def\csname val@fd.surfmax\endcsname{0.780}
+\expandafter\def\csname val@fd.surfmed\endcsname{0.0074}
+\expandafter\def\csname val@fee.da\endcsname{5.87}
+\expandafter\def\csname val@fee.eps\endcsname{17.3}
+\expandafter\def\csname val@fee.ift\endcsname{\ensuremath{1.0\times10^{-4}}}
+\expandafter\def\csname val@fee.n5\endcsname{9}
+\expandafter\def\csname val@fee.nz\endcsname{9}
+\expandafter\def\csname val@fee.paths\endcsname{50{,}000}
+\expandafter\def\csname val@fp.max\endcsname{0.0237}
+\expandafter\def\csname val@fp.rmse\endcsname{0.0023}
+\expandafter\def\csname val@fp.var\endcsname{\ensuremath{2.4\times10^{-5}}}
+\expandafter\def\csname val@frz.2026\endcsname{\ensuremath{+}45.35\,\ensuremath{\pm}\,0.33}
+\expandafter\def\csname val@frz.2027\endcsname{\ensuremath{+}38.93\,\ensuremath{\pm}\,0.42}
+\expandafter\def\csname val@frz.2028\endcsname{\ensuremath{+}41.31\,\ensuremath{\pm}\,0.59}
+\expandafter\def\csname val@h.a.0.d\endcsname{85.8}
+\expandafter\def\csname val@h.a.0.d.sd\endcsname{85.6}
+\expandafter\def\csname val@h.a.0.g\endcsname{33.1}
+\expandafter\def\csname val@h.a.0.g.sd\endcsname{32.7}
+\expandafter\def\csname val@h.a.10.d\endcsname{104.2}
+\expandafter\def\csname val@h.a.10.d.sd\endcsname{90.6}
+\expandafter\def\csname val@h.a.10.g\endcsname{142.7}
+\expandafter\def\csname val@h.a.10.g.sd\endcsname{64.7}
+\expandafter\def\csname val@h.a.cut\endcsname{61}
+\expandafter\def\csname val@h.b.0.d\endcsname{90.1}
+\expandafter\def\csname val@h.b.0.d.sd\endcsname{89.0}
+\expandafter\def\csname val@h.b.0.g\endcsname{38.8}
+\expandafter\def\csname val@h.b.0.g.sd\endcsname{36.1}
+\expandafter\def\csname val@h.b.10.d\endcsname{104.9}
+\expandafter\def\csname val@h.b.10.d.sd\endcsname{95.4}
+\expandafter\def\csname val@h.b.10.g\endcsname{141.7}
+\expandafter\def\csname val@h.b.10.g.sd\endcsname{73.3}
+\expandafter\def\csname val@h.b.cut\endcsname{57}
+\expandafter\def\csname val@h.c.0.d\endcsname{83.0}
+\expandafter\def\csname val@h.c.0.d.sd\endcsname{82.5}
+\expandafter\def\csname val@h.c.0.g\endcsname{31.7}
+\expandafter\def\csname val@h.c.0.g.sd\endcsname{30.2}
+\expandafter\def\csname val@h.c.10.d\endcsname{97.3}
+\expandafter\def\csname val@h.c.10.d.sd\endcsname{88.6}
+\expandafter\def\csname val@h.c.10.g\endcsname{132.4}
+\expandafter\def\csname val@h.c.10.g.sd\endcsname{68.7}
+\expandafter\def\csname val@h.c.cut\endcsname{62}
+\expandafter\def\csname val@h.cutmax\endcsname{62}
+\expandafter\def\csname val@h.cutmin\endcsname{57}
+\expandafter\def\csname val@h.errmax\endcsname{\ensuremath{1.8\times10^{-10}}}
+\expandafter\def\csname val@h.errmin\endcsname{\ensuremath{1.5\times10^{-10}}}
+\expandafter\def\csname val@h.legacyerr\endcsname{\ensuremath{5.7\times10^{-11}}}
+\expandafter\def\csname val@h.rates\endcsname{10, 2, 5, 20}
+\expandafter\def\csname val@hp.2d.ci\endcsname{14.9}
+\expandafter\def\csname val@hp.2d.mg\endcsname{11.5}
+\expandafter\def\csname val@hp.4d.ci\endcsname{14.2}
+\expandafter\def\csname val@hp.4d.mg\endcsname{9.7}
+\expandafter\def\csname val@hp.5d.ci\endcsname{20.0}
+\expandafter\def\csname val@hp.5d.mg\endcsname{15.5}
+\expandafter\def\csname val@hp.nlb\endcsname{600{,}000}
+\expandafter\def\csname val@hp.nouter\endcsname{384}
+\expandafter\def\csname val@ifrs.rec\endcsname{\ensuremath{2.6\times10^{-16}}}
+\expandafter\def\csname val@nf.fb\endcsname{35}
+\expandafter\def\csname val@nf.raw\endcsname{22}
+\expandafter\def\csname val@nf.total\endcsname{57}
+\expandafter\def\csname val@np.2d\endcsname{5{,}090}
+\expandafter\def\csname val@np.4d\endcsname{5{,}186}
+\expandafter\def\csname val@np.5d\endcsname{5{,}234}
+\expandafter\def\csname val@np.v4\endcsname{7{,}226}
+\expandafter\def\csname val@own.bz\endcsname{3.34}
+\expandafter\def\csname val@own.idx\endcsname{56}
+\expandafter\def\csname val@own.list\endcsname{1, 7, 16, 34, 38, 43, 45, 47, 56}
+\expandafter\def\csname val@own.lsm\endcsname{\ensuremath{+}25.0}
+\expandafter\def\csname val@own.mae\endcsname{11.3}
+\expandafter\def\csname val@own.mean\endcsname{\ensuremath{+}3.1}
+\expandafter\def\csname val@own.n2\endcsname{15}
+\expandafter\def\csname val@own.na\endcsname{23}
+\expandafter\def\csname val@own.nb\endcsname{9}
+\expandafter\def\csname val@own.rmse\endcsname{13.7}
+\expandafter\def\csname val@own.total\endcsname{\ensuremath{+}28.1}
+\expandafter\def\csname val@own.worst\endcsname{\ensuremath{-}31.9}
+\expandafter\def\csname val@own.wz\endcsname{\ensuremath{-}9.3}
+\expandafter\def\csname val@p2.err\endcsname{0.50}
+\expandafter\def\csname val@p2.errmax\endcsname{6.38}
+\expandafter\def\csname val@p2.errmean\endcsname{3.12}
+\expandafter\def\csname val@p2.errmin\endcsname{0.50}
+\expandafter\def\csname val@p2.max\endcsname{36.1}
+\expandafter\def\csname val@p2.med\endcsname{5.79}
+\expandafter\def\csname val@pc.first\endcsname{256}
+\expandafter\def\csname val@pc.last\endcsname{2{,}048}
+\expandafter\def\csname val@pc.med0\endcsname{29.76}
+\expandafter\def\csname val@pc.med1\endcsname{4.53}
+\expandafter\def\csname val@pc.pde0\endcsname{\ensuremath{7.67\times10^{-3}}}
+\expandafter\def\csname val@pc.pde1\endcsname{\ensuremath{1.76\times10^{-3}}}
+\expandafter\def\csname val@pil.2d.2026.new\endcsname{\ensuremath{+}14.3}
+\expandafter\def\csname val@pil.2d.2026.old\endcsname{\ensuremath{+}5.8}
+\expandafter\def\csname val@pil.2d.ci\endcsname{25.9}
+\expandafter\def\csname val@pil.4d.2026.new\endcsname{\ensuremath{+}21.4}
+\expandafter\def\csname val@pil.4d.2026.old\endcsname{\ensuremath{+}2.9}
+\expandafter\def\csname val@pil.4d.ci\endcsname{25.8}
+\expandafter\def\csname val@pil.5d.2026.new\endcsname{\ensuremath{+}36.9}
+\expandafter\def\csname val@pil.5d.2026.old\endcsname{\ensuremath{+}9.8}
+\expandafter\def\csname val@pil.5d.2028.new\endcsname{\ensuremath{+}3.4}
+\expandafter\def\csname val@pil.5d.2028.old\endcsname{\ensuremath{-}15.6}
+\expandafter\def\csname val@pil.5d.ci\endcsname{27.1}
+\expandafter\def\csname val@pil.rmax\endcsname{17}
+\expandafter\def\csname val@pil.rmin\endcsname{11}
+\expandafter\def\csname val@pilot.4d.a\endcsname{4.32}
+\expandafter\def\csname val@pilot.4d.b\endcsname{3.37}
+\expandafter\def\csname val@pilot.5d.a\endcsname{4.65}
+\expandafter\def\csname val@pilot.5d.b\endcsname{3.62}
+\expandafter\def\csname val@pinn2d.2026.gap\endcsname{\ensuremath{-}0.1}
+\expandafter\def\csname val@pinn2d.2026.p\endcsname{1.02207}
+\expandafter\def\csname val@pinn2d.2026.z\endcsname{\ensuremath{-}0.0}
+\expandafter\def\csname val@pinn2d.2027.gap\endcsname{\ensuremath{+}2.2}
+\expandafter\def\csname val@pinn2d.2027.p\endcsname{1.02237}
+\expandafter\def\csname val@pinn2d.2027.z\endcsname{\ensuremath{+}0.9}
+\expandafter\def\csname val@pinn2d.2028.gap\endcsname{\ensuremath{-}3.3}
+\expandafter\def\csname val@pinn2d.2028.p\endcsname{1.02148}
+\expandafter\def\csname val@pinn2d.2028.z\endcsname{\ensuremath{-}1.3}
+\expandafter\def\csname val@pinn2d.mean\endcsname{1.02198}
+\expandafter\def\csname val@pinn2d.oosmean\endcsname{1.02201}
+\expandafter\def\csname val@pinn2d.oossd\endcsname{1.8}
+\expandafter\def\csname val@pinn2d.pde\endcsname{\ensuremath{8.92\times10^{-4}}}
+\expandafter\def\csname val@pinn2d.sdbps\endcsname{4.5}
+\expandafter\def\csname val@pinn4d.2026.gap\endcsname{\ensuremath{+}2.9}
+\expandafter\def\csname val@pinn4d.2026.p\endcsname{1.02674}
+\expandafter\def\csname val@pinn4d.2026.z\endcsname{\ensuremath{+}0.9}
+\expandafter\def\csname val@pinn4d.2027.gap\endcsname{\ensuremath{-}1.9}
+\expandafter\def\csname val@pinn4d.2027.p\endcsname{1.02596}
+\expandafter\def\csname val@pinn4d.2027.z\endcsname{\ensuremath{-}0.6}
+\expandafter\def\csname val@pinn4d.2028.gap\endcsname{\ensuremath{+}20.6}
+\expandafter\def\csname val@pinn4d.2028.p\endcsname{1.02775}
+\expandafter\def\csname val@pinn4d.2028.z\endcsname{\ensuremath{+}6.1}
+\expandafter\def\csname val@pinn4d.mean\endcsname{1.02682}
+\expandafter\def\csname val@pinn4d.oosmean\endcsname{1.02610}
+\expandafter\def\csname val@pinn4d.oossd\endcsname{3.8}
+\expandafter\def\csname val@pinn4d.pde\endcsname{\ensuremath{2.19\times10^{-3}}}
+\expandafter\def\csname val@pinn4d.sdbps\endcsname{9.0}
+\expandafter\def\csname val@pinn5d.2026.gap\endcsname{\ensuremath{+}9.8}
+\expandafter\def\csname val@pinn5d.2026.p\endcsname{1.02458}
+\expandafter\def\csname val@pinn5d.2026.z\endcsname{\ensuremath{+}3.0}
+\expandafter\def\csname val@pinn5d.2027.gap\endcsname{\ensuremath{+}11.5}
+\expandafter\def\csname val@pinn5d.2027.p\endcsname{1.02462}
+\expandafter\def\csname val@pinn5d.2027.z\endcsname{\ensuremath{+}3.7}
+\expandafter\def\csname val@pinn5d.2028.gap\endcsname{\ensuremath{-}15.6}
+\expandafter\def\csname val@pinn5d.2028.p\endcsname{1.02166}
+\expandafter\def\csname val@pinn5d.2028.z\endcsname{\ensuremath{-}5.2}
+\expandafter\def\csname val@pinn5d.mean\endcsname{1.02362}
+\expandafter\def\csname val@pinn5d.oosmean\endcsname{1.02343}
+\expandafter\def\csname val@pinn5d.oossd\endcsname{2.0}
+\expandafter\def\csname val@pinn5d.pde\endcsname{\ensuremath{2.25\times10^{-3}}}
+\expandafter\def\csname val@pinn5d.sdbps\endcsname{17.0}
+\expandafter\def\csname val@r.2026.ci\endcsname{64.5}
+\expandafter\def\csname val@r.2026.dom\endcsname{93}
+\expandafter\def\csname val@r.2026.worst\endcsname{\ensuremath{-}33.5}
+\expandafter\def\csname val@r.2027.ci\endcsname{52.0}
+\expandafter\def\csname val@r.2027.dom\endcsname{48}
+\expandafter\def\csname val@r.2027.worst\endcsname{\ensuremath{-}38.8}
+\expandafter\def\csname val@r.2028.ci\endcsname{60.0}
+\expandafter\def\csname val@r.2028.dom\endcsname{127}
+\expandafter\def\csname val@r.2028.worst\endcsname{\ensuremath{-}69.6}
+\expandafter\def\csname val@r.2d.new\endcsname{10.6}
+\expandafter\def\csname val@r.2d.old\endcsname{36.6}
+\expandafter\def\csname val@r.domgrid\endcsname{6{,}588}
+\expandafter\def\csname val@r.domtot\endcsname{268}
+\expandafter\def\csname val@r.domworst\endcsname{\ensuremath{-}69.6}
+\expandafter\def\csname val@r.fdopt\endcsname{\ensuremath{+}1033.0}
+\expandafter\def\csname val@r.fdp\endcsname{1.01997}
+\expandafter\def\csname val@r.fdr\endcsname{1.12327}
+\expandafter\def\csname val@r.jhi\endcsname{\ensuremath{+}1100}
+\expandafter\def\csname val@r.jlo\endcsname{\ensuremath{+}1015}
+\expandafter\def\csname val@r.oldci\endcsname{123.7}
+\expandafter\def\csname val@r.oldout\endcsname{5.9}
+\expandafter\def\csname val@r.optoos\endcsname{\ensuremath{+}1036.2\,\ensuremath{\pm}\,1.7}
+\expandafter\def\csname val@r.optpinn\endcsname{\ensuremath{+}1061.2\,\ensuremath{\pm}\,20.7}
+\expandafter\def\csname val@r.over.new\endcsname{\ensuremath{+}30.7\,\ensuremath{\pm}\,11.8}
+\expandafter\def\csname val@r.over.old\endcsname{\ensuremath{+}84.7\,\ensuremath{\pm}\,45.2}
+\expandafter\def\csname val@r.ownfd.new\endcsname{\ensuremath{+}12.7}
+\expandafter\def\csname val@r.ownfd.old\endcsname{\ensuremath{-}29.7}
+\expandafter\def\csname val@r.sd.new\endcsname{14.3}
+\expandafter\def\csname val@r.sd.old\endcsname{39.7}
+\expandafter\def\csname val@r.wmax\endcsname{64.5}
+\expandafter\def\csname val@r.wmin\endcsname{52.0}
+\expandafter\def\csname val@ra.if\endcsname{90.69}
+\expandafter\def\csname val@ra.ifm\endcsname{3{,}860.46}
+\expandafter\def\csname val@ra.nb\endcsname{110.08}
+\expandafter\def\csname val@ra.nbm\endcsname{6{,}961.09}
+\expandafter\def\csname val@reg.C\endcsname{3}
+\expandafter\def\csname val@reg.O\endcsname{5}
+\expandafter\def\csname val@reg.P\endcsname{18}
+\expandafter\def\csname val@s2.aum\endcsname{104{,}091}
+\expandafter\def\csname val@s2.ci\endcsname{[24{,}056, 24{,}344]}
+\expandafter\def\csname val@s2.es\endcsname{28{,}993}
+\expandafter\def\csname val@s2.ess\endcsname{758}
+\expandafter\def\csname val@s2.esse\endcsname{87.6}
+\expandafter\def\csname val@s2.essr\endcsname{2.3}
+\expandafter\def\csname val@s2.fes\endcsname{31{,}435}
+\expandafter\def\csname val@s2.fpct\endcsname{25.5}
+\expandafter\def\csname val@s2.fse\endcsname{355}
+\expandafter\def\csname val@s2.fsep\endcsname{1.34}
+\expandafter\def\csname val@s2.fwd\endcsname{26{,}501}
+\expandafter\def\csname val@s2.mcse\endcsname{364.6}
+\expandafter\def\csname val@s2.mw\endcsname{1.0037}
+\expandafter\def\csname val@s2.n\endcsname{32{,}768}
+\expandafter\def\csname val@s2.pct\endcsname{23.3}
+\expandafter\def\csname val@s2.rede\endcsname{5.80}
+\expandafter\def\csname val@s2.redv\endcsname{5.16}
+\expandafter\def\csname val@s2.rep\endcsname{24{,}199.8}
+\expandafter\def\csname val@s2.se\endcsname{70.6}
+\expandafter\def\csname val@s2.se0\endcsname{71}
+\expandafter\def\csname val@s2.var\endcsname{24{,}205}
+\expandafter\def\csname val@sens.2d.a\endcsname{\ensuremath{+}0.77\,\ensuremath{\pm}\,0.08}
+\expandafter\def\csname val@sens.2d.g\endcsname{\ensuremath{-}3.48\,\ensuremath{\pm}\,0.62}
+\expandafter\def\csname val@sens.2d.s\endcsname{\ensuremath{+}0.17\,\ensuremath{\pm}\,3.15}
+\expandafter\def\csname val@sens.4d.a\endcsname{\ensuremath{+}0.58\,\ensuremath{\pm}\,0.06}
+\expandafter\def\csname val@sens.4d.g\endcsname{\ensuremath{-}2.46\,\ensuremath{\pm}\,0.43}
+\expandafter\def\csname val@sens.4d.s\endcsname{\ensuremath{+}2.11\,\ensuremath{\pm}\,4.23}
+\expandafter\def\csname val@sens.5d.a\endcsname{\ensuremath{+}0.62\,\ensuremath{\pm}\,0.07}
+\expandafter\def\csname val@sens.5d.g\endcsname{\ensuremath{-}1.72\,\ensuremath{\pm}\,0.46}
+\expandafter\def\csname val@sens.5d.s\endcsname{\ensuremath{+}0.56\,\ensuremath{\pm}\,4.37}
+\expandafter\def\csname val@sens.r.a\endcsname{\ensuremath{+}0.05\,\ensuremath{\pm}\,0.02}
+\expandafter\def\csname val@sens.r.g\endcsname{\ensuremath{-}8.53\,\ensuremath{\pm}\,1.79}
+\expandafter\def\csname val@sens.r.s\endcsname{\ensuremath{-}5.06\,\ensuremath{\pm}\,14.73}
+\expandafter\def\csname val@sr.max\endcsname{118}
+\expandafter\def\csname val@sr.min\endcsname{107}
+\expandafter\def\csname val@sr.rms\endcsname{\ensuremath{3.49\times10^{-3}}}
+\expandafter\def\csname val@sr.worst\endcsname{\ensuremath{-}24.1}
+\expandafter\def\csname val@std.2d.ci\endcsname{17.2}
+\expandafter\def\csname val@std.2d.mg\endcsname{9.7}
+\expandafter\def\csname val@std.4d.ci\endcsname{17.1}
+\expandafter\def\csname val@std.4d.mg\endcsname{7.9}
+\expandafter\def\csname val@std.5d.ci\endcsname{20.2}
+\expandafter\def\csname val@std.5d.mg\endcsname{10.5}
+\expandafter\def\csname val@std.nlb\endcsname{60{,}000}
+\expandafter\def\csname val@std.nouter\endcsname{256}
+\expandafter\def\csname val@tests\endcsname{398/398}
+\expandafter\def\csname val@v2.ormse\endcsname{22.1}
+\expandafter\def\csname val@v2.rmse\endcsname{40.9}
+\expandafter\def\csname val@v3.ormse\endcsname{35.3}
+\expandafter\def\csname val@v3.rmse\endcsname{36.3}
+\expandafter\def\csname val@v32\endcsname{\ensuremath{-}4.3\,\ensuremath{\pm}\,4.0}
+\expandafter\def\csname val@v32.p\endcsname{0.288}
+\expandafter\def\csname val@v32.w\endcsname{37}
+\expandafter\def\csname val@v4.fit\endcsname{180.1}
+\expandafter\def\csname val@v4.ormse\endcsname{13.7}
+\expandafter\def\csname val@v4.pde\endcsname{\ensuremath{2.49\times10^{-3}}}
+\expandafter\def\csname val@v4.polish\endcsname{80.5}
+\expandafter\def\csname val@v4.rmse\endcsname{32.8}
+\expandafter\def\csname val@v42\endcsname{\ensuremath{-}5.8\,\ensuremath{\pm}\,2.5}
+\expandafter\def\csname val@v42.p\endcsname{0.019}
+\expandafter\def\csname val@v42.w\endcsname{39}
+\expandafter\def\csname val@v43\endcsname{\ensuremath{-}1.6\,\ensuremath{\pm}\,3.1}
+\expandafter\def\csname val@v43.p\endcsname{0.614}
+\expandafter\def\csname val@v43.w\endcsname{30}
+\expandafter\def\csname val@yc.cap\endcsname{0.0694}
+\expandafter\def\csname val@yc.proj\endcsname{57.5}
+\expandafter\def\csname val@yc.tol\endcsname{\ensuremath{10^{-13}}}
+\expandafter\def\csname tab@adam\endcsname{%
+\begin{tabular}{@{}llrrrrr@{}}
+\toprule
+Model & Optimizer & Price & Mean PDE RMSE & Max PDE RMSE & Train (s) & 95\% width (bps) \\
+\midrule
+2D BS & Adam & 1.02115 & \ensuremath{9.71\times10^{-4}} & \ensuremath{1.47\times10^{-3}} & 51.2 & 28.1 \\
+ & FL--LM & 1.02207 & \ensuremath{1.11\times10^{-3}} & \ensuremath{2.42\times10^{-3}} & 116.3 & 17.2 \\
+4D Heston+HW & Adam & 1.02368 & \ensuremath{2.35\times10^{-3}} & \ensuremath{3.20\times10^{-3}} & 104.3 & 86.2 \\
+ & FL--LM & 1.02674 & \ensuremath{1.94\times10^{-3}} & \ensuremath{2.85\times10^{-3}} & 143.7 & 17.1 \\
+5D Heston+HW+CIR & Adam & 1.02367 & \ensuremath{3.27\times10^{-3}} & \ensuremath{4.65\times10^{-3}} & 111.2 & 109.1 \\
+ & FL--LM & 1.02458 & \ensuremath{2.36\times10^{-3}} & \ensuremath{3.13\times10^{-3}} & 142.1 & 20.2 \\
+\bottomrule
+\end{tabular}}
+\expandafter\def\csname tab@certs\endcsname{%
+\begin{tabular}{@{}rrrrrc@{\quad\ }rrrrrc@{\quad\ }rrrrrc@{}}
+\toprule
+\# & v4 & $\widehat L$ & $\widehat U$ & W & &\# & v4 & $\widehat L$ & $\widehat U$ & W & &\# & v4 & $\widehat L$ & $\widehat U$ & W &  \\
+\midrule
+0 & 0.9969 & 0.9947 & 0.9975 & 38.6 & in & 20 & 1.0287 & 1.0287 & 1.0310 & 34.4 & in & 40 & 1.0322 & 1.0331 & 1.0362 & 42.8 & \textbf{lo} \\
+1 & 1.0646 & 1.0658 & 1.0664 & 19.2 & \textbf{lo} & 21 & 1.0100 & 1.0095 & 1.0109 & 22.1 & in & 41 & 1.0198 & 1.0200 & 1.0225 & 34.0 & in \\
+2 & 0.9853 & 0.9841 & 0.9856 & 25.0 & in & 22 & 1.0132 & 1.0130 & 1.0158 & 38.5 & in & 42 & 0.9969 & 0.9964 & 0.9981 & 25.2 & in \\
+3 & 0.9809 & 0.9790 & 0.9820 & 45.5 & in & 23 & 0.9969 & 0.9973 & 0.9986 & 21.8 & in & 43 & 0.9862 & 0.9888 & 0.9901 & 20.8 & \textbf{lo} \\
+4 & 1.0096 & 1.0083 & 1.0116 & 44.3 & in & 24 & 1.0009 & 0.9993 & 1.0035 & 61.2 & in & 44 & 1.0401 & 1.0401 & 1.0409 & 21.1 & in \\
+5 & 1.0181 & 1.0162 & 1.0178 & 29.8 & in & 25 & 0.9759 & 0.9746 & 0.9761 & 25.2 & in & 45 & 0.9818 & 0.9829 & 0.9866 & 46.9 & \textbf{lo} \\
+6 & 1.0765 & 1.0761 & 1.0762 & 13.9 & in & 26 & 1.0926 & 1.0921 & 1.0927 & 20.3 & in & 46 & 0.9826 & 0.9829 & 0.9854 & 36.0 & in \\
+7 & 1.0460 & 1.0483 & 1.0486 & 16.2 & \textbf{lo} & 27 & 1.0257 & 1.0268 & 1.0299 & 40.9 & \textbf{lo} & 47 & 0.9512 & 0.9521 & 0.9525 & 12.7 & \textbf{lo} \\
+8 & 1.0435 & 1.0446 & 1.0458 & 22.1 & \textbf{lo} & 28 & 1.0615 & 1.0617 & 1.0624 & 17.0 & in & 48 & 0.9920 & 0.9913 & 0.9943 & 48.0 & in \\
+9 & 1.0812 & 1.0809 & 1.0818 & 24.1 & in & 29 & 1.0111 & 1.0081 & 1.0110 & 39.9 & in & 49 & 1.0092 & 1.0093 & 1.0116 & 33.5 & in \\
+10 & 0.9813 & 0.9814 & 0.9826 & 21.3 & in & 30 & 1.0096 & 1.0067 & 1.0102 & 47.2 & in & 50 & 1.0639 & 1.0646 & 1.0655 & 20.6 & \textbf{lo} \\
+11 & 1.0009 & 1.0004 & 1.0046 & 55.3 & in & 31 & 0.9942 & 0.9931 & 0.9963 & 44.4 & in & 51 & 0.9983 & 0.9981 & 1.0015 & 45.0 & in \\
+12 & 0.9912 & 0.9901 & 0.9916 & 26.4 & in & 32 & 1.0326 & 1.0344 & 1.0357 & 22.4 & \textbf{lo} & 52 & 0.9812 & 0.9792 & 0.9819 & 43.1 & in \\
+13 & 1.0588 & 1.0597 & 1.0603 & 17.4 & \textbf{lo} & 33 & 1.0101 & 1.0103 & 1.0132 & 39.6 & in & 53 & 0.9696 & 0.9680 & 0.9689 & 19.0 & \textbf{hi} \\
+14 & 1.0407 & 1.0406 & 1.0440 & 48.8 & in & 34 & 0.9589 & 0.9605 & 0.9624 & 27.9 & \textbf{lo} & 54 & 1.0277 & 1.0267 & 1.0288 & 30.4 & in \\
+15 & 0.9852 & 0.9843 & 0.9864 & 29.3 & in & 35 & 1.0829 & 1.0812 & 1.0821 & 27.2 & in & 55 & 1.0151 & 1.0166 & 1.0187 & 32.0 & \textbf{lo} \\
+16 & 1.0031 & 1.0048 & 1.0066 & 25.6 & \textbf{lo} & 36 & 1.0468 & 1.0469 & 1.0487 & 28.3 & in & 56 & 1.0027 & 1.0052 & 1.0067 & 23.9 & \textbf{lo} \\
+17 & 1.0670 & 1.0664 & 1.0657 & 4.7 & \textbf{hi} & 37 & 1.0207 & 1.0220 & 1.0230 & 20.2 & \textbf{lo} & 57 & 0.9698 & 0.9697 & 0.9729 & 43.8 & in \\
+18 & 1.0087 & 1.0061 & 1.0074 & 23.2 & \textbf{hi} & 38 & 1.0432 & 1.0449 & 1.0470 & 34.2 & \textbf{lo} & 58 & 0.9662 & 0.9641 & 0.9653 & 21.0 & \textbf{hi} \\
+19 & 1.0208 & 1.0196 & 1.0222 & 41.3 & in & 39 & 1.0588 & 1.0582 & 1.0591 & 20.4 & in & 59 & 1.0407 & 1.0405 & 1.0414 & 18.7 & in \\
+\bottomrule
+\end{tabular}}
+\expandafter\def\csname tab@dual\endcsname{%
+\begin{tabular}{@{}llrrrrc@{}}
+\toprule
+Study & Model & $\widehat L\pm$ SE (bps) & $\widehat U\pm$ SE (bps) & $\widehat U-\widehat L$ & 95\% width & PINN in \\
+\midrule
+Standard & 2D BS & 1.022079\,\ensuremath{\pm}\,2.57 & 1.023052\,\ensuremath{\pm}\,1.24 & 9.7 & 17.2 & yes \\
+ & 4D Heston+HW & 1.026451\,\ensuremath{\pm}\,3.27 & 1.027242\,\ensuremath{\pm}\,1.42 & 7.9 & 17.1 & yes \\
+ & 5D Heston+HW+CIR & 1.023602\,\ensuremath{\pm}\,3.22 & 1.024652\,\ensuremath{\pm}\,1.75 & 10.5 & 20.2 & yes \\
+\addlinespace
+High precision & 2D BS & 1.021863\,\ensuremath{\pm}\,0.81 & 1.023012\,\ensuremath{\pm}\,0.95 & 11.5 & 14.9 & yes \\
+ & 4D Heston+HW & 1.026274\,\ensuremath{\pm}\,1.03 & 1.027246\,\ensuremath{\pm}\,1.27 & 9.7 & 14.2 & yes \\
+ & 5D Heston+HW+CIR & 1.023112\,\ensuremath{\pm}\,1.02 & 1.024665\,\ensuremath{\pm}\,1.27 & 15.5 & 20.0 & yes \\
+\bottomrule
+\end{tabular}}
+\expandafter\def\csname tab@fd\endcsname{%
+\begin{tabular}{@{}lrrrlr@{}}
+\toprule
+Grid ($n_w\times n_a\times n_\tau$) & Price & Step (bps) & Order & Kink $w=G$ & Time (s) \\
+\midrule
+$41\times14\times10$ & 1.0217571 & -- & -- & half cell & 0.06 \\
+$81\times26\times20$ & 1.0219294 & 1.723 & -- & half cell & 0.15 \\
+$161\times51\times40$ & 1.0221232 & 1.938 & \ensuremath{-}0.17 & on node & 0.50 \\
+$321\times101\times80$ & 1.0221360 & 0.128 & 3.92 & on node & 3.03 \\
+$641\times201\times160$ & 1.0221393 & 0.034 & 1.93 & on node & 53.08 \\
+\bottomrule
+\end{tabular}}
+\expandafter\def\csname tab@fdiso\endcsname{%
+\begin{tabular}{@{}lllr@{}}
+\toprule
+Axis & Levels & Price minus finest level (bps) & Last step (bps) \\
+\midrule
+$n_w$ & 81, 161, 321, 641 & \ensuremath{-}0.663, \ensuremath{-}0.136, \ensuremath{-}0.029 & 0.0287 \\
+$n_\tau$ & 10, 20, 40, 80, 160 & \ensuremath{-}0.447, \ensuremath{-}0.110, \ensuremath{-}0.026, \ensuremath{-}0.0053 & 0.0053 \\
+$n_a$ & 26, 51, 101, 201 & \ensuremath{-}1.361, \ensuremath{-}0.0011, \ensuremath{-}0.0009 & 0.0009 \\
+$n_\gamma$ & 11, 21, 51, 101, 201 & \ensuremath{-}1.149, \ensuremath{-}0.656, \ensuremath{-}0.126, \ensuremath{-}0.035 & 0.0353 \\
+\bottomrule
+\end{tabular}}
+\expandafter\def\csname tab@fees\endcsname{%
+\begin{tabular}{@{}rrrrrrrrr@{}}
+\toprule
+$g$ & $x_0$ & $\alpha^*$ (bp) & $V_\alpha$ & MC price at $\alpha^*$ $\pm$ SE (bps) & $\widehat\epsilon$ (bps) & $z$ & $\Delta\alpha$ (bp) & Iter. \\
+\midrule
+0.06 & 60 & 193.7 & \ensuremath{-}4.516 & 0.99827\,\ensuremath{\pm}\,3.2 & \ensuremath{-}17.3 & \ensuremath{-}5.4 & \ensuremath{-}3.84 & 4 \\
+0.06 & 65 & 193.8 & \ensuremath{-}4.530 & 0.99868\,\ensuremath{\pm}\,3.1 & \ensuremath{-}13.2 & \ensuremath{-}4.2 & \ensuremath{-}2.90 & 4 \\
+0.06 & 70 & 191.7 & \ensuremath{-}4.472 & 0.99880\,\ensuremath{\pm}\,3.1 & \ensuremath{-}12.0 & \ensuremath{-}3.9 & \ensuremath{-}2.67 & 4 \\
+0.08 & 60 & 203.0 & \ensuremath{-}3.623 & 0.99929\,\ensuremath{\pm}\,3.0 & \ensuremath{-}7.1 & \ensuremath{-}2.3 & \ensuremath{-}1.96 & 5 \\
+0.08 & 65 & 202.9 & \ensuremath{-}3.708 & 0.99910\,\ensuremath{\pm}\,3.0 & \ensuremath{-}9.0 & \ensuremath{-}3.0 & \ensuremath{-}2.42 & 5 \\
+0.08 & 70 & 200.2 & \ensuremath{-}4.027 & 0.99984\,\ensuremath{\pm}\,3.0 & \ensuremath{-}1.6 & \ensuremath{-}0.5 & \ensuremath{-}0.40 & 5 \\
+0.10 & 60 & 217.2 & \ensuremath{-}2.507 & 0.99923\,\ensuremath{\pm}\,2.9 & \ensuremath{-}7.7 & \ensuremath{-}2.7 & \ensuremath{-}3.07 & 5 \\
+0.10 & 65 & 216.8 & \ensuremath{-}2.509 & 0.99932\,\ensuremath{\pm}\,2.9 & \ensuremath{-}6.8 & \ensuremath{-}2.4 & \ensuremath{-}2.73 & 5 \\
+0.10 & 70 & 212.4 & \ensuremath{-}2.766 & 1.00006\,\ensuremath{\pm}\,2.8 & \ensuremath{+}0.6 & \ensuremath{+}0.2 & \ensuremath{+}0.23 & 4 \\
+0.12 & 60 & 239.2 & \ensuremath{-}2.000 & 0.99904\,\ensuremath{\pm}\,2.8 & \ensuremath{-}9.6 & \ensuremath{-}3.4 & \ensuremath{-}4.78 & 5 \\
+0.12 & 65 & 238.6 & \ensuremath{-}1.972 & 0.99884\,\ensuremath{\pm}\,2.7 & \ensuremath{-}11.6 & \ensuremath{-}4.2 & \ensuremath{-}5.87 & 5 \\
+0.12 & 70 & 232.8 & \ensuremath{-}1.976 & 1.00007\,\ensuremath{\pm}\,2.7 & \ensuremath{+}0.7 & \ensuremath{+}0.3 & \ensuremath{+}0.36 & 5 \\
+\bottomrule
+\end{tabular}}
+\expandafter\def\csname tab@frozen\endcsname{%
+\begin{tabular}{@{}lrrrrr@{}}
+\toprule
+Seed & Value, DP off & Value, DP on & Paired lift (bps) & PINN$-$value, off & PINN$-$value, on \\
+\midrule
+2026 & 1.122728 & 1.127264 & \ensuremath{+}45.35\,\ensuremath{\pm}\,0.33 & \ensuremath{+}128.4 & \ensuremath{+}83.1 \\
+2027 & 1.123797 & 1.127690 & \ensuremath{+}38.93\,\ensuremath{\pm}\,0.42 & \ensuremath{+}39.6 & \ensuremath{+}0.7 \\
+2028 & 1.123934 & 1.128065 & \ensuremath{+}41.31\,\ensuremath{\pm}\,0.59 & \ensuremath{+}89.9 & \ensuremath{+}48.6 \\
+\bottomrule
+\end{tabular}}
+\expandafter\def\csname tab@headline\endcsname{%
+\begin{tabular}{@{}lll@{}}
+\toprule
+Quantity & Result & Reading \\
+\midrule
+2D FD reference, Richardson sensitivity at inception & \ensuremath{-}0.173 bps & sensitivity, not a bound \\
+2D PINN against fine-grid FD, three seeds & 0.50--6.38 bps & inception error \\
+Plain 95\% sampling intervals, 2D / 4D / 5D & 17.2 / 17.1 / 20.2 bps & seed 2026 inside; seed 2028 outside \\
+Same, high-precision study & 14.9 / 14.2 / 20.0 bps & sampling error only \\
+Ratchet policy lift from depleted-account DP & \ensuremath{+}38.9 to \ensuremath{+}45.4 bps & paired, 3/3 seeds \\
+Ratchet 95\% intervals, three seeds & 52.0--64.5 bps & 3/3 inside \\
+Ratchet dominance violations on the full grid & 268 of 6{,}588 & worst \ensuremath{-}69.6 bps; open \\
+PINO v4 RMSE against own-policy value & 13.7 bps & 9/60 significant breaches; open \\
+PINO v4 mean 95\% interval width, 60 contracts & 30.4 bps & 39/60 inside \\
+Four-leg $\Gamma$ hedge, RMSE at 0 bps cost (4D) & 85.8 $\to$ 33.1 bps & improves \\
+Four-leg $\Gamma$ hedge, RMSE at 10 bps cost (4D) & 104.2 $\to$ 142.7 bps & ranking reverses \\
+Shape validation, 9 checkpoints & 107--118 of 118 fail & all checkpoints fail; open \\
+\bottomrule
+\end{tabular}}
+\expandafter\def\csname tab@hedge\endcsname{%
+\begin{tabular}{@{}lrlrrrr rrrrr@{}}
+\toprule
+& & & & & & & \multicolumn{5}{c}{Mean discounted cost by leg (bps)} \\
+\cmidrule(l){8-12}
+Case & TC & Strategy & RMSE & Mean & SD & CVaR$_{99}$ & Eq. & Bond & VarS & Opt. & Total \\
+\midrule
+4D, mortality off & 0 & DVR & 85.8 & \ensuremath{+}5.2 & 85.6 & 260.0 & 0.0 & 0.0 & 0.0 & 0.0 & 0.0 \\
+ & 0 & DVR+$\Gamma$ & 33.1 & \ensuremath{+}5.3 & 32.7 & 71.9 & 0.0 & 0.0 & 0.0 & 0.0 & 0.0 \\
+ & 10 & DVR & 104.2 & \ensuremath{-}51.4 & 90.6 & 355.7 & 35.1 & 6.1 & 15.1 & 0.0 & 56.3 \\
+ & 10 & DVR+$\Gamma$ & 142.7 & \ensuremath{-}127.2 & 64.7 & 361.8 & 36.3 & 6.0 & 12.7 & 77.1 & 132.2 \\
+\addlinespace
+5D, expected hazard & 0 & DVR & 90.1 & \ensuremath{+}14.0 & 89.0 & 264.9 & 0.0 & 0.0 & 0.0 & 0.0 & 0.0 \\
+ & 0 & DVR+$\Gamma$ & 38.8 & \ensuremath{+}14.2 & 36.1 & 81.7 & 0.0 & 0.0 & 0.0 & 0.0 & 0.0 \\
+ & 10 & DVR & 104.9 & \ensuremath{-}43.7 & 95.4 & 365.4 & 35.8 & 5.7 & 15.9 & 0.0 & 57.4 \\
+ & 10 & DVR+$\Gamma$ & 141.7 & \ensuremath{-}121.2 & 73.3 & 377.3 & 37.2 & 5.7 & 13.5 & 78.7 & 135.1 \\
+\addlinespace
+4D, Gompertz & 0 & DVR & 83.0 & \ensuremath{+}9.5 & 82.5 & 258.4 & 0.0 & 0.0 & 0.0 & 0.0 & 0.0 \\
+ & 0 & DVR+$\Gamma$ & 31.7 & \ensuremath{+}9.6 & 30.2 & 67.7 & 0.0 & 0.0 & 0.0 & 0.0 & 0.0 \\
+ & 10 & DVR & 97.3 & \ensuremath{-}40.1 & 88.6 & 342.7 & 34.7 & 5.5 & 9.2 & 0.0 & 49.4 \\
+ & 10 & DVR+$\Gamma$ & 132.4 & \ensuremath{-}113.2 & 68.7 & 342.5 & 35.9 & 5.5 & 6.6 & 74.6 & 122.6 \\
+\bottomrule
+\end{tabular}}
+\expandafter\def\csname tab@ifrs\endcsname{%
+\begin{tabular}{@{}lrrrrrr@{}}
+\toprule
+Block and RA basis & Premium & BEL & RA & CSM & Loss & Profitable/onerous groups \\
+\midrule
+In force, non-financial & 104{,}091 & 100{,}151 & 90.69 & 3{,}849.2 & 0.0 & 9/0 \\
+In force, market proxy & 104{,}091 & 100{,}151 & 3{,}860.46 & 401.5 & 322.0 & 5/4 \\
+New business, non-financial & 105{,}000 & 96{,}484 & 110.08 & 8{,}406.1 & 0.0 & 6/0 \\
+New business, market proxy & 105{,}000 & 96{,}484 & 6{,}961.09 & 1{,}555.1 & 0.0 & 6/0 \\
+\bottomrule
+\end{tabular}}
+\expandafter\def\csname tab@manifest\endcsname{%
+\begin{tabular}{@{}ll@{}}
+\toprule
+Field & Recorded value \\
+\midrule
+Git head (short) & \texttt{1512485bc8e4}, working tree modified \\
+Python / PyTorch / CUDA & 3.13.5 / 2.11.0+cu128 / 12.8 \\
+NumPy / \texttt{fltorch} & 2.3.2 / 0.4.1 \\
+GPU & NVIDIA GeForce RTX 2080 \\
+Extended-module run (UTC) & 2026-12-29 17:41 \\
+Dual-bound run (UTC) & 2026-12-29 17:10 \\
+PINO v4 evaluation (UTC) & 2026-12-29 17:13 \\
+Gap-tightening run (UTC) & 2026-12-29 17:10 \\
+Hashed checkpoints & 24 files, SHA-256 \\
+PINO v4 checkpoint & \texttt{b93b2b6b63f109d8}\ldots \\
+\bottomrule
+\end{tabular}}
+\expandafter\def\csname tab@params\endcsname{%
+\begin{tabular}{@{}llll@{}}
+\toprule
+Block & Symbols & Values & Used in \\
+\midrule
+Contract & $T,M,g,\alpha,\kappa$ & 10, 10, 0.1, 0.015, 0.1 & all \\
+Black--Scholes & $r,\sigma$ & 0.03, 0.2 & 2D \\
+Heston & $v_0,\kappa_v,\theta_v,\xi$ & 0.04, 2, 0.04, 0.3 & 4D, 5D, 10D \\
+Hull--White (constant $\theta_r$) & $r_0,\kappa_r,\theta_r,\sigma_r$ & 0.03, 0.5, 0.03, 0.015 & 4D, 5D, 10D \\
+Correlation & $\rho_{Sv},\rho_{Sr},\rho_{vr}$ & \ensuremath{-}0.7, 0.2, 0 & 4D, 5D, 10D \\
+CIR mortality & $\bar\mu_0,b_\mu,\kappa_\mu,\sigma_\mu$ & 0.008, 0.085, 0.5, 0.02 & 5D \\
+State domain & $w,a,v,r,\mu$ & [0, 4], [0, 1], [0.005, 0.25], [\ensuremath{-}0.02, 0.12], [0.001, 0.06] & PDE, PINN \\
+PINO parameter box & $\alpha,g,\kappa,x_0,\rho_{Sv}$ & [0.005, 0.03], [0.05, 0.15], [0.05, 0.2], [55, 75], [\ensuremath{-}0.85, \ensuremath{-}0.3] & 10D \\
+\bottomrule
+\end{tabular}}
+\expandafter\def\csname tab@parity\endcsname{%
+\begin{tabular}{@{}lrrrrrrr@{}}
+\toprule
+Regime & Hybrid RMSE & Max & Mean bias & Pure RMSE & MC SE & Uplift $>2$SE & Twin RMSE \\
+\midrule
+Base & 7.7 & 13.3 & \ensuremath{+}1.4 & 31.9 & 7.7 & 19/35 & 7.3 \\
+High vol-of-vol & 23.2 & 58.3 & \ensuremath{-}14.3 & 42.4 & 7.4 & 28/35 & 24.1 \\
+Slow variance reversion & 16.6 & 44.9 & \ensuremath{-}4.6 & 37.0 & 9.4 & 22/35 & 16.1 \\
+High rate volatility & 9.9 & 21.7 & \ensuremath{+}1.4 & 98.5 & 7.9 & 19/35 & 8.1 \\
+Negative equity-rate correlation & 6.3 & 15.4 & \ensuremath{-}1.0 & 31.5 & 7.8 & 25/35 & 6.2 \\
+\bottomrule
+\end{tabular}}
+\expandafter\def\csname tab@pilot\endcsname{%
+\begin{tabular}{@{}lrrrrrlrr@{}}
+\toprule
+& \multicolumn{3}{c}{Worst $\Gamma$} & \multicolumn{2}{c}{Failing slices} & \multicolumn{3}{c}{Accuracy (bps)} \\
+\cmidrule(lr){2-4}\cmidrule(lr){5-6}\cmidrule(l){7-9}
+Run & Ref. & Pilot & Ratio & Ref. & Pilot & Metric & Ref. & Pilot \\
+\midrule
+2D, 2026 & \ensuremath{-}19.82 & \ensuremath{-}1.16 & 17.1$\times$ & 108 & 80 & 2D med.\ surface & 5.8 & 14.3 \\
+4D, 2026 & \ensuremath{-}4.01 & \ensuremath{-}0.36 & 11.1$\times$ & 117 & 85 & PINN$-$OOS & \ensuremath{+}2.9 & \ensuremath{+}21.4 \\
+5D, 2026 & \ensuremath{-}8.98 & \ensuremath{-}0.71 & 12.7$\times$ & 116 & 108 & PINN$-$OOS & \ensuremath{+}9.8 & \ensuremath{+}36.9 \\
+5D, 2028 & \ensuremath{-}5.10 & \ensuremath{-}0.31 & 16.3$\times$ & 117 & 97 & PINN$-$OOS & \ensuremath{-}15.6 & \ensuremath{+}3.4 \\
+\bottomrule
+\end{tabular}}
+\expandafter\def\csname tab@pino\endcsname{%
+\begin{tabular}{@{}l rrrrrr rrrrr@{}}
+\toprule
+& \multicolumn{6}{c}{Against LSM policy value (bps)} & \multicolumn{5}{c}{Against v4 own-policy value (bps)} \\
+\cmidrule(lr){2-7}\cmidrule(l){8-12}
+Version & RMSE & Med. & Bias & SD & Max & $<\!-2$SE & Mean & MAE & RMSE & $<\!-2$SE & Bonf. \\
+\midrule
+v2, FiLM + Adam & 40.9 & 31.3 & \ensuremath{+}31.2 & 26.7 & 86.9 & 5 & \ensuremath{+}6.1 & 18.6 & 22.1 & 17 & 13 \\
+v3, v2 + CG polish & 36.3 & 28.6 & \ensuremath{+}9.9 & 35.2 & 98.8 & 16 & \ensuremath{-}15.1 & 26.1 & 35.3 & 35 & 29 \\
+v4, FP64 LM & 32.8 & 28.5 & \ensuremath{+}28.1 & 17.2 & 74.2 & 0 & \ensuremath{+}3.1 & 11.3 & 13.7 & 15 & 9 \\
+\bottomrule
+\end{tabular}}
+\expandafter\def\csname tab@plain\endcsname{%
+\begin{tabular}{@{}llrrrrrrc@{}}
+\toprule
+Model & Seed & PINN price & OOS value $\pm$ SE (bps) & PINN$-$OOS & $z$ & PDE RMSE & 2D med. & In CI \\
+\midrule
+2D BS & 2026 & 1.02207 & 1.02208\,\ensuremath{\pm}\,2.6 & \ensuremath{-}0.1 & \ensuremath{-}0.0 & \ensuremath{1.11\times10^{-3}} & 5.8 & yes \\
+ & 2027 & 1.02237 & 1.02215\,\ensuremath{\pm}\,2.5 & \ensuremath{+}2.2 & \ensuremath{+}0.9 & \ensuremath{7.71\times10^{-4}} & 4.7 & yes \\
+ & 2028 & 1.02148 & 1.02181\,\ensuremath{\pm}\,2.5 & \ensuremath{-}3.3 & \ensuremath{-}1.3 & \ensuremath{7.98\times10^{-4}} & 2.7 & no \\
+ & \emph{mean} & 1.02198 & 1.02201 &  &  & \ensuremath{8.92\times10^{-4}} & 4.4 &  \\
+& \emph{std (bps)} & 4.5 & 1.8 &  &  &  &  &  \\
+\addlinespace
+4D Heston+HW & 2026 & 1.02674 & 1.02645\,\ensuremath{\pm}\,3.3 & \ensuremath{+}2.9 & \ensuremath{+}0.9 & \ensuremath{1.94\times10^{-3}} & -- & yes \\
+ & 2027 & 1.02596 & 1.02616\,\ensuremath{\pm}\,3.3 & \ensuremath{-}1.9 & \ensuremath{-}0.6 & \ensuremath{2.11\times10^{-3}} & -- & yes \\
+ & 2028 & 1.02775 & 1.02570\,\ensuremath{\pm}\,3.4 & \ensuremath{+}20.6 & \ensuremath{+}6.1 & \ensuremath{2.53\times10^{-3}} & -- & no \\
+ & \emph{mean} & 1.02682 & 1.02610 &  &  & \ensuremath{2.19\times10^{-3}} & -- &  \\
+& \emph{std (bps)} & 9.0 & 3.8 &  &  &  &  &  \\
+\addlinespace
+5D Heston+HW+CIR & 2026 & 1.02458 & 1.02360\,\ensuremath{\pm}\,3.2 & \ensuremath{+}9.8 & \ensuremath{+}3.0 & \ensuremath{2.36\times10^{-3}} & -- & yes \\
+ & 2027 & 1.02462 & 1.02347\,\ensuremath{\pm}\,3.1 & \ensuremath{+}11.5 & \ensuremath{+}3.7 & \ensuremath{2.24\times10^{-3}} & -- & yes \\
+ & 2028 & 1.02166 & 1.02321\,\ensuremath{\pm}\,3.0 & \ensuremath{-}15.6 & \ensuremath{-}5.2 & \ensuremath{2.14\times10^{-3}} & -- & no \\
+ & \emph{mean} & 1.02362 & 1.02343 &  &  & \ensuremath{2.25\times10^{-3}} & -- &  \\
+& \emph{std (bps)} & 17.0 & 2.0 &  &  &  &  &  \\
+\bottomrule
+\end{tabular}}
+\expandafter\def\csname tab@rbefore\endcsname{%
+\begin{tabular}{@{}lrr@{}}
+\toprule
+Quantity (three seeds, mean $\pm$ std) & Before DP & After DP and retraining \\
+\midrule
+2D ratchet $|$PINN$-$FD$|$ (bps) & 36.6\,\ensuremath{\pm}\,20.0 & 10.6\,\ensuremath{\pm}\,3.8 \\
+4D ratchet PINN price (std in bps) & 1.13208\,\ensuremath{\pm}\,39.7 & 1.13071\,\ensuremath{\pm}\,14.3 \\
+4D own-policy OOS value (std in bps) & 1.12362\,\ensuremath{\pm}\,5.5 & 1.12764\,\ensuremath{\pm}\,2.5 \\
+4D value of the 2D-FD policy (std in bps) & 1.12658\,\ensuremath{\pm}\,1.0 & 1.12637\,\ensuremath{\pm}\,3.1 \\
+Own policy minus 2D-FD policy (bps) & \ensuremath{-}29.7 & \ensuremath{+}12.7 \\
+PINN minus own-policy value (bps) & \ensuremath{+}84.7\,\ensuremath{\pm}\,45.2 & \ensuremath{+}30.7\,\ensuremath{\pm}\,11.8 \\
+Option value, own-policy OOS (bps) & \ensuremath{+}1000.0\,\ensuremath{\pm}\,8.2 & \ensuremath{+}1036.2\,\ensuremath{\pm}\,1.7 \\
+Seeds with a dual interval / PINN inside & 1 / 0 & 3 / 3 \\
+95\% interval width (bps), by seed & 123.7 / -- / -- & 64.5 / 52.0 / 60.0 \\
+$V_R<V_P$ on the 61-point slice, by seed & 12 / 6 / 7 & 1 / 0 / 4 \\
+Worst slice violation (bps) & \ensuremath{-}44.6 & \ensuremath{-}12.2 \\
+$V_R<V_P$ on the 2{,}196-point grid, by seed & not measured & 93 / 48 / 127 \\
+Worst grid violation (bps), by seed & not measured & \ensuremath{-}33.5 / \ensuremath{-}38.8 / \ensuremath{-}69.6 \\
+\bottomrule
+\end{tabular}}
+\expandafter\def\csname tab@rdual\endcsname{%
+\begin{tabular}{@{}lrrrrrr@{}}
+\toprule
+Seed & PINN & $\widehat L\pm$ SE (bps) & $\widehat U\pm$ SE (bps) & 95\% interval & Width & Option bracket (bps) \\
+\midrule
+2026 & 1.13156 & 1.12782\,\ensuremath{\pm}\,2.3 & 1.13218\,\ensuremath{\pm}\,8.4 & [1.12737, 1.13382] & 64.5 & [\ensuremath{+}1020.4, \ensuremath{+}1099.9] \\
+2027 & 1.12905 & 1.12735\,\ensuremath{\pm}\,2.3 & 1.13092\,\ensuremath{\pm}\,6.0 & [1.12690, 1.13210] & 52.0 & [\ensuremath{+}1016.5, \ensuremath{+}1084.4] \\
+2028 & 1.13150 & 1.12774\,\ensuremath{\pm}\,2.3 & 1.13192\,\ensuremath{\pm}\,7.0 & [1.12729, 1.13329] & 60.0 & [\ensuremath{+}1014.7, \ensuremath{+}1095.4] \\
+\bottomrule
+\end{tabular}}
+\expandafter\def\csname tab@s2\endcsname{%
+\begin{tabular}{@{}lrrrr@{}}
+\toprule
+Estimator & Scenarios & VaR$_{99.5}$ & SE & ES$_{99.5}$ \\
+\midrule
+Instantaneous stress, 32$\times$ QMC+IS (pooled) & $32\times32{,}768$ & 24{,}205 & 70.6 & 28{,}993 \\
+Instantaneous stress, 32$\times$ plain MC (pooled) & $32\times32{,}768$ & 24{,}345 & 364.6 & 28{,}874 \\
+One-year forward BOF, plain MC & 50{,}000 & 26{,}501 & 355.3 & 31{,}435 \\
+\bottomrule
+\end{tabular}}
+\expandafter\def\csname tab@sens\endcsname{%
+\begin{tabular}{@{}lrrr@{}}
+\toprule
+Model & State grid & Action grid ($41\to81$) & Substeps ($24\to48$, unpaired SE) \\
+\midrule
+2D BS & \ensuremath{-}3.48\,\ensuremath{\pm}\,0.62 & \ensuremath{+}0.77\,\ensuremath{\pm}\,0.08 & \ensuremath{+}0.17\,\ensuremath{\pm}\,3.15 \\
+4D Heston+HW & \ensuremath{-}2.46\,\ensuremath{\pm}\,0.43 & \ensuremath{+}0.58\,\ensuremath{\pm}\,0.06 & \ensuremath{+}2.11\,\ensuremath{\pm}\,4.23 \\
+5D Heston+HW+CIR & \ensuremath{-}1.72\,\ensuremath{\pm}\,0.46 & \ensuremath{+}0.62\,\ensuremath{\pm}\,0.07 & \ensuremath{+}0.56\,\ensuremath{\pm}\,4.37 \\
+4D ratchet & \ensuremath{-}8.53\,\ensuremath{\pm}\,1.79 & \ensuremath{+}0.05\,\ensuremath{\pm}\,0.02 & \ensuremath{-}5.06\,\ensuremath{\pm}\,14.73 \\
+\bottomrule
+\end{tabular}}
+\expandafter\def\csname tab@sr\endcsname{%
+\begin{tabular}{@{}llrrrrrrrrr@{}}
+\toprule
+& & & \multicolumn{2}{c}{$\Delta$} & \multicolumn{2}{c}{$\Gamma$} & \multicolumn{2}{c}{$V_a$} & \multicolumn{2}{c}{Failing slices} \\
+\cmidrule(lr){4-5}\cmidrule(lr){6-7}\cmidrule(lr){8-9}\cmidrule(l){10-11}
+Model & Seed & Max PDE RMS & viol.\,\% & worst & viol.\,\% & worst & viol.\,\% & worst & 99\% & strict \\
+\midrule
+2D BS & 2026 & \ensuremath{2.48\times10^{-3}} & 4.9 & \ensuremath{-}0.072 & 7.8 & \ensuremath{-}24.11 & 2.9 & \ensuremath{-}0.048 & 108/118 & 108/118 \\
+ & 2027 & \ensuremath{2.10\times10^{-3}} & 5.8 & \ensuremath{-}0.048 & 13.0 & \ensuremath{-}3.66 & 2.2 & \ensuremath{-}0.011 & 108/118 & 108/118 \\
+ & 2028 & \ensuremath{1.51\times10^{-3}} & 6.4 & \ensuremath{-}0.035 & 10.4 & \ensuremath{-}2.05 & 2.5 & \ensuremath{-}0.029 & 107/118 & 108/118 \\
+4D Heston+HW & 2026 & \ensuremath{2.52\times10^{-3}} & 3.8 & \ensuremath{-}0.083 & 7.8 & \ensuremath{-}6.27 & 1.7 & \ensuremath{-}0.052 & 115/118 & 118/118 \\
+ & 2027 & \ensuremath{3.47\times10^{-3}} & 3.8 & \ensuremath{-}0.111 & 8.6 & \ensuremath{-}7.67 & 1.8 & \ensuremath{-}0.023 & 118/118 & 118/118 \\
+ & 2028 & \ensuremath{3.10\times10^{-3}} & 4.4 & \ensuremath{-}0.074 & 7.8 & \ensuremath{-}6.08 & 1.7 & \ensuremath{-}0.081 & 113/118 & 118/118 \\
+5D Heston+HW+CIR & 2026 & \ensuremath{3.49\times10^{-3}} & 3.4 & \ensuremath{-}0.074 & 8.5 & \ensuremath{-}8.56 & 0.9 & \ensuremath{-}0.024 & 118/118 & 118/118 \\
+ & 2027 & \ensuremath{2.50\times10^{-3}} & 3.4 & \ensuremath{-}0.095 & 8.9 & \ensuremath{-}12.30 & 1.1 & \ensuremath{-}0.058 & 115/118 & 118/118 \\
+ & 2028 & \ensuremath{3.34\times10^{-3}} & 2.8 & \ensuremath{-}0.080 & 8.3 & \ensuremath{-}4.07 & 1.4 & \ensuremath{-}0.028 & 118/118 & 118/118 \\
+\bottomrule
+\end{tabular}}
+\makeatother

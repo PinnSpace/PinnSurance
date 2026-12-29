@@ -22,14 +22,19 @@ for:
    - Terminal payoff at horizon ``T``:
          ``max(w, a - kappa * max(a - G(a), 0))``
 
+A depleted GMWB account (``w = 0, a > 0``) has an exact value, computed by
+:class:`DepletedGMWBDP`. It replaces the networks there in the continuation, in the ``w = 0``
+boundary data and at inference. GLWB has a different entitlement recursion and does not use it.
+
 Powered by ``fltorch`` FP64 MLPs, ``forward_operator`` (single-pass forward-mode
-PDE residuals and Greeks), and two-pass ``LevenbergMarquardt`` with layerwise per-point
-Jacobians, mid-period RAD collocation refresh, and a monotonic validation guard.
+PDE residuals and Greeks), and ``LevenbergMarquardt`` with layerwise per-point Jacobians,
+RAD collocation refreshes within each period, and a monotonic validation guard.
 """
 
 from __future__ import annotations
 
 from collections.abc import Callable, Sequence
+import copy
 from dataclasses import dataclass
 import math
 from pathlib import Path
@@ -76,6 +81,8 @@ _EXACT_RMSE = 1e-5
 _TAU_MIN = 0.003
 _TAU_WEIGHT = 0.03
 _PUT_EPS = 1e-8
+_DEPLETED_TOL = 1e-7  # wealth or benefit base at or below this counts as zero
+_VAL_EVERY = 5  # LM steps between held-out evaluations
 _SQRT_2 = math.sqrt(2.0)
 _INV_SQRT_2PI = 1.0 / math.sqrt(2.0 * math.pi)
 
@@ -127,6 +134,330 @@ def _glwb_candidate_withdrawals(
     return torch.cat([cand_a, cand_b], dim=1)
 
 
+# ---------------------------------------------------- depleted-account DP
+
+
+class DepletedGMWBDP:
+    """Exact GMWB value ``Z_k(tau, a, r)`` of a depleted account (``w = 0``).
+
+    Zero wealth stays at zero, pays no death benefit and never raises the ratchet, so the
+    only state left is the benefit base ``a`` and, in 4D, the short rate ``r``. With
+    ``G = contract.g_step`` the value is piecewise linear and concave in ``a``,
+
+        ``Z(a, r) = sum_j s_j(r) * min(G, max(a - j * G, 0))``,  ``s_0 >= s_1 >= ...``
+
+    because both operations of the recursion keep that form:
+
+    * Anniversary: ``max_{0 <= g <= a} g - kappa * (g - G)^+ + C(a - g, r)`` is a
+      sup-convolution of two concave functions with kinks on the same lattice. Its slopes are
+      the slopes ``(1, 1 - kappa, 1 - kappa, ...)`` of the cash flow and those of ``C``, merged
+      in descending order. The first ``n_slopes = ceil(a_max / G)`` cover ``[0, a_max]``, also
+      when ``a_max`` ends inside the last bucket.
+    * Discounting is a positive linear operator, so it preserves the ordering of the slopes.
+
+    Rates follow the scheme of ``simulate_one_period``: exact OU steps of ``h = dt / n_sub`` and
+    left-point discounting ``I = h * sum(r_l)``. ``(I, R)`` is jointly Gaussian, hence
+
+        ``E[exp(-I) f(R)] = exp(-m_I + var_I / 2) * E[f(R~)]``, ``R~ ~ N(m_R - cov_IR, var_R)``.
+
+    For ``tau = delta + j * h`` with ``0 <= delta < h`` the simulation starts with one shorter
+    step of length ``delta``. This is exact on the substep grid and continuous in ``tau``.
+
+    ``f`` is interpolated linearly between the nodes of the rate grid and that interpolant is
+    integrated exactly. Unlike bin probabilities alone, this stays accurate when the standard
+    deviation of ``R`` falls below the grid spacing (``tau -> 0``). The Gaussian mass outside the
+    grid is assigned to the end nodes, so constants are discounted without quadrature error.
+
+    Conventions match the period networks: ``eval(k, 0, a, r)`` is the value at ``t_k^-``,
+    after the optimal withdrawal, and ``eval(k, dt, a, r)`` the one at ``t_{k-1}^+``, which is
+    also ``eval_continuation(k - 1, a, r)``. ``tau``, ``a`` and ``r`` are clamped to
+    ``[0, dt]``, ``[0, a_max]`` and the rate grid.
+    """
+
+    _DIRECT_CHUNK = 8192
+
+    def __init__(
+        self,
+        dim: int,
+        contract: GMWBContract,
+        market_params: BlackScholesParams | HestonHWParams,
+        a_max: float = 2.0,
+        mortality_age_x0: float | None = None,
+        substeps_per_year: int = 24,
+        r_low: float = -0.12,
+        r_high: float = 0.18,
+        dr: float = 0.0005,
+        device: torch.device | str | None = None,
+    ) -> None:
+        if dim not in _FACTORS:
+            raise ValueError(f"dim must be 2 or 4, got {dim}")
+        if not a_max > 0.0:
+            raise ValueError(f"a_max must be > 0, got {a_max}")
+        if substeps_per_year < 1:
+            raise ValueError(f"substeps_per_year must be >= 1, got {substeps_per_year}")
+        self.dim = int(dim)
+        self.contract = contract
+        self.market_params = market_params
+        self.a_max = float(a_max)
+        self.device = torch.device("cpu" if device is None else device)
+        if mortality_age_x0 is None and isinstance(market_params, HestonHWParams):
+            mortality_age_x0 = market_params.mortality_age_x0
+        self.mortality_age_x0 = mortality_age_x0
+
+        kappa = float(contract.surrender_penalty)
+        g_step = float(contract.g_step)
+        # Without a free amount every withdrawal is penalized and one bucket suffices.
+        self.width = g_step if g_step > 0.0 else self.a_max
+        self.n_slopes = max(1, math.ceil(self.a_max / self.width - 1e-9))
+        self.cash_slopes = self._tensor([1.0 - kappa] * self.n_slopes)
+        if g_step > 0.0:
+            self.cash_slopes[0] = 1.0
+        self.breakpoints = self.width * torch.arange(
+            self.n_slopes + 1, dtype=torch.float64, device=self.device
+        )
+
+        if self.dim == 4:
+            self._init_rate_model(substeps_per_year, r_low, r_high, dr)
+        else:
+            self.r_grid = self._tensor([float(market_params.r)])
+
+        # _cont[k] holds the slopes of C_k = Z_{k+1}(dt) and _post[k] those of Z_k(0), both on r_grid.
+        m, n_r = contract.n_periods, len(self.r_grid)
+        shape = (m + 1, n_r, self.n_slopes)
+        self._cont = torch.full(shape, torch.nan, dtype=torch.float64, device=self.device)
+        self._dcont = self._cont.clone()  # derivative in r
+        self._post = self._cont.clone()
+        self._post[m] = self.cash_slopes
+        tau = torch.full((n_r,), contract.dt, dtype=torch.float64, device=self.device)
+        for k in range(m, 0, -1):
+            self._cont[k - 1], self._dcont[k - 1] = self._propagate(k, tau, self.r_grid)
+            if k > 1:
+                self._post[k - 1], _ = self._merge(self._cont[k - 1], self._dcont[k - 1])
+        # Values at the breakpoints, for lookups that cost O(1) per row.
+        pad = torch.zeros((m + 1, n_r, 1), dtype=torch.float64, device=self.device)
+        self._cont_val = torch.cat((pad, self.width * self._cont.cumsum(2)), dim=2)
+
+    def _tensor(self, x: Any) -> Tensor:
+        return torch.as_tensor(x, dtype=torch.float64, device=self.device)
+
+    # ------------------------------------------------------------- dynamics
+
+    def _init_rate_model(self, substeps_per_year: int, r_low: float, r_high: float, dr: float) -> None:
+        p, dt = self.market_params, self.contract.dt
+        assert isinstance(p, HestonHWParams)
+        self.n_sub = max(1, int(round(substeps_per_year * dt)))
+        self.h = dt / self.n_sub
+
+        # Widen the grid when the rate can plausibly leave it before maturity.
+        horizon = self._tensor(self.contract.maturity)
+        reach = 6.0 * float(self._ou_step(horizon)[1])
+        low = min(r_low, p.theta_r - reach, p.r0 - reach)
+        high = max(r_high, p.theta_r + reach, p.r0 + reach)
+        n_low, n_high = (math.ceil(x / dr - 1e-9) for x in (r_low - low, high - r_high))
+        n = round((r_high - r_low) / dr) + n_low + n_high
+        self.dr = float(dr)
+        self.r_grid = r_low + self.dr * torch.arange(-n_low, n - n_low + 1, dtype=torch.float64, device=self.device)
+
+        # Moments of (I, R - theta) after j full steps, given R_0 = r: the mean of I is
+        # j * h * theta + B_j * (r - theta) and that of R - theta is rho^j * (r - theta).
+        rho, std = (float(x) for x in self._ou_step(self._tensor(self.h)))
+        rows = [(0.0, 1.0, 0.0, 0.0, 0.0)]
+        for _ in range(self.n_sub):
+            b, decay, var_i, var_r, cov = rows[-1]
+            # Append one step: I += h * R, then R <- rho * R + std * Z.
+            rows.append((
+                b + self.h * decay,
+                rho * decay,
+                var_i + 2.0 * self.h * cov + self.h**2 * var_r,
+                rho**2 * var_r + std**2,
+                rho * (cov + self.h * var_r),
+            ))
+        self._step_moments = self._tensor(rows)
+
+    def _ou_step(self, tau: Tensor) -> tuple[Tensor, Tensor]:
+        """Decay and standard deviation of one exact OU step of length ``tau``."""
+        p = self.market_params
+        assert isinstance(p, HestonHWParams)
+        if p.kappa_r > 1e-12:
+            var = -torch.expm1(-2.0 * p.kappa_r * tau) / (2.0 * p.kappa_r)
+            return torch.exp(-p.kappa_r * tau), p.sigma_r * var.sqrt()
+        return torch.ones_like(tau), p.sigma_r * tau.sqrt()
+
+    def rate_moments(self, tau: Any, r: Any) -> dict[str, Tensor]:
+        """Conditional moments of ``(I, R)`` over ``tau`` in ``[0, dt]`` given the rate ``r``.
+
+        Also returns the derivatives ``dm_I`` and ``dm_R`` of both means in ``r``.
+        """
+        if self.dim != 4:
+            raise ValueError("the 2D model has a constant rate")
+        tau, r = torch.broadcast_tensors(self._tensor(tau), self._tensor(r))
+        theta = float(self.market_params.theta_r)  # type: ignore[union-attr]
+        steps = torch.floor(tau / self.h + 1e-9).clamp(0, self.n_sub)
+        delta = (tau - steps * self.h).clamp(min=0.0)
+        b, decay, var_i, var_r, cov = self._step_moments[steps.long()].unbind(-1)
+        rho, std = self._ou_step(delta)
+        dm_i = delta + b * rho
+        dm_r = decay * rho
+        var = std.square()
+        return {
+            "m_I": tau * theta + dm_i * (r - theta),
+            "var_I": b.square() * var + var_i,
+            "m_R": theta + dm_r * (r - theta),
+            "var_R": decay.square() * var + var_r,
+            "cov_IR": b * decay * var + cov,
+            "dm_I": dm_i,
+            "dm_R": dm_r,
+        }
+
+    def survival(self, k: int, tau: Any) -> Tensor:
+        """Exact probability ``exp(-int lambda)`` of surviving from ``t_k - tau`` to ``t_k``."""
+        tau = self._tensor(tau)
+        if self.mortality_age_x0 is not None:
+            now, later = (float(gompertz_mortality(t, self.mortality_age_x0)) for t in (0.0, 1.0))
+            growth = math.log(later / now)  # the hazard grows exponentially
+            hazard = float(gompertz_mortality(k * self.contract.dt, self.mortality_age_x0))
+            return torch.exp(hazard * torch.expm1(-growth * tau) / growth)
+        if isinstance(self.market_params, BlackScholesParams):
+            return torch.exp(-self.market_params.mortality_rate * tau)
+        return torch.ones_like(tau)
+
+    def _propagate(self, k: int, tau: Tensor, r: Tensor) -> tuple[Tensor, Tensor]:
+        """Slopes of ``Z_k(tau, ., r)`` and their derivatives in ``r``, shape ``(N, n_slopes)``."""
+        post, survival = self._post[k], self.survival(k, tau)
+        if self.dim == 2:
+            out = (survival * torch.exp(-self.r_grid * tau))[:, None] * post
+            return out, torch.zeros_like(out)
+        q = self.rate_moments(tau, r)
+        mean, std = q["m_R"] - q["cov_IR"], q["var_R"].sqrt().clamp(min=1e-14)
+        gap = mean[:, None] - self.r_grid
+        d = gap / std[:, None]
+        cdf = 0.5 * torch.erfc(-d / _SQRT_2)
+        call = std[:, None] * _INV_SQRT_2PI * torch.exp(-0.5 * d.square()) + gap * cdf  # E[(R - x_i)^+]
+        rise = post.diff(dim=0) / self.dr
+        # E[f(R)] = f_0 + sum_i f'_i * (E[(R - x_i)^+] - E[(R - x_{i+1})^+]), and likewise its derivative.
+        expected = post[0] - call.diff(dim=1) @ rise
+        d_expected = -cdf.diff(dim=1) @ rise
+        discount = (survival * torch.exp(0.5 * q["var_I"] - q["m_I"]))[:, None]
+        slopes = discount * expected
+        return slopes, discount * q["dm_R"][:, None] * d_expected - q["dm_I"][:, None] * slopes
+
+    def _merge(self, cont: Tensor, dcont: Tensor) -> tuple[Tensor, Tensor]:
+        """Slopes after the optimal withdrawal, with the derivatives carried along."""
+        both = torch.cat((cont, self.cash_slopes.expand_as(cont)), dim=1)
+        top, order = both.sort(dim=1, descending=True, stable=True)
+        d_both = torch.cat((dcont, torch.zeros_like(dcont)), dim=1)
+        n = self.n_slopes
+        return top[:, :n], d_both.gather(1, order[:, :n])
+
+    # ----------------------------------------------------------- evaluation
+
+    def _rate_cell(self, r: Tensor) -> tuple[Tensor, Tensor]:
+        n = len(self.r_grid)
+        if n == 1:
+            return torch.zeros_like(r, dtype=torch.long), torch.zeros_like(r)
+        pos = ((r - self.r_grid[0]) / self.dr).clamp(0.0, n - 1.0)
+        i = pos.floor().clamp(max=n - 2)
+        return i.long(), pos - i
+
+    def _interp(self, table: Tensor, i: Tensor, frac: Tensor) -> Tensor:
+        """Linear interpolation in ``r`` of a table of shape ``(n_r, n_slopes)``."""
+        upper = (i + 1).clamp(max=len(self.r_grid) - 1)
+        return torch.lerp(table[i], table[upper], frac[:, None])
+
+    def _lookup(self, k: int, a: Tensor, r: Tensor) -> Tensor:
+        """Interpolate ``C_k`` between its breakpoint values, which is exact in ``a``."""
+        table = self._cont_val[k]
+        i, fr = self._rate_cell(r)
+        pos = a / self.width
+        j = pos.floor().clamp(max=self.n_slopes - 1)
+        fa, j = pos - j, j.long()
+        upper = (i + 1).clamp(max=len(self.r_grid) - 1)
+        low, high = (torch.lerp(table[n, j], table[n, j + 1], fa) for n in (i, upper))
+        return torch.lerp(low, high, fr)
+
+    def _slopes(self, k: int, tau: Tensor, r: Tensor) -> tuple[Tensor, Tensor]:
+        """Slopes and their ``r`` derivatives for flat rows of any ``tau`` in ``[0, dt]``."""
+        dt, n = self.contract.dt, len(tau)
+        slopes = torch.empty((n, self.n_slopes), dtype=torch.float64, device=self.device)
+        d_slopes = torch.empty_like(slopes)
+
+        def fill(rows: Tensor, table: Tensor, d_table: Tensor) -> None:
+            cell = self._rate_cell(r[rows])
+            slopes[rows], d_slopes[rows] = self._interp(table, *cell), self._interp(d_table, *cell)
+
+        at_end, at_start = tau <= 1e-9 * dt, tau >= (1.0 - 1e-9) * dt
+        rows = at_end.nonzero()[:, 0]
+        if len(rows) and k == self.contract.n_periods:
+            slopes[rows], d_slopes[rows] = self.cash_slopes, 0.0
+        elif len(rows):
+            # Merge after interpolating, so that this is the exact maximum over C_k(., r).
+            fill(rows, self._cont[k], self._dcont[k])
+            slopes[rows], d_slopes[rows] = self._merge(slopes[rows], d_slopes[rows])
+        rows = at_start.nonzero()[:, 0]
+        if len(rows):
+            fill(rows, self._cont[k - 1], self._dcont[k - 1])
+
+        rows = (~(at_end | at_start)).nonzero()[:, 0]
+        if len(rows):
+            times, group = tau[rows].unique(return_inverse=True)
+            if len(times) * len(self.r_grid) < len(rows):
+                # Many states share few times: tabulate each time once on the rate grid.
+                for i, t in enumerate(times):
+                    fill(rows[group == i], *self._propagate(k, t.expand_as(self.r_grid), self.r_grid))
+            else:
+                for part in rows.split(self._DIRECT_CHUNK):
+                    rate = r[part].clamp(self.r_grid[0], self.r_grid[-1])
+                    slopes[part], d_slopes[part] = self._propagate(k, tau[part], rate)
+        return slopes, d_slopes
+
+    def _flatten(self, *inputs: Any) -> tuple[list[Tensor], Callable[[Tensor], Tensor]]:
+        """Broadcast ``(..., a, r)`` to flat rows and return the map back to the input layout."""
+        *head, a, r = inputs
+        if r is None:
+            p = self.market_params
+            r = p.r0 if isinstance(p, HestonHWParams) else p.r
+        ref = next((x for x in (a, r, *head) if isinstance(x, Tensor) and x.is_floating_point()), None)
+        wide = torch.broadcast_tensors(*(self._tensor(x) for x in (*head, a, r)))
+        shape = wide[0].shape
+        flat = [x.reshape(-1) for x in wide]
+        flat[-2] = flat[-2].clamp(0.0, self.a_max)
+
+        def restore(x: Tensor) -> Tensor:
+            return x.reshape(shape) if ref is None else x.reshape(shape).to(ref)
+
+        return flat, restore
+
+    @torch.no_grad()
+    def eval_with_grads(self, k: int, tau: Any, a: Any, r: Any = None) -> dict[str, Tensor]:
+        """``Z_k(tau, a, r)`` as ``V`` with derivatives ``V_a`` and ``V_r``.
+
+        ``V_a`` is the right derivative at a kink ``a = j * G`` and the left one at ``a_max``.
+        """
+        if not 1 <= int(k) <= self.contract.n_periods:
+            raise ValueError(f"k must be in 1..{self.contract.n_periods}, got {k}")
+        (tau, a, r), restore = self._flatten(tau, a, r)
+        slopes, d_slopes = self._slopes(int(k), tau, r)
+        filled = (a[:, None] - self.breakpoints[:-1]).clamp(0.0, self.width)
+        bucket = torch.floor(a / self.width + 1e-9).long().clamp(max=self.n_slopes - 1)
+        return {
+            "V": restore((slopes * filled).sum(1)),
+            "V_a": restore(slopes.gather(1, bucket[:, None])[:, 0]),
+            "V_r": restore((d_slopes * filled).sum(1)),
+        }
+
+    def eval(self, k: int, tau: Any, a: Any, r: Any = None) -> Tensor:
+        """Value ``Z_k(tau, a, r)`` in period ``k = 1..M`` with ``tau`` in ``[0, dt]`` left."""
+        return self.eval_with_grads(k, tau, a, r)["V"]
+
+    @torch.no_grad()
+    def eval_continuation(self, k: int, a: Any, r: Any = None) -> Tensor:
+        """Value ``C_k(a, r) = Z_{k+1}(dt, a, r)`` at ``t_k^+`` for ``k = 0..M-1``."""
+        if not 0 <= int(k) < self.contract.n_periods:
+            raise ValueError(f"k must be in 0..{self.contract.n_periods - 1}, got {k}")
+        (a, r), restore = self._flatten(a, r)
+        return restore(self._lookup(int(k), a, r))
+
+
 # --------------------------------------------------------- impulse operator
 
 
@@ -148,7 +479,9 @@ def apply_ratchet_impulse_operator(
 ) -> tuple[Tensor, Tensor, Tensor]:
     """Exact anniversary ratchet step-up + optimal impulse operator (GMWB or Pro-Rata GLWB).
 
-    By default use the FD grid. Each optional refinement step performs two
+    By default use the FD grid, plus the GMWB breakpoints ``a_eff - j * G``. After a withdrawal
+    ``gamma >= w`` the value is piecewise linear with exactly these kinks, so the maximum over
+    all withdrawals that deplete the account is attained on the grid. Each optional refinement step performs two
     golden-section contractions in both adjacent cells of the grid winner.
     GLWB withdrawals extend to max(G, w) for a positive base, even above the cap.
 
@@ -194,6 +527,13 @@ def apply_ratchet_impulse_operator(
     else:
         g_step = float(contract.g_step)
         gammas = build_candidate_withdrawals(w_eff, a_eff, g_step, n_grid=n_gamma)
+        if g_step > 0.0 and a_eff.numel():
+            a_top = float(ratchet_cap) if enable_ratchet else float(a_eff.max())
+            j = torch.arange(math.ceil(a_top / g_step - 1e-9) + 1, dtype=dtype, device=w_flat.device)
+            breaks = (a_eff[:, None] - j * g_step).clamp(min=0.0)
+            # Rounding must not turn the free withdrawal G into one just beside it.
+            breaks = torch.where((breaks - g_step).abs() <= tie_tol, g_step, breaks)
+            gammas = torch.cat((gammas, torch.minimum(breaks, a_eff[:, None])), dim=1)
         surr_val = surrender_payoff(w_eff, a_eff, g_step, kappa)
         g_limit = torch.full_like(a_eff, g_step)
 
@@ -529,11 +869,13 @@ class _CollocationBatch:
     src_pde: Tensor
     w_tau: Tensor
 
+    # w = 0: a PDE residual, or exact values ``tgt_w0`` for the correction when available.
     x_w0: Tensor
-    A_w0: Tensor
-    b_w0: Tensor
-    disc_w0: Tensor
-    src_w0: Tensor
+    A_w0: Tensor | None
+    b_w0: Tensor | None
+    disc_w0: Tensor | None
+    src_w0: Tensor | None
+    tgt_w0: Tensor | None
 
     x_wmax: Tensor
     A_wmax: Tensor
@@ -544,6 +886,16 @@ class _CollocationBatch:
 
     x_zero: Tensor
     x_a0: Tensor | None
+
+
+def _snapshot(
+    net: nn.Module, opt: fl.LevenbergMarquardt
+) -> tuple[dict[str, Tensor], dict[str, Any] | None]:
+    """Copies of the network and optimizer states, the latter ``None`` if not supported."""
+    state = {name: t.detach().clone() for name, t in net.state_dict().items()}
+    if not (hasattr(opt, "state_dict") and hasattr(opt, "load_state_dict")):
+        return state, None
+    return state, copy.deepcopy(opt.state_dict())
 
 
 # --------------------------------------------------------------- main solver
@@ -573,7 +925,12 @@ class FLRatchetQVIPINN:
         dtype: torch.dtype = torch.float64,
         device: torch.device | str | None = None,
         arch: str = "modified_mlp",
+        use_depleted_dp: bool = True,
     ) -> None:
+        """``use_depleted_dp=False`` keeps the networks at ``w = 0`` for counterfactual runs.
+
+        The attribute of the same name can be changed at any time. It has no effect for GLWB.
+        """
         if dim not in _FACTORS:
             raise ValueError(f"dim must be 2 or 4, got {dim}")
         market_type = BlackScholesParams if dim == 2 else HestonHWParams
@@ -624,6 +981,14 @@ class FLRatchetQVIPINN:
         else:
             self.w_max_eff = float(self.bounds.w_max)
 
+        self.use_depleted_dp: bool = bool(use_depleted_dp)
+        self.depleted_dp: DepletedGMWBDP | None = None
+        if not self.glwb_mode:
+            self.depleted_dp = DepletedGMWBDP(
+                self.dim, self.contract, market_params, a_max=self.a_max_eff,
+                mortality_age_x0=self.mortality_age_x0, device=self.device,
+            )
+
         self.slopes: np.ndarray = asymptotic_slopes(self.contract)
         self.history: dict[str, Any] = {}
         self.last_optimizer: fl.LevenbergMarquardt | None = None
@@ -662,6 +1027,11 @@ class FLRatchetQVIPINN:
         if name == "a":
             return self.a_min_eff, self.a_max_eff
         return float(getattr(self.bounds, f"{name}_min")), float(getattr(self.bounds, f"{name}_max"))
+
+    @property
+    def _active_dp(self) -> DepletedGMWBDP | None:
+        """The depleted-account table, or ``None`` for GLWB and when it is switched off."""
+        return self.depleted_dp if self.use_depleted_dp else None
 
     @property
     def has_mortality(self) -> bool:
@@ -847,8 +1217,63 @@ class FLRatchetQVIPINN:
             cols.append(lo + (hi - lo) * u[:, idx])
         return torch.stack(cols, dim=1)
 
+    def _sample_pool(
+        self, n: int, sobol_seed: int, gen: torch.Generator, inception_fraction: float
+    ) -> tuple[Tensor, Tensor]:
+        """``n`` rows, and the leading ones among them that every RAD refresh keeps.
+
+        A share ``inception_fraction`` lies in a small box around the inception state. The strata
+        on and next to ``w = 0`` need no protection here: ``_build_collocation_batch`` adds them
+        to every pool. Reserving further low-wealth rows made short 2D fits worse.
+        """
+        n_inc = round(inception_fraction * n)
+        x = self._sample_sobol_states(n_inc, sobol_seed + 5, gen)
+        if n_inc:
+            center = [self.contract.w0, self.contract.a0_norm]
+            if self.dim == 4:
+                assert isinstance(self.market_params, HestonHWParams)
+                center += [self.market_params.v0, self.market_params.r0]
+            radius = x.new_tensor([0.15, 0.15, 0.015, 0.015][: self.dim])
+            u = torch.rand((n_inc, self.dim), generator=gen, device=self.device, dtype=self.dtype)
+            x[:n_inc, 1:] = x.new_tensor(center) + radius * (2.0 * u - 1.0)
+        low, high = x.new_tensor([self._range(name) for name in ("w", "a", *self.factors)]).T
+        x[:, 1:] = x[:, 1:].clamp(low, high)
+        return torch.cat((x, self._sample_sobol_states(n - n_inc, sobol_seed, gen))), x
+
+    def _breakpoint_states(self, u: Tensor) -> Tensor:
+        """Map uniform ``u`` to random depleted-account breakpoints ``a = j * G <= a_max``."""
+        assert self.depleted_dp is not None
+        points = self.depleted_dp.breakpoints.to(self.dtype).clamp(*self._range("a"))
+        return points[(u * len(points)).long().clamp(max=len(points) - 1)]
+
+    def _anniversary_anchors(self, n: int, sobol_seed: int, gen: torch.Generator) -> Tensor:
+        """Structural anniversary rows on the kinks of the depleted value and of the ratchet.
+
+        A quarter each: ``w = 0, a = j * G``; the neighbourhood of these points; ``w = a``; and
+        ``w = ratchet_cap`` (without a ratchet also ``w = a``).
+        """
+        x = self._sample_sobol_states(n, sobol_seed, gen)
+        x[:, 0] = 0.0
+        kind = torch.arange(n, device=self.device) % 4
+        u = torch.rand((3, n), generator=gen, device=self.device, dtype=self.dtype)
+        g_step = self.contract.g_step
+        near = kind == 1
+        point = self._breakpoint_states(u[0])
+        a = torch.where(kind == 0, point, x[:, 2])
+        a = torch.where(near, point + 0.2 * g_step * (u[1] - 0.5), a).clamp(*self._range("a"))
+        w = torch.where(near, 0.5 * g_step * u[2], torch.zeros_like(a))
+        w = torch.where(kind >= 2, a, w)
+        if self.enable_ratchet:
+            w = w.masked_fill(kind == 3, self.ratchet_cap)
+        x[:, 1], x[:, 2] = w.clamp(*self._range("w")), a
+        return x
+
     def _continuation(self, period_k: int) -> Callable[..., Tensor]:
-        """Evaluate ``V(t_k^+, w, a, *z)`` from already-trained period ``k + 1``."""
+        """Evaluate ``V(t_k^+, w, a, *z)`` from already-trained period ``k + 1``.
+
+        For a depleted GMWB account the exact value replaces the network.
+        """
+        dp = self._active_dp
         net_next = self.period_nets[str(period_k + 1)]
         dt = self.contract.dt
         w_lo, w_hi = self._range("w")
@@ -864,7 +1289,13 @@ class FLRatchetQVIPINN:
             ]
             val = net_next(tau, w_clamped, a_clamped, *z_clamped)[:, 0]
             excess = (w - w_hi).clamp(min=0.0)
-            return val + slope_next * excess
+            val = val + slope_next * excess
+            if dp is None:
+                return val
+            depleted = w <= _DEPLETED_TOL
+            exact = dp.eval_continuation(period_k, a, z[1] if self.dim == 4 else None).to(val)
+            val = torch.where(depleted, exact, val)
+            return val.masked_fill(depleted & (a <= _DEPLETED_TOL), 0.0)
 
         return eval_fn
 
@@ -879,7 +1310,11 @@ class FLRatchetQVIPINN:
         gen: torch.Generator,
         refine_steps: int = 0,
     ) -> _CollocationBatch:
-        """Assemble PDE coefficients, boundary points, and anniversary impulse targets."""
+        """Assemble PDE coefficients, boundary points, and anniversary impulse targets.
+
+        With the depleted-account table, ``max(4, len(x_term) // 8)`` structural anniversary
+        rows from :meth:`_anniversary_anchors` are appended to ``x_term``.
+        """
         net: FLRatchetPeriodNet = self.period_nets[str(period_k)]  # type: ignore[assignment]
         c = self.contract
         dt = c.dt
@@ -909,8 +1344,24 @@ class FLRatchetQVIPINN:
         else:
             x_a0 = None
 
-        A_w0, b_w0, disc_w0, lam_w0 = self._pde_coeffs(period_k, x_w0)
-        src_w0, _ = self._baseline_pde_source(period_k, x_w0, lam_w0)
+        A_w0 = b_w0 = disc_w0 = src_w0 = tgt_w0 = None
+        dp = self._active_dp if self.w_min_eff <= _DEPLETED_TOL else None
+        if dp is None:
+            A_w0, b_w0, disc_w0, lam_w0 = self._pde_coeffs(period_k, x_w0)
+            src_w0, _ = self._baseline_pde_source(period_k, x_w0, lam_w0)
+        else:
+            # Exact values: a quarter of the rows at tau = dt, which the previous period reads,
+            # a quarter at tau = 0 (exact by construction in period M), and half in between.
+            # Every other group of four rows sits on the breakpoints in a.
+            index = torch.arange(n_each, device=self.device)
+            x_w0[index % 4 == 1, 0] = dt
+            if period_k < c.n_periods:
+                x_w0[index % 4 == 3, 0] = 0.0
+            u = torch.rand(n_each, generator=gen, device=self.device, dtype=self.dtype)
+            x_w0[:, 2] = torch.where(index // 4 % 2 == 0, self._breakpoint_states(u), x_w0[:, 2])
+            exact = dp.eval(period_k, x_w0[:, 0], x_w0[:, 2], x_w0[:, 4] if self.dim == 4 else None)
+            with torch.no_grad():
+                tgt_w0 = exact - net.baseline_from_x(x_w0)[:, 0]
 
         A_wmax = torch.full((x_wmax.shape[0], 1), 2.0, dtype=self.dtype, device=self.device)
         lam_wmax = self._lambda_at(period_k, x_wmax[:, 0])
@@ -921,6 +1372,9 @@ class FLRatchetQVIPINN:
         if period_k < c.n_periods and x_term is not None and x_term.shape[0] > 0:
             x_term = x_term.clone()
             x_term[:, 0] = 0.0
+            if dp is not None:
+                n_anchor = max(4, x_term.shape[0] // 8)
+                x_term = torch.cat((x_term, self._anniversary_anchors(n_anchor, sobol_seed + 57, gen)))
             z_kwargs = dict(zip(self.factors, x_term[:, 3:].unbind(1)))
             v_minus, _, _ = apply_ratchet_impulse_operator(
                 self._continuation(period_k),
@@ -952,6 +1406,7 @@ class FLRatchetQVIPINN:
             b_w0=b_w0,
             disc_w0=disc_w0,
             src_w0=src_w0,
+            tgt_w0=tgt_w0,
             x_wmax=x_wmax,
             A_wmax=A_wmax,
             src_wmax=src_wmax,
@@ -995,21 +1450,24 @@ class FLRatchetQVIPINN:
             "pde": batch.w_tau * r_pde_raw
         }
 
-        # 2. w = 0 PDE boundary
-        d_w0 = fl.forward_operator(
-            net.correction_from_x,
-            batch.x_w0,
-            A=batch.A_w0,
-            drift=batch.b_w0,
-            dims=dims,
-            grad=True,
-        )
-        r_w0_raw = (
-            d_w0.grad[:, 0, 0]
-            - d_w0.lap[:, 0]
-            + batch.disc_w0 * d_w0.value[:, 0]
-            + batch.src_w0
-        )
+        # 2. w = 0 boundary: exact depleted-account values, or else the degenerate PDE
+        if batch.tgt_w0 is not None:
+            r_w0_raw = net.correction_from_x(batch.x_w0)[:, 0] - batch.tgt_w0
+        else:
+            d_w0 = fl.forward_operator(
+                net.correction_from_x,
+                batch.x_w0,
+                A=batch.A_w0,
+                drift=batch.b_w0,
+                dims=dims,
+                grad=True,
+            )
+            r_w0_raw = (
+                d_w0.grad[:, 0, 0]
+                - d_w0.lap[:, 0]
+                + batch.disc_w0 * d_w0.value[:, 0]
+                + batch.src_w0
+            )
         blocks["w0"] = math.sqrt(w_w0) * r_w0_raw
 
         # 3. w = w_max linearity condition: V_ww = 0
@@ -1063,7 +1521,17 @@ class FLRatchetQVIPINN:
         return blocks
 
     @torch.no_grad()
-    def _eval_metrics(self, period_k: int, batch: _CollocationBatch, **weights: float) -> dict[str, float]:
+    def _block_losses(
+        self, period_k: int, batch: _CollocationBatch, **weights: float
+    ) -> dict[str, float]:
+        """Weighted mean square of every residual block. They sum to the loss of ``_eval_metrics``."""
+        blocks = self._residual_blocks(period_k, batch, **weights)
+        return {name: float(b.square().mean()) for name, b in blocks.items()}
+
+    @torch.no_grad()
+    def _eval_metrics(
+        self, period_k: int, batch: _CollocationBatch, **weights: float
+    ) -> dict[str, float]:
         """Compute total weighted loss, unweighted interior PDE RMSE, and terminal RMSE."""
         net: FLRatchetPeriodNet = self.period_nets[str(period_k)]  # type: ignore[assignment]
         blocks = self._residual_blocks(period_k, batch, **weights)
@@ -1097,12 +1565,22 @@ class FLRatchetQVIPINN:
         sobol_seed: int,
         gen: torch.Generator,
         refine_steps: int = 0,
+        keep_pde: Tensor | None = None,
+        keep_term: Tensor | None = None,
     ) -> _CollocationBatch:
-        """Mid-period RAD refresh: 50% fresh Sobol + 50% residual-weighted adaptive points."""
+        """RAD refresh: the protected rows ``keep_*``, then half fresh Sobol, half adaptive rows.
+
+        ``n_pde`` and ``n_term`` include the protected rows. Interior candidates are scored by
+        the residual that LM minimizes, with the same time weight.
+        """
         net: FLRatchetPeriodNet = self.period_nets[str(period_k)]  # type: ignore[assignment]
         dims = self._pde_dims()
 
         # Interior PDE RAD candidates
+        if keep_pde is not None:
+            n_pde -= len(keep_pde)
+        if keep_term is not None:
+            n_term -= len(keep_term)
         n_cand_pde = max(n_pde * 3, n_pde + 128)
         cand_pde = self._sample_sobol_states(n_cand_pde, sobol_seed + 101, gen)
         A_c, b_c, disc_c, lam_c = self._pde_coeffs(period_k, cand_pde)
@@ -1113,17 +1591,21 @@ class FLRatchetQVIPINN:
         err_pde = (
             d_c.grad[:, 0, 0] - d_c.lap[:, 0] + disc_c * d_c.value[:, 0] + src_c
         ).abs()
+        tau_c = cand_pde[:, 0]
+        err_pde = err_pde * torch.sqrt(tau_c / (tau_c + _TAU_WEIGHT * self.contract.dt))
         prob_pde = err_pde / err_pde.mean().clamp(min=1e-12) + 1.0
         prob_pde = prob_pde / prob_pde.sum()
 
         n_rad_pde = n_pde // 2
-        n_fresh_pde = n_pde - n_rad_pde
-        idx_pde = torch.multinomial(prob_pde, n_rad_pde, replacement=False, generator=gen)
-        x_pde_fresh = self._sample_sobol_states(n_fresh_pde, sobol_seed + 211, gen)
-        x_pde = torch.cat([x_pde_fresh, cand_pde[idx_pde]], dim=0)
+        parts = [] if keep_pde is None else [keep_pde]
+        parts.append(self._sample_sobol_states(n_pde - n_rad_pde, sobol_seed + 211, gen))
+        if n_rad_pde:
+            idx_pde = torch.multinomial(prob_pde, n_rad_pde, replacement=False, generator=gen)
+            parts.append(cand_pde[idx_pde])
+        x_pde = torch.cat(parts, dim=0)
 
         # Anniversary / terminal RAD candidates (for k < M)
-        x_term: Tensor | None = None
+        x_term = keep_term
         if period_k < self.contract.n_periods and n_term > 0:
             n_cand_term = max(n_term * 3, n_term + 128)
             cand_term = self._sample_sobol_states(n_cand_term, sobol_seed + 307, gen)
@@ -1148,11 +1630,12 @@ class FLRatchetQVIPINN:
             prob_term = prob_term / prob_term.sum()
 
             n_rad_term = n_term // 2
-            n_fresh_term = n_term - n_rad_term
-            idx_term = torch.multinomial(prob_term, n_rad_term, replacement=False, generator=gen)
-            x_term_fresh = self._sample_sobol_states(n_fresh_term, sobol_seed + 409, gen)
-            x_term_fresh[:, 0] = 0.0
-            x_term = torch.cat([x_term_fresh, cand_term[idx_term]], dim=0)
+            parts = [] if keep_term is None else [keep_term]
+            parts.append(self._sample_sobol_states(n_term - n_rad_term, sobol_seed + 409, gen))
+            if n_rad_term:
+                idx_term = torch.multinomial(prob_term, n_rad_term, replacement=False, generator=gen)
+                parts.append(cand_term[idx_term])
+            x_term = torch.cat(parts, dim=0)  # tau is reset to 0 below
 
         return self._build_collocation_batch(
             period_k=period_k,
@@ -1188,19 +1671,43 @@ class FLRatchetQVIPINN:
         refine_steps: int = 0,
         solver: str = "auto",
         geodesic: bool = False,
+        inception_fraction: float = 0.10,
+        n_rad_passes: int = 3,
+        use_depleted_dp: bool | None = None,
     ) -> dict[str, Any]:
-        """Train all periods backward from ``k = M`` to ``1`` via two-pass FP64 LM.
+        """Train all periods backward from ``k = M`` to ``1`` via multi-pass FP64 LM.
 
         Positive w_no_arb enforces monotonicity in w and a, plus convexity in w
         only without the ratchet. Refine withdrawals with refine_steps iterations.
         Uses ``fl.LevenbergMarquardt(..., damping="auto", scaling=scaling, solver=solver,
-        jacobian="layerwise", solve_dtype=torch.float64)`` with a mid-period RAD collocation
-        refresh and a monotonic validation guard that restores the lowest held-out validation
-        checkpoint per period.
+        jacobian="layerwise", solve_dtype=torch.float64)`` with a RAD collocation refresh
+        between passes and a monotonic validation guard. The held-out loss is evaluated every
+        ``_VAL_EVERY`` steps and at the end of each pass. The network and the optimizer state of
+        the lowest loss are restored before each refresh, and the network at the end of the period.
+
+        Args beyond the usual counts and weights:
+            w_w0: weight of the ``w = 0`` block, exact depleted-account values or, for GLWB and
+                without the table, the PDE residual. The table replaces the network at ``w = 0``
+                itself, so this block only guides the fit nearby. A weight of 10 made short 2D
+                fits unreliable: one seed in three missed the FD price by 196 bps.
+            inception_fraction: share of interior and anniversary rows around the inception
+                state. RAD refreshes keep them.
+            n_rad_passes: number of collocation pools sharing the step budget: 1 (no refresh),
+                2 (50/50) or 3 (50/25/25).
+            use_depleted_dp: if given, replaces the attribute set by the constructor.
+
+        ``history["periods"][k]`` records ``best_step`` (0 for the initial network) and the
+        weighted held-out ``val_block_losses``, whose sum is ``val_loss_final``.
         """
         if n_pde < 16 or n_bc < 16:
             raise ValueError("n_pde and n_bc must be at least 16")
         _check_lm_options(refine_steps, solver)
+        if not 0.0 <= inception_fraction <= 1.0:
+            raise ValueError("inception_fraction must be in [0, 1]")
+        if n_rad_passes not in (1, 2, 3):
+            raise ValueError("n_rad_passes must be 1, 2 or 3")
+        if use_depleted_dp is not None:
+            self.use_depleted_dp = bool(use_depleted_dp)
         weights = dict(w_term=w_term, w_w0=w_w0, w_wmax=w_wmax, w_zero=w_zero, w_a0=w_a0,
                        w_no_arb=w_no_arb)
         if any(not math.isfinite(x) or x < 0 for x in weights.values()):
@@ -1227,13 +1734,12 @@ class FLRatchetQVIPINN:
             net.requires_grad_(True)
 
             base_seed = int(seed) + 1009 * (m - k + 1)
+
             # Held-out validation batch
-            val_x_pde = self._sample_sobol_states(n_val_pde, base_seed + 17, gen)
-            val_x_term = (
-                self._sample_sobol_states(n_val_term, base_seed + 29, gen)
-                if k < m and n_val_term > 0
-                else None
-            )
+            val_x_pde, _ = self._sample_pool(n_val_pde, base_seed + 17, gen, inception_fraction)
+            val_x_term = None
+            if k < m and n_val_term > 0:
+                val_x_term, _ = self._sample_pool(n_val_term, base_seed + 29, gen, inception_fraction)
             val_batch = self._build_collocation_batch(
                 period_k=k,
                 x_pde=val_x_pde,
@@ -1250,17 +1756,16 @@ class FLRatchetQVIPINN:
             if max(before["pde_rmse"], before["term_rmse"]) < _EXACT_RMSE:
                 steps = 0
 
+            best_step = 0
             log: list[dict[str, float]] = []
             jac_mode: str = "skipped"
             method = None
 
             if steps > 0:
-                x_pde_1 = self._sample_sobol_states(n_pde, base_seed + 59, gen)
-                x_term_1 = (
-                    self._sample_sobol_states(n_term, base_seed + 71, gen)
-                    if k < m and n_term > 0
-                    else None
-                )
+                x_pde_1, keep_pde = self._sample_pool(n_pde, base_seed + 59, gen, inception_fraction)
+                x_term_1 = keep_term = None
+                if k < m and n_term > 0:
+                    x_term_1, keep_term = self._sample_pool(n_term, base_seed + 71, gen, inception_fraction)
                 train_batch = self._build_collocation_batch(
                     period_k=k,
                     x_pde=x_pde_1,
@@ -1273,8 +1778,6 @@ class FLRatchetQVIPINN:
                 )
 
                 best_val_loss = before["loss"]
-                best_state = {name: t.detach().clone() for name, t in net.state_dict().items()}
-
                 rows = n_pde * (1 + int(w_no_arb > 0)) + sum(
                     len(x) for x in (train_batch.x_w0, train_batch.x_wmax, train_batch.x_zero,
                                      train_batch.x_a0, train_batch.x_term) if x is not None
@@ -1292,16 +1795,18 @@ class FLRatchetQVIPINN:
                 self.last_optimizer = opt
                 jac_mode = opt.jacobian
 
-                steps_pass1 = max(1, steps // 2) if steps >= 2 else steps
-                steps_pass2 = steps - steps_pass1
-                check_every = max(1, log_every) if log_every > 0 else max(1, steps_pass1)
+                best_state, best_opt = _snapshot(net, opt)
+                first = steps if n_rad_passes == 1 else max(1, steps // 2)
+                second = steps - first if n_rad_passes < 3 else (steps - first + 1) // 2
+                budgets = (first, second, steps - first - second)
 
                 def check_val(step_idx: int, train_loss: float, accepted: bool) -> None:
-                    nonlocal best_val_loss, best_state
+                    nonlocal best_val_loss, best_state, best_opt, best_step
                     metrics = self._eval_metrics(k, val_batch, **weights)
                     if math.isfinite(metrics["loss"]) and metrics["loss"] < best_val_loss:
                         best_val_loss = metrics["loss"]
-                        best_state = {name: t.detach().clone() for name, t in net.state_dict().items()}
+                        best_state, best_opt = _snapshot(net, opt)
+                        best_step = step_idx
                     log.append(
                         {
                             "step": float(step_idx),
@@ -1312,13 +1817,18 @@ class FLRatchetQVIPINN:
                     )
 
                 steps = 0
-                for index, budget in enumerate((steps_pass1, steps_pass2)):
+                for index, budget in enumerate(budgets):
                     if not budget:
                         continue
                     if index:
+                        # Adapt to, and continue from, the best network with its own damping.
+                        net.load_state_dict(best_state)
+                        if best_opt is not None:
+                            opt.load_state_dict(best_opt)
                         train_batch = self._rad_refresh_batch(
                             period_k=k, n_pde=n_pde, n_term=n_term, n_bc=n_bc, n_gamma=n_gamma,
-                            sobol_seed=base_seed + 701, gen=gen, refine_steps=refine_steps,
+                            sobol_seed=base_seed + 701 * index, gen=gen, refine_steps=refine_steps,
+                            keep_pde=keep_pde, keep_term=keep_term,
                         )
                         opt.resampled(decay_scaling=0.5)
                     rejected = 0
@@ -1329,7 +1839,7 @@ class FLRatchetQVIPINN:
                         steps += 1
                         rejected = 0 if info.accepted else rejected + 1
                         stop = _stop_lm(info, rejected)
-                        if stop or steps == 1 or j + 1 == budget or steps % check_every == 0:
+                        if stop or steps == 1 or j + 1 == budget or steps % _VAL_EVERY == 0:
                             check_val(steps, float(info.loss), bool(info.accepted))
                         if stop:
                             break
@@ -1349,6 +1859,8 @@ class FLRatchetQVIPINN:
                 "term_rmse": after["term_rmse"],
                 "val_loss_initial": before["loss"],
                 "val_loss_final": after["loss"],
+                "val_block_losses": self._block_losses(k, val_batch, **weights),
+                "best_step": best_step,
                 "elapsed_sec": time.perf_counter() - p_start,
                 "log": log,
             }
@@ -1453,8 +1965,13 @@ class FLRatchetQVIPINN:
         ]
         val = torch.cat(vals, dim=0)
         slope, excess = self._tail(period_k, part)
-        exhausted = (part["w"] <= 1e-7) & (part["a"] <= 1e-7)
-        return (val + slope * excess).masked_fill(exhausted, 0.)
+        val = val + slope * excess
+        depleted = part["w"] <= _DEPLETED_TOL
+        rows = depleted.nonzero()[:, 0]
+        if self._active_dp is not None and len(rows):
+            rate = part["r"][rows] if self.dim == 4 else None
+            val[rows] = self._active_dp.eval(period_k, part["tau"][rows], part["a"][rows], rate)
+        return val.masked_fill(depleted & (part["a"] <= _DEPLETED_TOL), 0.)
 
     def eval_value(
         self,
@@ -1465,7 +1982,10 @@ class FLRatchetQVIPINN:
         r: Any = None,
         side: str = "minus",
     ) -> float | np.ndarray | Tensor:
-        """Evaluate normalized contract value ``V(t, w, a[, v, r])``."""
+        """Evaluate normalized contract value ``V(t, w, a[, v, r])``.
+
+        A depleted GMWB account (``w <= 1e-7``) has its exact value, see :class:`DepletedGMWBDP`.
+        """
         x, restore = self._ingest(t=t, w=w, a=a, v=v, r=r)
         k, x["tau"] = self._split_time(x.pop("t"), side=side)
         c = self.contract
@@ -1495,6 +2015,12 @@ class FLRatchetQVIPINN:
 
         Returns ``{"V", "delta", "gamma", "vega_v", "rho", "mort_sens"}`` in normalized
         units; sensitivities absent for ``dim`` are ``None``.
+
+        For a depleted GMWB account (``w <= 1e-7``) ``V`` and ``rho`` are the exact value and its
+        derivative, and ``gamma = vega_v = 0``. ``delta`` stays the one-sided derivative of the
+        network at ``w = 0+``, except for ``w < 0``, where clamping makes the value constant and
+        ``delta`` is 0. The derivative in ``a`` is available from
+        ``self.depleted_dp.eval_with_grads``.
         """
         x, restore = self._ingest(t=t, w=w, a=a, v=v, r=r)
         k, x["tau"] = self._split_time(x.pop("t"), side=side)
@@ -1537,6 +2063,19 @@ class FLRatchetQVIPINN:
                 if self.dim == 4:
                     out["vega_v"][rows] = base["vega_v"] + d.grad[:, 0, 3]
                     out["rho"][rows] = base["rho"] + d.grad[:, 0, 4]
+
+                depleted = (part["w"] <= _DEPLETED_TOL).nonzero()[:, 0]
+                if self._active_dp is not None and len(depleted):
+                    ids = rows[depleted]
+                    exact = self._active_dp.eval_with_grads(
+                        period, *(part[name][depleted] for name in ("tau", "a", *self.factors[1:]))
+                    )
+                    out["V"][ids] = exact["V"]
+                    out["gamma"][ids] = 0.0
+                    out["delta"][ids] = out["delta"][ids].masked_fill(part["w"][depleted] < 0.0, 0.0)
+                    if self.dim == 4:
+                        out["vega_v"][ids] = 0.0
+                        out["rho"][ids] = exact["V_r"]
 
         out["V"].masked_fill_((x["w"] <= 1e-7) & (x["a"] <= 1e-7), 0.)
         return {name: restore(out[name]) if name in out else None for name in GREEK_NAMES}
@@ -1605,6 +2144,7 @@ class FLRatchetQVIPINN:
             "num_layers": self.num_layers,
             "activation": self.activation,
             "arch": self.arch,
+            "use_depleted_dp": self.use_depleted_dp,
             "dtype_name": "float64" if self.dtype == torch.float64 else "float32",
             "state_dict": self.period_nets.state_dict(),
             "history": self.history,
@@ -1613,9 +2153,16 @@ class FLRatchetQVIPINN:
 
     @classmethod
     def load(
-        cls, path: str | Path, device: torch.device | str | None = None
+        cls,
+        path: str | Path,
+        device: torch.device | str | None = None,
+        use_depleted_dp: bool | None = None,
     ) -> FLRatchetQVIPINN:
-        """Load a checkpoint saved by :meth:`save` with ``weights_only=True``."""
+        """Load a checkpoint saved by :meth:`save` with ``weights_only=True``.
+
+        The depleted-account table is rebuilt from the contract, so older checkpoints use it too.
+        ``use_depleted_dp`` overrides the saved flag.
+        """
         dev = get_device() if device is None else torch.device(device)
         ckpt = torch.load(path, map_location=dev, weights_only=True)
         market_type = BlackScholesParams if ckpt["dim"] == 2 else HestonHWParams
@@ -1633,6 +2180,9 @@ class FLRatchetQVIPINN:
             num_layers=ckpt["num_layers"],
             activation=ckpt["activation"],
             arch=ckpt.get("arch", "modified_mlp"),
+            use_depleted_dp=(
+                ckpt.get("use_depleted_dp", True) if use_depleted_dp is None else use_depleted_dp
+            ),
             dtype=dtype,
             device=dev,
         )
@@ -1843,6 +2393,7 @@ def evaluate_ratchet_policy_oos(
 
 
 __all__ = [
+    "DepletedGMWBDP",
     "FLRatchetPeriodNet",
     "FLRatchetQVIPINN",
     "GREEK_NAMES",

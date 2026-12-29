@@ -1,4 +1,13 @@
-"""Pointwise primal/dual certificates for four-factor parametric GMWB operators."""
+"""Pointwise primal-dual brackets for four-factor parametric GMWB operators.
+
+"Certificate" here means a sampling-only numerical primal-dual bracket: the 95% limits
+cover Monte Carlo error, not time stepping, PCHIP interpolation or the finite action grid,
+for which the dual side has no general one-sided guarantee (see ``dual_bounds``).
+
+Gap keys. ``mean_gap_bps`` is mean upper minus mean lower estimate and ``ci95_gap_bps`` the
+signed width ``ub_95 - lb_95``. The older key ``gap_bps`` equals ``mean_gap_bps`` in this
+module but ``ci95_gap_bps`` in ``dual_bounds``; new code should use the two explicit names.
+"""
 from __future__ import annotations
 
 from dataclasses import replace
@@ -116,11 +125,16 @@ def certify_pino_contract(
     n_outer=64, n_w=41, n_a=17, substeps_per_year=24, run_lsm=True,
     lsm_n_reg=15_000, seed=2026, device=None, refine_steps: int = 0,
     outer_chunk: int = 8, val_batch_size: int = 65536,
+    use_mixed_innovations: bool = True, use_exact_terminal_hedge: bool = True,
+    strict_finite: bool = False, checkpoint_sha256: str | None = None,
 ) -> dict[str, Any]:
     """Estimate a pointwise 95% bracket, excluding grid and time discretization error.
 
     The lower endpoint always uses the PINO policy. LSM shares its OOS draws for
     comparison only. Independent dual paths allow combining the two SEs in quadrature.
+    The keys follow the module docstring; ``pinn_price`` and ``price_inside_ci95`` repeat
+    ``pino_point`` and ``point_in_interval`` under the names shared with the other bounds.
+    ``checkpoint_sha256`` is stored as given, to tie the result to the evaluated weights.
     """
     params = _vector(psi).tolist()
     alpha, g, penalty, age, rho = params
@@ -139,6 +153,8 @@ def certify_pino_contract(
         adapter, dim=4, method="ito", n_inner=0, antithetic=True, n_outer=n_outer,
         n_w=n_w, n_a=n_a, substeps_per_year=substeps_per_year, seed=seed + 1,
         device=adapter.device, outer_chunk=outer_chunk, val_batch_size=val_batch_size,
+        use_mixed_innovations=use_mixed_innovations,
+        use_exact_terminal_hedge=use_exact_terminal_hedge, strict_finite=strict_finite,
     )
     summary = summarize_primal_dual_gap(lower["price"], lower["std_err"],
                                         dual["upper_bound"], dual["std_err"], point)
@@ -153,9 +169,15 @@ def certify_pino_contract(
         "psi": params, "pino_point": point, "pino_oos": lower, "lsm_oos": lsm_oos,
         "lb_mean": lower["price"], "lb_se": lower["std_err"], "lb_95": lo,
         "ub_mean": dual["upper_bound"], "ub_se": dual["std_err"], "ub_95": hi,
-        "gap_bps": summary["duality_gap_bps"], "gap_se": summary["gap_se_bps"] / 1e4,
+        "mean_gap_bps": summary["mean_gap_bps"], "ci95_gap_bps": summary["ci95_gap_bps"],
+        "gap_bps": summary["mean_gap_bps"], "gap_se": summary["gap_se_bps"] / 1e4,
         "gap_se_bps": summary["gap_se_bps"], "point_in_interval": summary["point_in_interval"],
-        "dual_method_used": dual["method_used"], "n_inner": dual["n_inner"],
+        "pinn_price": point, "price_inside_ci95": summary["point_in_interval"],
+        "checkpoint_sha256": checkpoint_sha256,
+        "dual_method_used": dual["method_used"],
+        **{key: dual[key] for key in (
+            "n_outer", "n_inner", "n_w", "n_a", "n_gamma", "substeps_per_year",
+            "use_mixed_innovations", "use_exact_terminal_hedge", "nonfinite_greek_count")},
         "variance_reduction_factor": lower["variance_reduction_factor"],
         "pino_minus_lsm_policy_bps": (
             None if lsm_oos is None else 1e4 * (lower["price"] - lsm_oos["price"])
@@ -164,16 +186,24 @@ def certify_pino_contract(
 
 
 def certify_pino_lhs_suite(pino_model, psi_matrix, *, seed=2026, **kwargs) -> dict[str, Any]:
-    """Certify each supplied LHS row in order with distinct random streams."""
+    """Bracket each supplied LHS row in order with distinct random streams.
+
+    Besides ``rows`` the result holds suite means: ``mean_gap_bps`` and ``ci95_gap_bps`` (also
+    ``mean_ci95_gap_bps``) average the row entries of those names, ``gap_bps`` is the former.
+    """
     matrix = torch.as_tensor(psi_matrix, dtype=torch.float64)
     if matrix.ndim != 2 or matrix.shape[1] != 5 or not len(matrix):
         raise ValueError("Expected nonempty psi_matrix of shape (n, 5)")
     rows = [certify_pino_contract(pino_model, psi, seed=seed + 3 * i, **kwargs)
             for i, psi in enumerate(matrix)]
+    mean_gap, ci95_gap = (fmean(row[key] for row in rows) for key in ("mean_gap_bps", "ci95_gap_bps"))
+    inside = fmean(row["point_in_interval"] for row in rows)
     return {
         "rows": rows, "n_contracts": len(rows),
-        "mean_gap_bps": fmean(row["gap_bps"] for row in rows),
-        "point_in_interval_rate": fmean(row["point_in_interval"] for row in rows),
+        "mean_gap_bps": mean_gap, "ci95_gap_bps": ci95_gap, "mean_ci95_gap_bps": ci95_gap,
+        "gap_bps": mean_gap, "point_in_interval_rate": inside, "price_inside_ci95_rate": inside,
+        "nonfinite_greek_count": sum(row["nonfinite_greek_count"] for row in rows),
+        "checkpoint_sha256": rows[0]["checkpoint_sha256"],
     }
 
 
@@ -181,10 +211,10 @@ def format_pino_certificate_markdown(report) -> str:
     """Render a single certificate or an ordered LHS suite."""
     rows = report.get("rows", [report])
     lines = [
-        "## PINO primal–dual certificate", "",
+        "## PINO sampling-only numerical primal–dual bracket", "",
         "| # | ψ (α, g, κ, age, ρ) | Point | Policy LB | Dual UB | 95% interval | "
-        "Gap (bps) | Inside | PINO − LSM (bps) | Method |",
-        "|---:|:---|---:|---:|---:|:---|---:|:---:|---:|:---|",
+        "Mean gap (bps) | 95% gap (bps) | Inside | PINO − LSM (bps) | Method |",
+        "|---:|:---|---:|---:|---:|:---|---:|---:|:---:|---:|:---|",
     ]
     for i, row in enumerate(rows, 1):
         diff = row["pino_minus_lsm_policy_bps"]
@@ -193,8 +223,13 @@ def format_pino_certificate_markdown(report) -> str:
         lines.append(
             f"| {i} | {psi} | {row['pino_point']:.6f} | {row['lb_mean']:.6f} | "
             f"{row['ub_mean']:.6f} | [{row['lb_95']:.6f}, {row['ub_95']:.6f}] | "
-            f"{row['gap_bps']:.2f} | {'Yes' if row['point_in_interval'] else 'No'} | "
+            f"{1e4 * (row['ub_mean'] - row['lb_mean']):.2f} | "
+            f"{1e4 * (row['ub_95'] - row['lb_95']):.2f} | {'Yes' if row['point_in_interval'] else 'No'} | "
             f"{advantage} | {row['dual_method_used']} |"
         )
-    lines.extend(["", "Intervals are pointwise and cover sampling uncertainty only."])
+    lines.extend(["", (
+        "Mean gap = mean UB − mean LB; 95% gap = width of the 95% interval. Intervals are pointwise, "
+        "sampling-only numerical primal–dual brackets: they cover Monte Carlo error, but not time "
+        "stepping, interpolation or the finite action grid."
+    )])
     return "\n".join(lines) + "\n"

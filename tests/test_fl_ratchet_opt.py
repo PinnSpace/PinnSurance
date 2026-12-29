@@ -4,6 +4,7 @@ import math
 from pathlib import Path
 import tempfile
 import unittest
+from unittest import mock
 
 import fltorch as fl
 import torch
@@ -143,6 +144,119 @@ class TestRatchetOptions(unittest.TestCase):
                 glwb_mode=glwb, n_gamma=4, refine_steps=8,
             )
             self.assertEqual(action[-1].item(), 3.0 if glwb else 0.0)  # GMWB surrenders
+
+    def test_breakpoint_candidates(self):
+        """After depletion the optimum sits at g = a_eff - j * G, between the uniform nodes."""
+        w = torch.tensor([0., 0.03, 0.03, 0.2], dtype=torch.float64)
+        a = torch.tensor([0.73, 0.73, 1.95, 0.57], dtype=torch.float64)
+        seen = []
+
+        def continuation(wp, ap):
+            seen.append((wp, ap))
+            # Kink at a = 0.4: the slope drops from 0.95 to 0.5, below the net cash 0.9.
+            return 0.95 * ap.clamp(max=0.4) + 0.5 * (ap - 0.4).clamp(min=0) + 0.2 * wp
+
+        value, gamma, regime = apply_ratchet_impulse_operator(continuation, w, a, CONTRACT, n_gamma=9)
+        self.assertEqual(len(value), 4)
+        self.assertEqual(regime.dtype, torch.int64)
+        torch.testing.assert_close(gamma, a - 0.4, atol=1e-12, rtol=0)
+        cash = gamma - 0.1 * (gamma - 0.1)
+        torch.testing.assert_close(value, cash + 0.38 + 0.2 * (w - gamma).clamp(min=0), atol=1e-12, rtol=0)
+
+        wp, ap = (torch.cat(x).view(4, -1) for x in zip(*seen))
+        for i in range(4):
+            for target in torch.arange(0, a[i], 0.1, dtype=torch.float64):
+                self.assertLess((ap[i] - target).abs().min().item(), 1e-12)
+            self.assertLess((ap[i] - (a[i] - w[i])).abs().min().item(), 1e-12)  # g = w
+        # A coarse grid without the breakpoints loses value.
+        g = torch.linspace(0, 1, 9, dtype=torch.float64) * a[:, None]
+        coarse = (g - 0.1 * (g - 0.1).clamp(min=0)
+                  + continuation((w[:, None] - g).clamp(min=0), a[:, None] - g)).amax(1)
+        self.assertTrue((value > coarse + 1e-4).all())
+        zero = torch.zeros(1, dtype=torch.float64)
+        out = apply_ratchet_impulse_operator(lambda wp, ap: 1 + wp, zero, zero, CONTRACT)
+        self.assertEqual([float(x) for x in out], [0., 0., 0.])
+
+    def test_fit_passes_and_inception_rows(self):
+        for bad in (dict(inception_fraction=-.1), dict(inception_fraction=1.1), dict(n_rad_passes=4)):
+            with self.assertRaises(ValueError):
+                model_for("mlp").fit(**bad)
+        for passes, pools in ((1, 0), (2, 1), (3, 2)):
+            model = model_for("mlp")
+            batches, build = [], model._rad_refresh_batch
+
+            def refresh(**kwargs):
+                batches.append((kwargs, build(**kwargs)))
+                return batches[-1][1]
+
+            with mock.patch.object(model, "_rad_refresh_batch", refresh):
+                h = model.fit(8, 8, 60, 40, 16, n_gamma=7, log_every=0,
+                              inception_fraction=.2, n_rad_passes=passes)
+            self.assertEqual(len(batches), 2 * pools)
+            for kwargs, batch in batches:
+                self.assertEqual(len(batch.x_pde), 60)
+                keep = kwargs["keep_pde"]
+                self.assertEqual(len(keep), 12)
+                self.assertTrue(torch.equal(batch.x_pde[:len(keep)], keep))
+                center = keep.new_tensor([1., 1., .04, .03])
+                radius = keep.new_tensor([.15, .15, .015, .015]) + 1e-12
+                self.assertTrue(((keep[:, 1:] - center).abs() <= radius).all())
+                # The depleted strata return in every pool.
+                self.assertEqual(batch.x_w0[:, 1].abs().max().item(), 0.)
+                if batch.x_term is not None:
+                    self.assertEqual(len(batch.x_term), 40 + 5)
+                    self.assertLessEqual(batch.x_term[40:42, 1].max().item(), .05)
+                    self.assertTrue(torch.equal(batch.x_term[:len(kwargs["keep_term"]), 1:], kwargs["keep_term"][:, 1:]))
+            for row in h["periods"].values():
+                self.assertEqual(row["steps"], 8)
+                losses = [row["val_loss_initial"], *(x["loss"] for x in row["log"])]
+                self.assertEqual(row["val_loss_final"], min(losses))
+                steps = [0, *(int(x["step"]) for x in row["log"])]
+                self.assertIn(5, steps)
+                self.assertEqual(row["best_step"], steps[losses.index(min(losses))])
+                self.assertAlmostEqual(sum(row["val_block_losses"].values()), row["val_loss_final"], 13)
+
+    def test_best_network_and_damping_are_restored_before_refresh(self):
+        model = model_for("mlp", dim=2)
+        seen, best, evaluate, refresh = [], {}, model._eval_metrics, model._rad_refresh_batch
+        fake = iter([9., 5., 8., 8., 8., 8., 8.])  # step 1 validates best, all later steps are worse
+
+        def metrics(k, batch, **weights):
+            out = evaluate(k, batch, **weights)
+            if k == 2 and (loss := next(fake, None)) is not None:
+                out["loss"] = loss
+                if loss == 5.:
+                    best.update(net={n: x.clone() for n, x in model.period_nets["2"].state_dict().items()},
+                                opt=model.last_optimizer.state_dict())
+            return out
+
+        def spy(**kwargs):
+            if kwargs["period_k"] == 2:
+                state, opt = model.period_nets["2"].state_dict(), model.last_optimizer.state_dict()
+                seen.append(all(torch.equal(x, best["net"][n]) for n, x in state.items())
+                            and opt["damping"] == best["opt"]["damping"]
+                            and torch.equal(opt["diag"], best["opt"]["diag"]))
+            return refresh(**kwargs)
+
+        with mock.patch.object(model, "_eval_metrics", metrics), \
+                mock.patch.object(model, "_rad_refresh_batch", spy):
+            h = model.fit(12, 2, 64, 48, 16, n_gamma=7, log_every=0)
+        self.assertEqual(seen, [True, True])
+        self.assertEqual(h["periods"][2]["best_step"], 1)
+        for name, x in model.period_nets["2"].state_dict().items():
+            self.assertTrue(torch.equal(x, best["net"][name]))
+
+    def test_flag_and_saved_table(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "model.pt"
+            model = model_for("mlp")
+            model.fit(1, 1, 24, 16, 16, n_gamma=7, log_every=0, n_rad_passes=1, use_depleted_dp=False)
+            self.assertFalse(model.use_depleted_dp)
+            self.assertNotEqual(model.eval_value(.5, 0., 1.), float(model.depleted_dp.eval(1, .5, 1.)))
+            model.save(path)
+            self.assertFalse(FLRatchetQVIPINN.load(path, device="cpu").use_depleted_dp)
+            restored = FLRatchetQVIPINN.load(path, device="cpu", use_depleted_dp=True)
+            self.assertEqual(restored.eval_value(.5, 0., 1.), float(model.depleted_dp.eval(1, .5, 1.)))
 
     def test_policy_forwards_refinement(self):
         model = model_for("mlp", dim=2)
