@@ -29,7 +29,7 @@ from pinnsurance.viz.plots_extended import (
 from pinnsurance.viz.plots_fltorch import (
     FD_REFERENCE_NOTE, _as_float, dual_inclusion_status, enrich_pino_v3_metrics, format_dual_method,
     format_pino_v3_verdict, format_pino_v4_verdict, pino_certificate_provenance, pino_comparison_blocks,
-    primal_dual_interval, ratchet_dual_by_seed, ratchet_dual_interval,
+    plain_seed_inclusion, primal_dual_interval, ratchet_dual_by_seed, ratchet_dual_interval, sr26_rows,
 )
 
 
@@ -767,11 +767,17 @@ def _build_fltorch_tables(
     extra_notes = []
     dominance = r4d.get("ratchet_dominance")
     if isinstance(dominance, Mapping):
-        extra_notes.append(
-            f"Ratchet minus plain is negative at {dominance['n_violations']} of {dominance['n_grid']} grid points "
-            f"(worst {_fmt(dominance['worst_violation_bps'], '.1f', ' bps')}). The ratchet contract dominates, so "
-            "every negative point is a pricing error."
-        )
+        count = dominance["n_violations"]
+        note = f"Ratchet dominance: {count}/{dominance['n_grid']} grid points below zero"
+        if count:
+            note += f" (worst {_fmt(dominance['worst_violation_bps'], '.1f', ' bps')}). Every negative point is a pricing error."
+        elif dominance["n_grid"]:
+            note += " (PASS)"
+        extra_notes.append(note)
+        for seed, row in (r4d.get("per_seed") or {}).items():
+            check = row.get("ratchet_dominance")
+            if check:
+                extra_notes.append(f"Seed {seed}: {check['n_violations']}/{check['n_grid']} dominance violations")
     joint = r4d.get("ratchet_option_value_joint")
     if isinstance(joint, Mapping) and joint.get("ci95_bps"):
         lo, hi = joint["ci95_bps"]
@@ -1123,6 +1129,25 @@ def build_interactive_dashboard(
         fl_ratchet_table_html,
         fl_ratchet_note_html,
     ) = _build_fltorch_tables(metrics, fl_metrics)
+
+    checks = sr26_rows(fl_metrics)
+    if checks:
+        fl_h2h_table_html += "<h3>SR 26-2 multi-period validation</h3>" + _render_sortable_table(
+            "tbl-fl-sr26", [("Checkpoint", "str"), ("Delta violations", "num"), ("Gamma violations", "num"),
+                            ("V_a violations", "num"), ("99% gate", "str"), ("Strict gate", "str")], checks,
+        )
+    report = plain_seed_inclusion(fl_metrics)
+    if report["rows"]:
+        fl_dual_table_html += (
+            f"<h3>Plain PINN seeds &mdash; {report['n_inside']}/{report['n_total']} INSIDE CI95</h3>"
+            + _render_sortable_table(
+                "tbl-fl-seeds", [("Dim", "str"), ("Seed", "num"), ("Price", "num"), ("Own OOS", "num"),
+                                 ("PINN - own OOS (bps)", "num"), ("Inside CI95", "str"), ("Outside (bps)", "num")],
+                [[r["dim"].upper(), r["seed"], _fmt(r["price"], ".7f"), _fmt(r["own_oos"], ".7f"),
+                  _fmt(r["pinn_minus_own_oos_bps"], "+.2f"), "Yes" if r["inside_ci95"] else "No",
+                  _fmt(r["outside_bps"], "+.2f")] for r in report["rows"]],
+            )
+        )
 
     kpi_cards_html = "".join(
         f'<div class="kpi-card tone-{html.escape(k["tone"])}">'

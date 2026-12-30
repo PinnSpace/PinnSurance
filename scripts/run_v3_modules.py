@@ -1403,6 +1403,39 @@ def run_fair_fee_showcase(
     return report, f"{note}\n\n{table}\n\n{_format_fair_fee_check(check)}"
 
 
+def _normalize_absent_boundary(part: dict[str, Any]) -> None:
+    """Represent missing roots and their undefined differences as JSON nulls."""
+    boundary, shift = part["boundary"], part["shift"]
+    for key in ("w_surr", "residual"):
+        boundary[key] = np.where(boundary["found"], boundary[key], None).tolist()
+    missing = np.isnan(shift["w_surr"])
+    for key in ("w_surr", "dw_dv", "dw_dr"):
+        values = shift[key]
+        shift[key] = np.where(np.isnan(values) & missing, None, values).tolist()
+
+
+def _v3_json_payload(payload: dict[str, Any]) -> dict[str, Any]:
+    # The raw empirical CDF need not reach 99.5% with unnormalized importance weights.
+    importance = payload.get("solvency2_is") or {}
+    pooled = importance.get("scr_metrics") or {}
+    raw = pooled.get("var_995_raw_cdf")
+    if raw is not None and math.isnan(raw):
+        pooled["var_995_raw_cdf"] = None
+        print("[v3] Pooled var_995_raw_cdf unavailable (raw CDF below 0.995). Stored as null.", flush=True)
+    replicates = importance.get("replicate_metrics") or []
+    absent = 0
+    for row in replicates:
+        raw = row.get("var_995_raw_cdf")
+        if raw is not None and math.isnan(raw):
+            row["var_995_raw_cdf"] = None
+            absent += 1
+    if absent:
+        importance["raw_cdf_unreached_count"] = absent
+        print(f"[v3] var_995_raw_cdf unavailable in {absent}/{len(replicates)} replicates "
+              "(raw CDF below 0.995). Stored as null.", flush=True)
+    return stamp_nonfinite_conversions(payload, "v3")
+
+
 def run_free_boundary_showcase(
     ckpt_dir: Path, device: torch.device, k: int = 5, a_val: float = 1.0, reference_k: int = 1,
 ) -> tuple[dict[str, Any], str]:
@@ -1465,6 +1498,7 @@ def run_free_boundary_showcase(
             )
     lines.append("")
     for part in (report, report["reference"]):
+        _normalize_absent_boundary(part)
         relation = "above" if part["remaining_fee_drag"] > c.surrender_penalty else "below"
         lines.append(
             f"- At `k = {part['k']}`, remaining fees cost about {part['remaining_fee_drag']:.1%} of wealth, "
@@ -1623,9 +1657,9 @@ def main(argv: list[str] | None = None) -> int:
         payload["run_manifest_history"] = previous.get("run_manifest_history", []) + (
             [previous["run_manifest"]] if previous.get("run_manifest") else []
         )
-    payload = stamp_nonfinite_conversions(payload, "v3")
+    payload = _v3_json_payload(payload)
     with json_path.open("w", encoding="utf-8") as f:
-        json.dump(payload, f, indent=2)
+        json.dump(payload, f, indent=2, allow_nan=False)
 
     md_parts = [
         "# PinnSurance v3 Extended Modules Summary",

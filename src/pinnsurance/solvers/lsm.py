@@ -6,6 +6,7 @@ mortality), and 5D Heston + Hull-White + CIR stochastic mortality.
 
 from __future__ import annotations
 
+import math
 import time
 from typing import Any, Callable
 
@@ -770,9 +771,14 @@ def _invoke_policy(
 
 def _martingale_increment(
     w: torch.Tensor, a: torch.Tensor, cum_d: torch.Tensor,
-    s_ratio: torch.Tensor, int_r: torch.Tensor,
+    s_ratio: torch.Tensor, int_r: torch.Tensor, *,
+    ratchet_cap: float | None = None, rich_controls: bool = False,
+    time_fraction: float = 0., dt: float = 1., n_sub: int = 1,
+    params: BlackScholesParams | HestonHWParams | None = None,
+    v: torch.Tensor | None = None, r: torch.Tensor | None = None,
+    r_end: torch.Tensor | None = None,
 ) -> torch.Tensor:
-    """Two predictable exposures to the gross, rate-discounted index return.
+    """Predictable equity and optional discrete OU controls, weighted by past survival.
 
     Each substep multiplier after rate cancellation is exp(sqrt(v*h) Z - v*h/2)
     with left-point variance, hence has conditional mean one. Iterated conditioning
@@ -780,8 +786,29 @@ def _martingale_increment(
     Fees and withdrawals affect starting wealth, which is zero after surrender.
     """
     excess = s_ratio.double() * torch.exp(-int_r.double()) - 1.0
-    exposure = torch.stack((w, (w - a).clamp_min(0.0)), dim=1)
-    return (cum_d * excess)[:, None] * exposure
+    exposures = [w, (w - a).clamp_min(0.)]
+    if ratchet_cap is not None:
+        exposures.append((w - ratchet_cap).clamp_min(0.))
+    weighted = cum_d * excess
+    columns = [weighted * x for x in exposures]
+    if rich_controls:
+        if r is not None:
+            assert isinstance(params, HestonHWParams) and r_end is not None and v is not None
+            # Match the simulator's exact OU endpoint and left-point rate sum.
+            h = dt / n_sub
+            k = params.kappa_r if params.kappa_r > 1e-12 else 0.
+            decay = math.exp(-k * dt)
+            b = h * math.expm1(-k * dt) / math.expm1(-k * h) if k else dt
+            offset = r.double() - params.theta_r
+            z = r_end.double() - params.theta_r - decay * offset
+            j = int_r.double() - params.theta_r * dt - b * offset
+            columns.extend(cum_d * x for x in (a*z, a*j, w*z, w*j))
+        equity = [time_fraction * w, (w - .7*a).clamp_min(0.), (w - 1.3*a).clamp_min(0.)]
+        if r is not None:
+            equity.extend((w * (v - .04), w * (r - .03)))
+        equity.append(w * (w - a))
+        columns.extend(weighted * x for x in equity)
+    return torch.stack(columns, dim=1)
 
 
 def _cross_fit_controls(y: torch.Tensor, controls: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
@@ -823,13 +850,14 @@ def evaluate_policy_oos(
     antithetic: bool = True,
     dtype: torch.dtype = torch.float32,
     control_variate: bool = False,
+    rich_controls: bool = False,
 ) -> dict[str, Any]:
     """Strict out-of-sample Monte Carlo valuation (valid unbiased lower bound) for any policy.
 
     Simulates fresh trajectories in chunks of ``batch_size`` so VRAM stays well below 1 GB.
     With control_variate=True, cross-fit on independent paths or whole antithetic
     pairs for a fixed pathwise policy. cv_beta rows apply to even/odd observations,
-    columns to wealth and positive wealth-minus-guarantee. The adjusted standard
+    with optional rich_controls adding time, moneyness and market exposures. The adjusted standard
     error is asymptotic because folds share estimated coefficients.
     """
     t0 = time.perf_counter()
@@ -891,7 +919,7 @@ def evaluate_policy_oos(
         alive = torch.ones((bsz,), dtype=torch.bool, device=dev)
         cum_d = torch.ones((bsz,), dtype=dtype, device=dev)
         pv = torch.zeros((bsz,), dtype=dtype, device=dev)
-        controls = torch.zeros((bsz, 2), dtype=torch.float64, device=dev) if control_variate else None
+        controls = None
 
         for k in range(1, m + 1):
             t_start = (k - 1) * dt_period
@@ -920,9 +948,14 @@ def evaluate_policy_oos(
             d_k = step["discount_survival"]
             dpv_k = step["death_pv"]
             assert d_k is not None and dpv_k is not None
-            if controls is not None:
+            if control_variate:
                 assert step["s_ratio"] is not None and step["int_r"] is not None
-                controls += _martingale_increment(w, a, cum_d, step["s_ratio"], step["int_r"])
+                increment = _martingale_increment(
+                    w, a, cum_d * alive, step["s_ratio"], step["int_r"],
+                    rich_controls=rich_controls, time_fraction=(k - 1) / m,
+                    dt=dt_period, n_sub=n_sub, params=params, v=v, r=r, r_end=step["r"],
+                )
+                controls = increment if controls is None else controls + increment
             w = step["w"]
             assert w is not None
             v = step["v"]
@@ -978,18 +1011,18 @@ def evaluate_policy_oos(
     all_samples = torch.cat(sample_chunks, dim=0)
     price = float(all_samples.mean().item())
     n_indep = int(all_samples.numel())
-    std_err = float(all_samples.std(unbiased=True).item() / (n_indep ** 0.5)) if n_indep > 1 else 0.0
+    std_err = float(all_samples.std(unbiased=True).item() / (n_indep ** 0.5)) if n_indep > 1 else math.nan
     diagnostics = {}
     if control_variate:
         x = torch.cat(control_chunks)
         adjusted, betas = _cross_fit_controls(all_samples, x)
-        adjusted_se = float(adjusted.std() / n_indep**0.5) if n_indep > 1 else 0.0
+        adjusted_se = float(adjusted.std() / n_indep**0.5) if n_indep > 1 else math.nan
         diagnostics = {
             "raw_price": price,
             "raw_std_err": std_err,
             "cv_beta": betas.tolist(),
             "cv_mean": x.mean(0).tolist(),
-            "cv_std_err": (x.std(0) / n_indep**0.5).tolist() if n_indep > 1 else [0.0, 0.0],
+            "cv_std_err": (x.std(0) / n_indep**0.5).tolist() if n_indep > 1 else [math.nan] * x.shape[1],
             "variance_reduction_factor": (std_err / adjusted_se)**2 if adjusted_se else (
                 float("inf") if std_err else 1.0
             ),

@@ -30,6 +30,30 @@ def model_for(arch, dim=4, **kwargs):
 
 
 class TestRatchetOptions(unittest.TestCase):
+    def test_premium_layerwise_and_reference_validation(self):
+        for dim in (2, 4):
+            plain = model_for("mlp", dim, enable_ratchet=False)
+            model = model_for("modified_mlp", dim, plain_reference_model=plain)
+            gen = torch.Generator().manual_seed(23)
+            batch = model._build_collocation_batch(
+                1, model._sample_sobol_states(23, 1, gen),
+                model._sample_sobol_states(13, 2, gen), 16, 7, 3, gen)
+            net = model.period_nets["1"]
+            closure = lambda: model._residual_blocks(1, batch, w_no_arb=.3)
+            opt = fl.LevenbergMarquardt(net, jacobian="layerwise")
+            frozen = model.plain_reference_model.period_nets["1"]
+            with mock.patch.object(frozen, "correction_from_x", side_effect=AssertionError):
+                _, jac = opt.linearize(closure)
+                _, expected = fl.LevenbergMarquardt(net, jacobian="autograd").linearize(closure)
+            self.assertEqual(opt.jacobian, "layerwise")
+            self.assertLess((jac - expected).abs().max().item(), 1e-12)
+            self.assertGreater(jac.abs().max().item(), 1e-5)
+            self.assertFalse(any(p.requires_grad for p in frozen.parameters()))
+            for kwargs in (dict(enable_ratchet=False), dict(glwb_mode=True),
+                           dict(ratchet_cap=3.), dict(mortality_age_x0=70.)):
+                with self.assertRaises(ValueError):
+                    model_for("mlp", dim, plain_reference_model=plain, **kwargs)
+
     def test_layerwise_and_custom_objective(self):
         for arch in ARCHS:
             with self.subTest(arch=arch):

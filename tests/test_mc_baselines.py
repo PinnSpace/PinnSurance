@@ -30,6 +30,10 @@ from pinnsurance.specs import (
 
 
 class TestMCBaselines(unittest.TestCase):
+    # A single 40k-path CPU draw has SE comparable to the 15-20 bp limits.
+    # Pool independent batches to preserve those limits and bound peak memory.
+    conservation_batches = 8
+
     @classmethod
     def setUpClass(cls) -> None:
         cls.device = get_device(prefer_cuda=True)
@@ -37,41 +41,48 @@ class TestMCBaselines(unittest.TestCase):
     def test_2d_bs_martingale_property(self) -> None:
         contract = GMWBContract()
         bs = BlackScholesParams()
-        sim = simulate_paths(
-            dim=2,
-            n_paths=40_000,
-            contract=contract,
-            params=bs,
-            substeps_per_year=24,
-            antithetic=True,
-            seed=2026,
-            device=self.device,
-        )
-        w_t = sim["w_end"][-1].to(dtype=torch.float64)
-        disc = sim["cum_discount_survival"][-1].to(dtype=torch.float64)
-        est = float((disc * w_t).mean().item())
+        estimates = []
+        for batch in range(self.conservation_batches):
+            sim = simulate_paths(
+                dim=2,
+                n_paths=40_000,
+                contract=contract,
+                params=bs,
+                substeps_per_year=24,
+                antithetic=True,
+                seed=2026 + batch,
+                device=self.device,
+            )
+            w_t = sim["w_end"][-1].to(dtype=torch.float64)
+            disc = sim["cum_discount_survival"][-1].to(dtype=torch.float64)
+            estimates.append(float((disc * w_t).mean().item()))
+            self.assertEqual(float(sim["death_pv"].abs().max().item()), 0.0)
+            del sim
+        est = sum(estimates) / len(estimates)
         exact = contract.w0 * math.exp(-contract.fee_rate * contract.maturity)
         err_bps = price_error_bps(est, exact)
         self.assertLess(err_bps, 15.0, f"2D BS martingale error {err_bps:.2f} bps >= 15 bps")
-        # Zero mortality -> death_pv identically zero
-        self.assertEqual(float(sim["death_pv"].abs().max().item()), 0.0)
 
     def test_4d_heston_hw_martingale_property(self) -> None:
         contract = GMWBContract()
         hhw = HestonHWParams()
-        sim = simulate_paths(
-            dim=4,
-            n_paths=40_000,
-            contract=contract,
-            params=hhw,
-            substeps_per_year=24,
-            antithetic=True,
-            seed=2029,
-            device=self.device,
-        )
-        w_t = sim["w_end"][-1].to(dtype=torch.float64)
-        disc = torch.exp(-sim["int_r"].sum(dim=0).to(dtype=torch.float64))
-        est = float((disc * w_t).mean().item())
+        estimates = []
+        for batch in range(self.conservation_batches):
+            sim = simulate_paths(
+                dim=4,
+                n_paths=40_000,
+                contract=contract,
+                params=hhw,
+                substeps_per_year=24,
+                antithetic=True,
+                seed=2029 + batch,
+                device=self.device,
+            )
+            w_t = sim["w_end"][-1].to(dtype=torch.float64)
+            disc = torch.exp(-sim["int_r"].sum(dim=0).to(dtype=torch.float64))
+            estimates.append(float((disc * w_t).mean().item()))
+            del sim
+        est = sum(estimates) / len(estimates)
         exact = contract.w0 * math.exp(-contract.fee_rate * contract.maturity)
         err_bps = price_error_bps(est, exact)
         self.assertLess(err_bps, 20.0, f"4D Heston+HW martingale error {err_bps:.2f} bps >= 20 bps")
@@ -80,46 +91,50 @@ class TestMCBaselines(unittest.TestCase):
         contract = GMWBContract(fee_rate=0.0)
         hhw = HestonHWParams()
         mort = MortalityParams()
-        sim = simulate_paths(
-            dim=5,
-            n_paths=40_000,
-            contract=contract,
-            params=hhw,
-            mortality_params=mort,
-            substeps_per_year=24,
-            antithetic=True,
-            seed=2028,
-            device=self.device,
-            return_full_paths=True,
-        )
-        # Non-negativity of v and mu across entire fine grid
-        self.assertGreaterEqual(float(sim["v"].min().item()), 0.0)
-        self.assertGreaterEqual(float(sim["mu"].min().item()), 0.0)
-        self.assertGreaterEqual(float(sim["v_end"].min().item()), 0.0)
-        self.assertGreaterEqual(float(sim["mu_end"].min().item()), 0.0)
+        estimates = []
+        for batch in range(self.conservation_batches):
+            sim = simulate_paths(
+                dim=5,
+                n_paths=40_000,
+                contract=contract,
+                params=hhw,
+                mortality_params=mort,
+                substeps_per_year=24,
+                antithetic=True,
+                seed=2028 + batch,
+                device=self.device,
+                return_full_paths=True,
+            )
+            # Non-negativity of v and mu across entire fine grid
+            self.assertGreaterEqual(float(sim["v"].min().item()), 0.0)
+            self.assertGreaterEqual(float(sim["mu"].min().item()), 0.0)
+            self.assertGreaterEqual(float(sim["v_end"].min().item()), 0.0)
+            self.assertGreaterEqual(float(sim["mu_end"].min().item()), 0.0)
 
-        # Full-path shapes and wealth/index identity
-        n_steps = contract.n_periods * 24
-        self.assertEqual(sim["times"].shape, (n_steps + 1,))
-        self.assertEqual(sim["s_index"].shape, (n_steps + 1, 40_000))
-        self.assertEqual(sim["anniversary_step_indices"][-1], n_steps)
-        w_from_s = evolve_wealth_from_index(
-            sim["w"][0], sim["s_index"][0], sim["s_index"][-1], contract.fee_rate, contract.maturity
-        )
-        self.assertLess(float((w_from_s - sim["w"][-1]).abs().max().item()), 1e-4)
+            # Full-path shapes and wealth/index identity
+            n_steps = contract.n_periods * 24
+            self.assertEqual(sim["times"].shape, (n_steps + 1,))
+            self.assertEqual(sim["s_index"].shape, (n_steps + 1, 40_000))
+            self.assertEqual(sim["anniversary_step_indices"][-1], n_steps)
+            w_from_s = evolve_wealth_from_index(
+                sim["w"][0], sim["s_index"][0], sim["s_index"][-1], contract.fee_rate, contract.maturity
+            )
+            self.assertLess(float((w_from_s - sim["w"][-1]).abs().max().item()), 1e-4)
 
-        # Conservation: E[death_pv_total + D_total * W_T] = W_0 when alpha = 0
-        m = contract.n_periods
-        cum_d = sim["cum_discount_survival"].to(dtype=torch.float64)
-        dpv = sim["death_pv"].to(dtype=torch.float64)
-        total_death_pv = dpv[0].clone()
-        for k in range(1, m):
-            total_death_pv = total_death_pv + cum_d[k - 1] * dpv[k]
-        terminal_term = cum_d[-1] * sim["w_end"][-1].to(dtype=torch.float64)
-        est = float((total_death_pv + terminal_term).mean().item())
+            # Conservation: E[death_pv_total + D_total * W_T] = W_0 when alpha = 0
+            m = contract.n_periods
+            cum_d = sim["cum_discount_survival"].to(dtype=torch.float64)
+            dpv = sim["death_pv"].to(dtype=torch.float64)
+            total_death_pv = dpv[0].clone()
+            for k in range(1, m):
+                total_death_pv = total_death_pv + cum_d[k - 1] * dpv[k]
+            terminal_term = cum_d[-1] * sim["w_end"][-1].to(dtype=torch.float64)
+            estimates.append(float((total_death_pv + terminal_term).mean().item()))
+            self.assertGreater(float(total_death_pv.mean().item()), 0.05)
+            del sim
+        est = sum(estimates) / len(estimates)
         err_bps = price_error_bps(est, contract.w0)
         self.assertLess(err_bps, 20.0, f"5D mortality conservation error {err_bps:.2f} bps >= 20 bps")
-        self.assertGreater(float(total_death_pv.mean().item()), 0.05)
 
     def test_4d_to_2d_degenerate_limit_matches_bs(self) -> None:
         contract = GMWBContract()
@@ -372,6 +387,23 @@ class TestMartingaleControls(unittest.TestCase):
                 x = _martingale_increment(w, a, a * 0.9, step["s_ratio"], step["int_r"])
                 drift = weights @ x.numpy() / math.sqrt(math.pi)
                 self.assertLess(np.max(np.abs(drift)), 1e-12)
+
+    def test_rich_controls(self):
+        contract = GMWBContract()
+        policy = static_guaranteed_policy_fn(contract)
+        for dim, params in self.markets:
+            result = evaluate_policy_oos(
+                policy, dim, contract, params, n_paths=4096, batch_size=4096,
+                control_variate=True, rich_controls=True, dtype=torch.float64, device="cpu",
+            )
+            self.assertEqual(len(result["cv_mean"]), 6 if dim == 2 else 12)
+            for mean, se in zip(result["cv_mean"], result["cv_std_err"]):
+                self.assertLessEqual(abs(mean), 5 * se)
+            self.assertTrue(np.isfinite(result["cv_beta"]).all())
+        y = torch.arange(64, dtype=torch.float64)
+        adjusted, beta = _cross_fit_controls(y, y.new_zeros((64, 12)))
+        torch.testing.assert_close(adjusted, y)
+        self.assertEqual(beta.count_nonzero(), 0)
 
     def test_cross_fit_excludes_evaluation_fold(self):
         x = torch.arange(12, dtype=torch.float64)

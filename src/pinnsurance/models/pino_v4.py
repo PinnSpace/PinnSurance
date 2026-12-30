@@ -472,6 +472,8 @@ class FLParametricPINO(GMWBPINO):
 
             initial = best_loss = validate()
             best = deepcopy(net.state_dict())
+            best_opt = deepcopy(opt.state_dict())
+            best_step = 0
             done, log = 0, []
             cut = math.ceil(.6 * steps)
             budgets = (cut, steps - cut)
@@ -497,18 +499,25 @@ class FLParametricPINO(GMWBPINO):
                     done += 1
                     rejected = 0 if info.accepted else rejected + 1
                     stop = _stop_lm(info, rejected, 1e-12)
-                    if stop or j+1 == budget or (log_every and done % log_every == 0):
+                    # Check every accepted iterate independently of log frequency.
+                    if info.accepted or stop or j + 1 == budget or (log_every and done % log_every == 0):
                         loss = validate()
+                        if math.isfinite(loss) and loss < best_loss:
+                            best_loss, best_step = loss, done
+                            best = deepcopy(net.state_dict())
+                            best_opt = deepcopy(opt.state_dict())
+                    if stop or j + 1 == budget or (log_every and done % log_every == 0):
                         log.append(dict(step=done, loss=loss, train_loss=info.loss))
-                        if loss < best_loss:
-                            best_loss, best = loss, deepcopy(net.state_dict())
                     if stop:
                         break
                 net.load_state_dict(best)
+                opt.load_state_dict(best_opt)
             with torch.no_grad():
                 errors = self._errors(k, val)
-                periods[k] = dict(steps=done, log=log, jacobian=opt.jacobian, solver=method,
+                periods[k] = dict(steps=done, best_step=best_step, log=log, jacobian=opt.jacobian, solver=method,
                                   val_loss_initial=initial, val_loss_final=best_loss,
+                                  pde_mean=errors["interior"].mean().item(),
+                                  term_mean=errors["terminal"].mean().item() if k < m else 0.,
                                   pde_rmse=errors["interior"].square().mean().sqrt().item(),
                                   term_rmse=errors["terminal"].square().mean().sqrt().item()
                                   if k < m else 0.)

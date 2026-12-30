@@ -41,6 +41,9 @@ SOURCES = {
     "pilot_fl": "results_exp_plain/fltorch_metrics.json",
     "frozen": "results_exp_ratchet/frozen_counterfactual_300k.json",
     "old": "results_exp_ratchet/old_ratchet4d_backup.json",
+    "old_fl": "results_exp_shape_v2/old_plain_backup.json",
+    "old_v3": "results_exp_shape_v2/old_v3_modules_backup.json",
+    "submod": "results/submodularity_kill_test.json",
 }
 # Built by a separate job, so they may be missing while the documents already link to them.
 PENDING_TARGETS = {"docs/pinnsurance_report.pdf", "docs/pinnsurance_report.tex"}
@@ -149,73 +152,70 @@ class Checker:
 
 
 def check_plain(c: Checker, s: dict[str, Any]) -> None:
-    fl, base, gap = s["fl"], s["base"], s["gap"]
+    fl, base, old_fl = s["fl"], s["base"], s["old_fl"]
+    expected_cfg = {
+        "2d": (0.0, 32, 2, 70, 35, 2048, 2048, 256, 25.0, 0.15, "shape_convex", "silu"),
+        "4d": (0.0, 32, 2, 70, 35, 2048, 2048, 256, 25.0, 0.15, "shape_convex", "silu"),
+        "5d": (0.0, 40, 2, 80, 50, 2560, 2560, 256, 25.0, 0.15, "shape_convex", "silu"),
+    }
     for d, name in LABEL.items():
-        p, adam, dual, high = fl["pinn" + d], base[ADAM[d]], fl["dual_fl"][d], gap["plain"][d]["final"]
+        p, adam, dual, op = fl["pinn" + d], base[ADAM[d]], fl["dual_fl"][d], old_fl["pinn" + d]
         h, o = p["pinn_history"], p["oos"]["pinn"]
         ah, ao = adam["pinn_history"], adam["oos"]["pinn"]
         c.source(sorted(p["per_seed"]) == list(SEEDS) and p["primary_seed"] == 2026, f"pinn{d} has seeds {SEEDS}")
         c.row(BOTH, f"{d} Adam", name, "Adam", f"{adam['pinn_price']:.5f}", pm(ao["price"], ao["std_err"]),
               f"{ah['mean_pde_rmse']:.2e}", f"{ah['max_pde_rmse']:.2e}", f"{ah['total_elapsed_sec']:.1f}")
-        c.row(BOTH, f"{d} LM", name, "fltorch FP64 LM", f"{p['pinn_price']:.5f}", pm(o["price"], o["std_err"]),
+        c.row(BOTH, f"{d} old rwf_mlp", name, "rwf_mlp", f"{op['pinn_price']:.5f}", pm(op["oos"]["pinn"]["price"], op["oos"]["pinn"]["std_err"]),
+              f"{op['pinn_history']['mean_pde_rmse']:.2e}", f"{op['pinn_history']['max_pde_rmse']:.2e}", f"{op['pinn_history']['total_elapsed_sec']:.1f}")
+        c.row(BOTH, f"{d} shape_convex", name, "shape_convex", f"{p['pinn_price']:.5f}", pm(o["price"], o["std_err"]),
               f"{h['mean_pde_rmse']:.2e}", f"{h['max_pde_rmse']:.2e}", f"{h['total_elapsed_sec']:.1f}")
-        outside = 0
         for seed, q in p["per_seed"].items():
             cfg, w = q["config"], q["oos"]["pinn"]
             c.source(
-                (cfg["w_no_arb"], cfg["n_no_arb"], cfg["no_arb_weights"], cfg["n_rad_passes"], cfg["no_arb_margin"],
-                 cfg["inception_fraction"], cfg["hidden_dim"], cfg["num_layers"], cfg["arch"], cfg["activation"])
-                == (0.05, 1024, [1.0, 0.5, 6.0], 2, 0.0, 0.1, 48, 3, "rwf_mlp", "silu"),
-                f"pinn{d} seed {seed}: documented configuration",
+                (cfg["w_no_arb"], cfg["hidden_dim"], cfg["num_layers"], cfg["first_period_steps"], cfg["warm_period_steps"],
+                 cfg["n_pde"], cfg["n_term"], cfg["n_bc"], cfg["w_term"], cfg["reachable_fraction"], cfg["arch"], cfg["activation"])
+                == expected_cfg[d],
+                f"pinn{d} seed {seed}: documented shape_convex configuration",
             )
-            rows = cfg["n_pde"] + cfg["n_term"] + 4 * cfg["n_bc"] + 3 * cfg["n_no_arb"]
-            c.source(rows == 9728 and cfg["n_pde"] == 3584 and cfg["n_term"] == 2048, f"pinn{d} seed {seed}: 9,728 rows")
-            where = []
-            for lo, hi in (dual["ci95_interval"], high["ci95_interval"]):
-                price = q["pinn_price"]
-                where.append(f"{1e4 * (lo - price):.1f} bps below" if price < lo else
-                             f"{1e4 * (price - hi):.1f} bps above" if price > hi else "inside")
-            outside += seed != "2026" and where[0] != "inside"
+            lo, hi = dual["ci95_interval"]
+            c.source(lo <= q["pinn_price"] <= hi, f"pinn{d} seed {seed}: inside standard bracket")
             c.row(BOTH, f"{d} seed {seed}", name, seed, f"{q['pinn_price']:.5f}", pm(w["price"], w["std_err"]),
                   f"{1e4 * (q['pinn_price'] - w['price']):+.1f}", f"{q['mean_pde_rmse']:.2e}",
-                  f"{w['variance_reduction_factor']:.2f}×", f"{q['pinn_history']['total_elapsed_sec']:.1f}", *where)
-        c.source(outside == 1, f"{d}: exactly one non-primary price outside the standard bracket")
+                  f"{w['variance_reduction_factor']:.2f}×", f"{q['pinn_history']['total_elapsed_sec']:.1f}", "inside")
         t = p["multi_seed_summary"]
         c.row(BOTH, f"{d} seed mean", name, seeds_std(t["pinn_price"]), seeds_std(t["oos_price"]),
               f"{t['mean_pde_rmse']['mean']:.2e}")
         c.row(QUEUE, f"{d} seed mean", f"pinn{d}", seeds_std(t["pinn_price"]), seeds_std(t["oos_price"]))
         c.text_in(BOTH, f"{d} CV factor", f"{o['variance_reduction_factor']:.2f}×")
 
-    # Parameter count of a 48 x 3 RWF MLP: (in + 2) * 48 + 2 * 50 * 48 + 50, with d + 1 inputs.
-    params = [(dim + 1 + 2) * 48 + 2 * (48 + 2) * 48 + (48 + 2) for dim in (2, 4, 5)]
-    c.text_in(BOTH, "parameters", *(f"{x:,}" for x in params))
-    c.text_in(BOTH, "residual rows", "9,728", "w_no_arb", "1,024")
-    f2, a2 = fl["pinn2d"], base["stage1"]
+    c.source(fl["plain_seed_inclusion"]["n_inside"] == 9 and fl["plain_seed_inclusion"]["n_total"] == 9,
+             "9/9 plain seeds inside standard brackets")
+    c.text_in(DOCS, "9/9 inside", "9/9")
+    c.text_in(BOTH, "shape_convex params", "883", "46,787", "62,229", "5,120", "6,144")
+    f2, a2, o2 = fl["pinn2d"], base["stage1"], old_fl["pinn2d"]
     for key, label in (("pinn_vs_fd_bps", "Inception error"), ("surface_err_median_bps", "Surface median"),
                        ("surface_err_mean_bps", "Surface mean"), ("surface_err_max_bps", "Surface max")):
         extra = [seeds_std(f2["multi_seed_summary"][key], 2)] if key in f2["multi_seed_summary"] else []
-        c.row(BOTH, label, label, f"{a2[key]:.2f}", *(f"{f2['per_seed'][x][key]:.3f}" for x in SEEDS), *extra)
+        digits = 3 if key != "surface_err_mean_bps" else 3
+        c.row(BOTH, label, label, f"{a2[key]:.2f}", f"{o2[key]:.3f}", *(f"{f2['per_seed'][x][key]:.3f}" for x in SEEDS), *extra)
         if key != "surface_err_mean_bps":
-            c.text_in(DOCS, label + " 2D primary", f"{f2[key]:.3f}")
-    for key in ("mean_pde_rmse", "max_pde_rmse"):
-        change = 100 * (f2["pinn_history"][key] / a2["pinn_history"][key] - 1)
-        c.text_in(BOTH, "2D " + key + " vs Adam", f"{change:.1f}%")
-        c.source(change > 0, "2D PDE residual is higher than Adam's")
+            c.text_in(DOCS, label + " 2D primary", f"{f2[key]:.{digits}f}")
+    c.source(f2["pinn_history"]["mean_pde_rmse"] < a2["pinn_history"]["mean_pde_rmse"], "2D shape_convex PDE residual is below Adam's")
     c.row(METHOD, "CV table ratchet", "4D ratchet, own policy", *(
         slashed((fl["ratchet4d"]["per_seed"][x]["fl_4d_ratchet_oos"][k] for x in SEEDS), f)
         for k, f in (("raw_std_err", ".5f"), ("std_err", ".5f"), ("variance_reduction_factor", ".2f"))))
 
 
 def check_dual(c: Checker, s: dict[str, Any]) -> None:
-    fl, gap, up = s["fl"], s["gap"], s["up"]
+    fl, gap, up, old_fl = s["fl"], s["gap"], s["up"], s["old_fl"]
     for d, name in LABEL.items():
-        q, h = fl["dual_fl"][d], gap["plain"][d]["final"]
-        c.source(q["price_in_ci95"] and h["point_in_interval"], f"{d}: primary price inside both brackets")
+        q, h, oq = fl["dual_fl"][d], gap["plain"][d]["final"], old_fl["dual_fl"][d]
+        c.source(q["price_in_ci95"] and h["point_in_interval"], f"{d}: primary price inside standard & historical brackets")
         c.source(q["n_outer"] == 256 and h["n_outer"] == 384 and gap["plain"][d]["lb"]["n_paths"] == 600_000,
                  f"{d}: documented dual budgets")
         c.row(BOTH, f"{d} standard bracket", name, pm(q["lb_mean"], q["lb_se"]), pm(q["ub_mean"], q["ub_se"]),
               f"{q['point_estimate']:.5f}", ci(q["ci95_interval"]), pm(q["mean_gap_bps"], q["gap_se_bps"], 1, True),
-              f"{q['ci95_gap_bps']:.1f}", f"{up['dual'][d]['gap_bps']:.1f}", "Yes")
+              f"{q['ci95_gap_bps']:.1f}", f"{oq['ci95_gap_bps']:.1f}", f"{up['dual'][d]['gap_bps']:.1f}", "Yes")
         c.row(BOTH, f"{d} high-budget bracket", name, pm(h["lower_bound"], h["lower_se"], 6),
               pm(h["upper_bound"], h["upper_se"], 6), f"{h['point_estimate']:.5f}", ci(h["ci95_interval"]),
               pm(h["mean_gap_bps"], h["gap_se_bps"], 2, True), f"{h['ci95_gap_bps']:.2f}", "Yes")
@@ -239,7 +239,7 @@ def check_dual(c: Checker, s: dict[str, Any]) -> None:
 
 
 def check_pilot(c: Checker, s: dict[str, Any]) -> None:
-    fl, x, y = s["fl"], s["pilot"], s["pilot_fl"]
+    fl, x, y = s["old_fl"], s["pilot"], s["pilot_fl"]
     ratios = []
     for d, seed in (("2d", "2026"), ("4d", "2026"), ("5d", "2026"), ("5d", "2028")):
         old, new = x[f"{d}_s{seed}"]["old_results"]["summary"], x[f"{d}_s{seed}"]["new_pilot"]["summary"]
@@ -265,6 +265,23 @@ def check_pilot(c: Checker, s: dict[str, Any]) -> None:
     c.text_in(README, "pilot decision", "not promoted")
     c.text_in(METHOD, "pilot decision", "Not promoted")
     c.text_in(QUEUE, "pilot decision", "Ikke tatt i bruk")
+
+
+def check_submod(c: Checker, s: dict[str, Any]) -> None:
+    sub = s["submod"]
+    for g in sub["grids"]:
+        ic = g["slice_groups"]["interior_tau_gt_0"]["cellwise_rect"]
+        ac = g["slice_groups"]["all_slices_including_tau0"]["cellwise_rect"]
+        c.row(BOTH, f"submod {g['label']}", "×".join(map(str, g["grid"])),
+              f"{ic['max_positive_rect_bps']:.4f}", f"{100 * ic['frac_gt_1e-4']:.3f}%",
+              f"{ic['max_v_wa']:.2e}", f"{ic['pos_to_neg_ratio']:.2e}",
+              f"{ac['max_positive_rect_bps']:.4f}", f"{ac['max_v_wa']:.2e}")
+    chk = sub["finest_grid_shape_net_check"]
+    c.text_in(BOTH, "submod hotspot",
+              f"{chk['t0_inception_signed_err_bps']:+.3f}",
+              f"{chk['surface_51x31_t0']['median_abs_err_bps']:.3f}",
+              f"{chk['hotspots']['interior_cellwise_v_wa']['signed_err_bps']:+.3f}",
+              f"{chk['hotspots']['all_cellwise_v_wa']['signed_err_bps']:+.3f}")
 
 
 def check_ratchet(c: Checker, s: dict[str, Any]) -> None:
@@ -417,28 +434,29 @@ def check_modules(c: Checker, s: dict[str, Any]) -> None:
 
     # SR 26-2 sweep and the single-slice check
     sweep = v["sr26_2_multi_period"]
-    failing, worst_rms, n_models = [], 0.0, 0
+    worst_rms, n_models = 0.0, 0
     for d, models in sweep["models"].items():
         for name, q in models.items():
             n_models += 1
             m = q["summary"]
             c.source(q["n_points"] == 4096 and len(q["slices"]) + len(q["anniversary_checks"]) == 118,
                      f"{name}: 118 slices of 4,096 points")
-            c.source(q["passed_pde_residual"] and not q["passed_99pct"], f"{name}: passes the PDE gate, fails the shape gate")
-            failing.append(m["n_slices_failing_99pct"])
+            c.source(q["passed_pde_residual"] and q["passed_99pct"] and q["passed_strict"]
+                     and m["n_slices_failing_99pct"] == 0,
+                     f"{name}: passes PDE and strict shape gates (0/118)")
             worst_rms = max(worst_rms, m["max_pde_rms"])
             c.row(BOTH, "sweep " + name, DIMS[d], name + ".pt",
                   *(f"{m[g]['n_violations']:,} ({m[g]['worst_value']:.2e})" for g in ("delta", "gamma", "va")),
-                  f"{m['max_pde_rms']:.2e}", f"{m['n_slices_failing_99pct']}/118", "Pass", "FAIL")
+                  f"{m['max_pde_rms']:.2e}", "0/118", "Pass", "PASS")
     c.source(n_models == 9, "nine checkpoints in the sweep")
-    c.text_in(BOTH, "sweep range", f"{min(failing)} to {max(failing)}", f"{worst_rms:.2e}", "4,096", "SR 26-2", "April 17, 2026", "SR 11-7")
-    c.text_in(QUEUE, "sweep range", f"{min(failing)}-{max(failing)}", f"{worst_rms:.2e}".replace("e-0", "e-"), "SR 26-2", "9/9", "0/9")
+    c.text_in(BOTH, "sweep range", f"{worst_rms:.2e}", "4,096", "SR 26-2", "April 17, 2026", "SR 11-7", "0/118")
+    c.text_in(QUEUE, "sweep range", f"{worst_rms:.2e}".replace("e-0", "e-"), "SR 26-2", "9/9", "0/118")
     for d, name in LABEL.items():
         q = v["sr11_7"][d]
         w = q["worst_no_arb_violations"]
-        c.source(not q["passed_basic_bounds"], f"{d}: single-slice check fails")
+        c.source(q["passed_basic_bounds"], f"{d}: single-slice check passes")
         c.row(METHOD, "single slice " + d, name, f"{q['pde_residual_rms']:.3e}", f"{q['pde_residual_max_abs']:.3e}",
-              *(f"{w[g]['n_violations']} / {w[g]['min_val']:.2e}" for g in ("delta", "gamma", "sens_a")), "FAIL")
+              *(f"{w[g]['n_violations']} / {w[g]['min_val']:.2e}" for g in ("delta", "gamma", "sens_a")), "PASS")
         g = q["atm_hessian_greeks"]
         c.row(METHOD, "Hessian " + d, name, *(f"{g[k]:.4f}" for k in (
             "value", "delta", "gamma", "cross_wa", "vega_v", "vanna", "volga", "rho", "cross_wr", "cross_vr", "mort_sens") if k in g))
@@ -479,10 +497,10 @@ def check_modules(c: Checker, s: dict[str, Any]) -> None:
     shift, bnd = v["free_boundary"]["shift"], v["free_boundary"]["boundary"]
     missing = sum(x is None for k in ("w_surr", "dw_dv", "dw_dr") for w in shift[k] for x in w)
     missing += sum(x is None for k in ("w_surr", "residual") for x in bnd[k])
-    c.source(nulls + missing == total, "null conversions split into raw-CDF and boundary entries")
-    c.text_in(README, "null conversions", f"{total} non-finite values", f"{nulls} are the diagnostic", f"other {missing} are")
-    c.text_in(METHOD, "null conversions", f"{total} null conversions", f"{nulls} of the 32 replicates", f"other {missing} are")
-    c.text_in(QUEUE, "null conversions", f"{total} ikke-endelige", f"{nulls} gjelder", f"{missing} gjelder")
+    c.source(total == 0 and nulls == 22 and missing == 35, "0 non-finite conversions; 22 raw-CDF and 35 boundary nulls normalized explicitly")
+    c.text_in(README, "null conversions", "json_nonfinite_conversions", f"{nulls}", f"{missing}")
+    c.text_in(METHOD, "null conversions", "json_nonfinite_conversions.count = 0", f"{nulls} of the 32 replicates", f"{missing} absent surrender-boundary")
+    c.text_in(QUEUE, "null conversions", "json_nonfinite_conversions", f"{nulls}", f"{missing}")
 
     # FD convergence
     fd = v["fd_convergence"]
@@ -565,42 +583,34 @@ def check_baselines(c: Checker, s: dict[str, Any]) -> None:
 def check_prose(c: Checker, s: dict[str, Any]) -> None:
     """Statements in running text, tied to the sentence they belong to and recomputed from the metrics."""
     fl, v, base, up, gap, old = s["fl"], s["v3"], s["base"], s["up"], s["gap"], s["old"]
+    old_fl, old_v3 = s["old_fl"], s["old_v3"]
 
     def line(docs: str | Iterable[str], *tokens: str) -> None:
         c.row(docs, "statement", *tokens, table=False)
 
     # Plain solvers and brackets
     p2, a2 = fl["pinn2d"], base["stage1"]
-    rise = [100 * (p2["pinn_history"][k] / a2["pinn_history"][k] - 1) for k in ("mean_pde_rmse", "max_pde_rmse")]
+    op2 = old_fl["pinn2d"]
     drop = [100 * (1 - fl["pinn" + d]["pinn_history"]["mean_pde_rmse"] / base[ADAM[d]]["pinn_history"]["mean_pde_rmse"])
-            for d in ("4d", "5d")]
-    miss = {}
-    for d in DIMS:
-        lo, hi = fl["dual_fl"][d]["ci95_interval"]
-        price = fl["pinn" + d]["per_seed"]["2028"]["pinn_price"]
-        miss[d] = f"{1e4 * max(lo - price, price - hi):.1f} bps"
+            for d in ("2d", "4d", "5d")]
     median = seeds_std(p2["multi_seed_summary"]["surface_err_median_bps"], 2)
     widths = slashed((fl["dual_fl"][d]["ci95_gap_bps"] for d in DIMS), ".1f")
+    old_widths = slashed((old_fl["dual_fl"][d]["ci95_gap_bps"] for d in DIMS), ".1f")
     pilot_widths = slashed((s["pilot_fl"]["dual_fl"][d]["ci95_gap_bps"] for d in DIMS), ".1f")
-    line(README, "| Sampling-only 95% bracket width", slashed((up["dual"][d]["gap_bps"] for d in DIMS), ".1f"), widths,
-         slashed((gap["plain"][d]["final"]["ci95_gap_bps"] for d in DIMS), ".2f"))
+    line(README, "| Sampling-only 95% bracket width", slashed((up["dual"][d]["gap_bps"] for d in DIMS), ".1f"),
+         old_widths, widths, slashed((gap["plain"][d]["final"]["ci95_gap_bps"] for d in DIMS), ".2f"))
     line(README, "| 2D surface error vs FD", f"{a2['surface_err_median_bps']:.2f} / {a2['surface_err_max_bps']:.2f}",
+         f"{op2['surface_err_median_bps']:.3f} / {op2['surface_err_max_bps']:.3f}",
          f"{p2['surface_err_median_bps']:.3f} / {p2['surface_err_max_bps']:.3f}", median)
-    line(README, "Seed sensitivity is real", "2028", miss["5d"])
-    line(README, "2D PDE residuals got worse", f"{rise[0]:+.1f}%", f"{rise[1]:+.1f}%")
-    line(README, "2D PDE residuals deteriorated", f"{rise[0]:+.1f}%", f"{rise[1]:+.1f}%", f"{drop[0]:.1f}%", f"{drop[1]:.1f}%")
-    line(METHOD, "2D residuals.", f"{rise[0]:.1f}% higher", f"{rise[1]:.1f}% higher")
-    line(QUEUE, "2D, frø 2026", f"{p2['pinn_vs_fd_bps']:.3f}", f"{p2['surface_err_median_bps']:.3f}",
-         f"{p2['surface_err_max_bps']:.3f}", f"{rise[0]:.1f} %")
-    line(README, "2D accuracy is mixed", f"{p2['pinn_vs_fd_bps']:.3f}", f"{p2['per_seed']['2028']['pinn_vs_fd_bps']:.2f}")
+    line(README, "PDE residuals fall in all three", f"-{drop[0]:.1f}%", f"-{drop[1]:.1f}%", f"-{drop[2]:.1f}%")
+    line(METHOD, "Residuals. Compared with Adam", f"{drop[0]:.1f}%", f"{drop[1]:.1f}%", f"{drop[2]:.1f}%")
+    line(README, "2D accuracy & speed", f"{p2['multi_seed_summary']['pinn_vs_fd_bps']['mean']:.2f}",
+         f"{op2['surface_err_median_bps']:.3f}", f"{p2['surface_err_median_bps']:.3f}", median)
     line(METHOD, "2D accuracy.", f"{p2['pinn_vs_fd_bps']:.3f}", f"{p2['multi_seed_summary']['pinn_vs_fd_bps']['mean']:.2f}",
          f"{p2['surface_err_median_bps']:.3f}", f"{p2['surface_err_max_bps']:.3f}",
-         f"{a2['surface_err_median_bps']:.2f}", f"{a2['surface_err_max_bps']:.2f}")
+         f"{op2['surface_err_median_bps']:.3f}", f"{a2['surface_err_median_bps']:.2f}")
     spread = {d: fl["pinn" + d]["multi_seed_summary"] for d in DIMS}
-    line(README, "Policies are more stable", f"±{1e4 * spread['5d']['pinn_price']['std']:.1f}", f"±{1e4 * spread['5d']['oos_price']['std']:.1f}")
     line(METHOD, "Policy values vary by only", *(f"{1e4 * spread[d]['oos_price']['std']:.1f}" for d in DIMS))
-    line(METHOD, "Prices outside the standard bracket", *miss.values())
-    line(QUEUE, "Frø 2028 ligger utenfor", *miss.values())
     line(README, "small standard errors come from", *(f"{fl['pinn' + d]['oos']['pinn']['variance_reduction_factor']:.2f}×" for d in DIMS))
     for d in DIMS:
         q = [fl["pinn" + d]["per_seed"][x]["oos"]["pinn"] for x in SEEDS]
@@ -620,13 +630,13 @@ def check_prose(c: Checker, s: dict[str, Any]) -> None:
     pilots = [gap["plain"][d]["pilot"] for d in ("4d", "5d")]
     line(METHOD, "cuts the pilot UB standard error", *(f"{q['baseline_se_bps']:.2f} to {q['improved_se_bps']:.2f}" for q in pilots))
 
-    # Pilot
+    # Pilot (compared against superseded rwf_mlp)
     new2 = s["pilot_fl"]["pinn2d"]
-    line(README, "Pricing got worse", f"{p2['surface_err_median_bps']:.2f} to {new2['surface_err_median_bps']:.2f}", widths, pilot_widths)
-    line(METHOD, "Cost. The 2D surface median", f"{p2['surface_err_median_bps']:.2f} to {new2['surface_err_median_bps']:.2f}",
-         f"{p2['surface_err_max_bps']:.1f} to {new2['surface_err_max_bps']:.1f}")
-    line(QUEUE, "Pilot med sterkere", "11-17×", f"{p2['surface_err_median_bps']:.2f} til {new2['surface_err_median_bps']:.2f}")
-    late = [1e4 * (q["pinn_price"] - q["oos_price"]) for q in (fl["pinn5d"]["per_seed"]["2028"], s["pilot_fl"]["pinn5d"]["per_seed"]["2028"])]
+    line(README, "Pricing got worse", f"{op2['surface_err_median_bps']:.2f} to {new2['surface_err_median_bps']:.2f}", old_widths, pilot_widths)
+    line(METHOD, "Cost. The 2D surface median", f"{op2['surface_err_median_bps']:.2f} to {new2['surface_err_median_bps']:.2f}",
+         f"{op2['surface_err_max_bps']:.1f} to {new2['surface_err_max_bps']:.1f}")
+    line(QUEUE, "Pilot med sterkere", "11-17×", f"{op2['surface_err_median_bps']:.2f} til {new2['surface_err_median_bps']:.2f}")
+    late = [1e4 * (q["pinn_price"] - q["oos_price"]) for q in (old_fl["pinn5d"]["per_seed"]["2028"], s["pilot_fl"]["pinn5d"]["per_seed"]["2028"])]
     line(METHOD, "Exception. 5D seed 2028", f"{late[0]:+.1f} to {late[1]:+.1f}")
 
     # Ratchet
@@ -751,9 +761,9 @@ def check_prose(c: Checker, s: dict[str, Any]) -> None:
     line(README, "At k = 1 a boundary", f"{ref['w_surr'][1][1]:.4f}")
     line(METHOD, "In the base state ($k = 1$", f"{ref['w_surr'][1][1]:.4f}", f"{ref['dw_dv'][1][1]:+.3f}", f"{ref['dw_dr'][1][1]:.3f}",
          f"{min(every):.4f}", f"{max(every):.4f}", *(f"{z:.4f}" for z in other))
-    sweep, coarse = v["sr26_2_multi_period"]["models"]["2d"]["fl_pinn_2d"], s["pilot"]["2d_s2026"]["old_results"]
-    line(METHOD, "Where they occur", f"{sweep['summary']['gamma']['worst_value']:.1f}")
-    line(METHOD, "More points find worse", f"{coarse['summary']['gamma']['worst_value']:.1f}")
+    sweep = old_v3["sr26_2_multi_period"]["models"]["2d"]["fl_pinn_2d"]
+    coarse = s["pilot"]["2d_s2026"]["old_results"]
+    line(METHOD, "Historical comparison.", f"{sweep['summary']['gamma']['worst_value']:.1f}", f"{coarse['summary']['gamma']['worst_value']:.1f}")
     uplift = [q["uplift_rmse_bps"] for q in v["calibration"]["hybrid_mc_parity"]["regime_summary"]]
     line(METHOD, "Against sampling error", f"{min(uplift):.1f} to {max(uplift):.1f}")
     cal, curve = v["calibration"], v["yield_curve_hw"]
@@ -810,18 +820,19 @@ def check_stale(c: Checker) -> None:
         c.absent(DOCS, pattern, why, unless=history + r"|1-Yr Forward BOF 99\.5% VaR SCR|Bias reduced|narrowing from")
     c.text_in(README, "superseded forward run is labelled", "Superseded", "8.87%")
     c.text_in(BOTH, "variance-swap correction", "E[Y^+]")
-    c.text_in(DOCS, "test count", "398")
+    c.text_in(DOCS, "test count", "429")
     c.text_in(README, "requirement", "forward-laplacian-torch>=0.4.1,<0.5")
     c.text_in(README, "provenance", "run_manifest", "stage_runs")
-    c.text_in(README, "preset warning", "The current standard preset is not the one behind the headline plain results")
-    c.text_in(METHOD, "preset warning", "Preset warning")
-    c.text_in(QUEUE, "open work", "Fase 6", "Astra runde 2", "10 treningsfrø", "monotont og konvekst")
+    c.text_in(README, "preset aligned", "matches all 12 published plain and ratchet seeds with zero configuration differences")
+    c.text_in(METHOD, "preset aligned", "matches all 12 published plain and ratchet seeds with zero configuration differences")
+    c.text_in(QUEUE, "open work", "Fase 6b", "Astra runde 2", "10 treningsfrø")
     runner = (c.root / "scripts/run_fltorch_benchmarks.py").read_text(encoding="utf-8")
     preset = runner[runner.index('"standard": {'):]
-    for d, weights in (("2d", "(2.0, 2.0, 8.0)"), ("4d", "(2.0, 1.5, 8.0)"), ("5d", "(2.0, 1.5, 8.0)")):
+    for d, hdim, steps in (("2d", 32, 70), ("4d", 32, 70), ("5d", 40, 80)):
         block = preset[preset.index(f'"pinn{d}": {{'):][:900]
-        c.source(re.search(r'"n_no_arb": 2048,', block) and f'"no_arb_weights": {weights}' in block,
-                 f"the standard preset of pinn{d} still differs from the headline run, as the warning says")
+        c.source('"arch": "shape_convex",' in block and '"w_no_arb": 0.0,' in block
+                 and f'"hidden_dim": {hdim},' in block and f'"first_period_steps": {steps},' in block,
+                 f"the standard preset of pinn{d} uses the promoted shape_convex v2 configuration")
     pin = (c.root / "pyproject.toml").read_text(encoding="utf-8")
     c.source("forward-laplacian-torch>=0.4.1,<0.5" in pin, "pyproject.toml pins fltorch as documented")
 
@@ -882,7 +893,8 @@ def check_structure(c: Checker, strict_links: bool) -> None:
     c.text_in(README, "commands", "--pinn-seeds 2026 2027 2028", "--ratchet-seeds 2026 2027 2028",
               "--pino-eval-only --pino-refresh-certs", "run_v3_modules.py --sr-points 4096", "scripts/run_gap_tightening.py",
               "unittest discover -s tests -v", '"src;tests"', 'method="nested_mc"')
-    c.text_in(README, "documents", "docs/theory_derivations.md", "docs/pinnsurance_report.pdf", "docs/pinnsurance_report.tex")
+    c.text_in(README, "documents", "docs/theory_derivations.md", "docs/pinnsurance_report.pdf", "docs/pinnsurance_report.tex",
+              "docs/shape_preserving_fl_qvi_paper.pdf", "docs/shape_preserving_fl_qvi_paper.tex")
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -896,7 +908,7 @@ def main(argv: list[str] | None = None) -> int:
 
     data = {k: json.loads((args.root / p).read_text(encoding="utf-8")) for k, p in SOURCES.items()}
     c = Checker(args.root)
-    for check in (check_plain, check_dual, check_pilot, check_ratchet, check_pino, check_modules, check_baselines, check_prose):
+    for check in (check_plain, check_dual, check_pilot, check_submod, check_ratchet, check_pino, check_modules, check_baselines, check_prose):
         check(c, data)
     check_stale(c)
     check_structure(c, args.strict_links)

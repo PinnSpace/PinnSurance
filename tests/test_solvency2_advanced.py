@@ -420,6 +420,14 @@ class _FixedPayout:
 
 
 class TestRareEventSCR(unittest.TestCase):
+    def test_raw_cdf_crossing(self):
+        losses = np.arange(1000.)
+        for weight, expected in ((.99, None), (1., 994.)):
+            result = _weighted_scr(losses, np.full_like(losses, weight))
+            self.assertAlmostEqual(result["weight_sum_ratio"], weight)
+            self.assertIs(result["raw_cdf_crossed_995"], expected is not None)
+            self.assertEqual(result["var_995_raw_cdf"], expected)
+
     def test_weighted_boundary_mass(self):
         losses = np.array([0., 1., 1., 3.])
         weights = np.array([1.95, 0.02, 0.025, 0.005])
@@ -429,7 +437,7 @@ class TestRareEventSCR(unittest.TestCase):
         self.assertEqual(metrics["var_995_hajek"], 1.)
         self.assertAlmostEqual(metrics["es_995"], 1.5)
         self.assertAlmostEqual(metrics["es_995_hajek"], 2.)
-        self.assertTrue(np.isnan(metrics["var_995_raw_cdf"]))
+        self.assertIsNone(metrics["var_995_raw_cdf"])
         self.assertEqual(_weighted_scr(losses, 2 * weights)["var_995_raw_cdf"], 1.)
 
     def test_scrambled_copula(self):

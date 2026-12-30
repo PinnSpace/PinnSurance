@@ -24,6 +24,7 @@ from pinnsurance.models.fl_qvi_pinn import (
     FLPeriodNet,
     _balanced_worst,
     _lm_solver,
+    _optimizer_state,
 )
 from pinnsurance.models.fl_ratchet_pinn import FLRatchetQVIPINN
 from pinnsurance.models.pino_policy_polish import polish_pino_on_policy_trajectories
@@ -35,7 +36,7 @@ from pinnsurance.models.qvi_pinn import (
     PeriodNet,
     apply_impulse_operator,
 )
-from pinnsurance.solvers.fd_2d import FD2DSolver
+from pinnsurance.solvers.fd_2d import FD2DSolver, exact_w0_value
 from pinnsurance.specs import (
     BlackScholesParams,
     GMWBContract,
@@ -135,6 +136,20 @@ class TestPeriodNet(TestCase):
 
 
 class TestOperators(TestCase):
+    def test_reachable_rows_preserved_and_priced(self):
+        for case in ("2d", "4d", "5d"):
+            m = small_model(case)
+            p = m._make_pool(1, 64, 48, 8, 9, 123, inception_fraction=.125,
+                             reachable_fraction=.25, n_no_arb=32, shape_tau_min=.03)
+            self.assertEqual(p.reserved, (24, 18))
+            self.assertTrue((p.term[:12, 2] == m.contract.a0_norm).all())
+            self.assertTrue((p.term[:, 0] == 0).all())
+            self.assertAllClose(p.term_target, m._terminal_target(1, p.term, 9, 0), 1e-14)
+            q = m._adapt_pool(1, p, 133, 9)
+            self.assertAllClose(q.term[:18], p.term[:18], 0.)
+            self.assertAllClose(q.interior.x[:24], p.interior.x[:24], 0.)
+            self.assertTrue((q.shape_x[:, 0] >= .03 * m.contract.dt).all())
+
     def test_shape_residual_includes_put_derivatives(self):
         model = small_model("5d")
         x = model._sample_states(48, 19)
@@ -320,7 +335,8 @@ class TestOperators(TestCase):
         m = small_model("2d")
         for kwargs in (dict(inception_fraction=1.1), dict(n_rad_passes=4), dict(n_no_arb=0),
                        dict(no_arb_weights=(1., -1., 1.)), dict(no_arb_margin=float("nan")),
-                       dict(no_arb_beta=0.)):
+                       dict(no_arb_beta=0.), dict(shape_tau_min=0.), dict(reachable_fraction=-.1),
+                       dict(inception_fraction=.8, reachable_fraction=.3)):
             with self.subTest(kwargs=kwargs), self.assertRaises(ValueError):
                 m.fit(**kwargs)
 
@@ -384,6 +400,20 @@ class TestOperators(TestCase):
 
 
 class TestLayerwiseJacobian(TestCase):
+    def test_reachable_jacobian(self):
+        m = small_model("5d", noise=.05)
+        pool = m._make_pool(1, 32, 24, 8, 9, 23, reachable_fraction=.25)
+        net = m.period_nets["1"]
+
+        def residuals():
+            return m._weighted(m._errors(1, pool), pool, COEF)
+
+        opt = m._optimizer(net)
+        _, actual = opt.linearize(residuals)
+        _, expected = m._optimizer(net, jacobian="autograd").linearize(residuals)
+        self.assertEqual(opt.jacobian, "layerwise")
+        self.assertLess(float((actual - expected).abs().max()), 1e-12)
+
     def test_every_dimension_and_period(self):
         """The strict mode raises instead of falling back, and is checked against autograd."""
         for case in CASES:
@@ -482,7 +512,105 @@ class TestLayerwiseJacobian(TestCase):
         self.assertEqual(calls, ["layerwise"])
 
 
+class TestPlainDepletedDP(TestCase):
+    def test_anniversary_regret_and_training(self):
+        a = torch.tensor([.037, .1, .235, 1.], dtype=torch.float64).repeat(3)
+        r = torch.tensor([-.02, .03, .08], dtype=a.dtype).repeat_interleave(4)
+        w = torch.zeros_like(a)
+        for dim in (2, 4):
+            model = FLBackwardQVIPINN(dim, use_depleted_dp=True, hidden_dim=8, device="cpu")
+            dp = model.depleted_dp
+            self.assertEqual(dp.n_slopes, 10)
+            if dim == 2:
+                self.assertAlmostEqual(model.eval_value(0., 0., 1.), exact_w0_value(), delta=1e-10)
+            factors = [] if dim == 2 else [w + .04, r]
+            x = torch.stack([w, w, a, *factors], 1)
+            for k in range(1, model.contract.n_periods):
+                optimum = dp.eval(k, 0., a, r)
+                self.assertAllClose(model._continuation(k)(w, a, *factors), dp.eval_continuation(k, a, r), 1e-12)
+                for steps in (0, 2):
+                    g, stop = model.policy_fn(k, w, a, r=r, n_gamma=4, refine_steps=steps)
+                    self.assertFalse(stop.any())
+                    self.assertTrue(((g >= 0) & (g <= a)).all())
+                    value = withdrawal_cashflow(g, .1, .1) + dp.eval_continuation(k, a-g, r)
+                    self.assertAllClose(value, optimum, 1e-8)
+                    base = model.period_nets[str(k)].baseline(*x.unbind(1))[:, 0]
+                    self.assertAllClose(model._terminal_target(k, x, 4, steps) + base, optimum, 1e-8)
+
+    def test_cutoff_mortality_and_greeks(self):
+        for dim, params in (CASES["2d_mortality"], CASES["4d_gompertz"]):
+            model = FLBackwardQVIPINN(dim, market_params=params, device="cpu", use_depleted_dp=True)
+            self.assertIs(model.depleted_dp, FLBackwardQVIPINN(
+                dim, market_params=params, device="cpu", use_depleted_dp=True).depleted_dp)
+            if dim == 2:
+                self.assertAlmostEqual(model.eval_value(0., 0., 1.), exact_w0_value(bs_params=params), delta=1e-10)
+            else:
+                self.assertEqual(model.depleted_dp.mortality_age_x0, 65.)
+            w = torch.tensor([0., 1e-7, 1.00001e-7, .5], dtype=torch.float64)
+            factors = [] if dim == 2 else [w * 0 + .04, w * 0 + .03]
+            args = (w, torch.full_like(w, .235), *factors)
+            with patch.object(model, "use_depleted_dp", False):
+                old = model.eval_value(.5, w, .235)
+                old_cont = model._continuation(1)(*args)
+            self.assertAllClose(model._continuation(1)(*args)[2:], old_cont[2:], 0.)
+            value = model.eval_value(.5, w, .235)
+            self.assertAllClose(value[2:], old[2:], 0.)
+            exact = model.depleted_dp.eval_with_grads(1, .5, .235)
+            self.assertAllClose(value[:2], exact["V"].expand(2), 1e-12)
+            greeks = model.eval_value_and_greeks(.5, w, .235)
+            self.assertAllClose(greeks["V"], value, 1e-12)
+            if dim == 4:
+                self.assertAllClose(greeks["rho"][:2], exact["V_r"].expand(2), 1e-12)
+                self.assertAllClose(greeks["vega_v"][:2], [0., 0.], 0.)
+
+    def test_checkpoint_and_zero_guarantee(self):
+        with self.assertRaisesRegex(ValueError, "2D and 4D"):
+            FLBackwardQVIPINN(5, device="cpu", use_depleted_dp=True)
+        c = GMWBContract(guaranteed_rate=0.)
+        model = FLBackwardQVIPINN(2, contract=c, device="cpu", use_depleted_dp=True)
+        self.assertAlmostEqual(model.eval_value(0., 0., 1.), exact_w0_value(c), delta=1e-10)
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "plain.pt"
+            model.save(path)
+            self.assertTrue(model.load(path, "cpu").use_depleted_dp)
+            self.assertFalse(model.load(path, "cpu", use_depleted_dp=False).use_depleted_dp)
+            old = torch.load(path, weights_only=True, map_location="cpu")
+            del old["use_depleted_dp"]
+            torch.save(old, path)
+            self.assertFalse(model.load(path, "cpu").use_depleted_dp)
+            self.assertTrue(model.load(path, "cpu", use_depleted_dp=True).use_depleted_dp)
+
+
 class TestEvaluation(TestCase):
+    def test_signed_anniversary_decomposition(self):
+        m = small_model("2d", GMWBContract(maturity=3., n_periods=3))
+        paths = dict(w_ratio=torch.tensor([[0., 1.], [1., 1.], [1., 1.]], dtype=torch.float64),
+                     cum_discount_survival=torch.full((3, 2), .75, dtype=torch.float64))
+        w, a = paths["w_ratio"][0], torch.ones(2, dtype=torch.float64)
+        target = apply_impulse_operator(m._continuation(1), w, a, m.contract, n_gamma=9)[0]
+        want = .75 * (m.eval_value(1., w, a, side="minus") - target)
+        errors, depleted = m.anniversary_residuals(paths, n_gamma=9)
+        self.assertEqual(errors.shape, (2, 2))
+        self.assertAllClose(errors[0], want, 1e-13)
+        self.assertAllClose(depleted[0], want * (w == 0), 1e-13)
+        with patch.object(m, "policy_fn", return_value=(torch.zeros_like(w), w.bool())):
+            errors, _ = m.anniversary_residuals(paths)
+            self.assertEqual(float(errors[1, 1]), 0.)
+
+    def test_shape_factory_checkpoint(self):
+        from pinnsurance.models.fl_shape_net import FLShapePeriodNet
+
+        options = dict(n_strikes=3, n_a_gates=4)
+        model = FLBackwardQVIPINN(2, TWO_PERIODS, arch="shape_convex", net_kwargs=options, device="cpu")
+        options["n_strikes"] = 9
+        self.assertIsInstance(model.period_nets["1"], FLShapePeriodNet)
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "shape.pt"
+            model.save(path)
+            other = FLBackwardQVIPINN.load(path, device="cpu")
+        self.assertEqual(other.net_kwargs, dict(n_strikes=3, n_a_gates=4))
+        self.assertAllClose(model.eval_value(0., W, A), other.eval_value(0., W, A), 0.)
+
     def test_greeks_match_autograd(self):
         for case in CASES:
             model = small_model(case)
@@ -621,6 +749,7 @@ class TestEvaluation(TestCase):
                 ckpt = torch.load(path, weights_only=True)
                 self.assertEqual(ckpt.pop("arch"), arch)
                 if arch == "modified_mlp":
+                    ckpt.pop("net_kwargs")
                     torch.save(ckpt, path)  # legacy checkpoint
                 loaded = FLBackwardQVIPINN.load(path, device="cpu")
                 self.assertEqual(loaded.arch, arch)
@@ -646,6 +775,33 @@ class TestEvaluation(TestCase):
         for t in (0.0, 1.0, 1.5):
             got, want = (x.eval_value(t, W, A, V, R, MU) for x in (loaded, m))
             self.assertTrue(torch.equal(got, want))
+
+
+def seed_stability(dim: int = 2):
+    """Optional paired CPU benchmark, separate from the fast unittest suite.
+
+    With src and tests on PYTHONPATH run
+    python -c "from test_fl_qvi_pinn import seed_stability; print(seed_stability())".
+    Only the constant-rate 2D contract has a matching FD oracle.
+    """
+    c = GMWBContract(maturity=3., n_periods=3)
+    fd = FD2DSolver(contract=c, n_w=161, n_a=51, n_tau=40).solve().price_at_inception() if dim == 2 else None
+    results = {}
+    for fraction in (0., .2):
+        prices, rms = [], []
+        for seed in range(2026, 2031):
+            m = FLBackwardQVIPINN(dim, c, hidden_dim=16, num_layers=2, arch="rwf_mlp", device="cpu")
+            h = m.fit(40, 25, n_pde=256, n_term=192, n_bc=32, n_gamma=17, seed=seed,
+                      scaling="identity", log_every=0, inception_fraction=.1, reachable_fraction=fraction,
+                      w_no_arb=.05, n_no_arb=64, no_arb_weights=(1., .5, 6.))
+            if any(p["jacobian"] != "layerwise" for p in h["periods"].values() if p["steps"]):
+                raise AssertionError("unexpected Jacobian fallback")
+            prices.append(h["price_at_inception"])
+            rms.append(h["mean_pde_rmse"])
+        results[fraction] = dict(prices=prices, sd_bps=float(np.std(prices, ddof=1) * 1e4),
+                                 max_fd_bps=None if fd is None else max(abs(x - fd) for x in prices) * 1e4,
+                                 mean_pde_rmse=float(np.mean(rms)))
+    return results
 
 
 class TestTraining2D(TestCase):
@@ -713,6 +869,19 @@ class TestTraining2D(TestCase):
 
 
 class TestTrainingSmoke(TestCase):
+    def test_optimizer_snapshot_is_independent(self):
+        net = small_model("2d").period_nets["1"]
+        opt = FLBackwardQVIPINN._optimizer(net)
+        opt._diag = torch.ones(4)
+        saved = _optimizer_state(opt)
+        opt._diag.zero_()
+        self.assertTrue((saved["diag"] == 1).all())
+        opt.load_state_dict(saved)
+        damping = opt.damping
+        opt.resampled()
+        self.assertEqual(opt.damping, damping)
+        self.assertTrue((opt._diag == 1).all())
+
     def check(self, case: str, **options):
         dim, params = CASES[case]
         m = FLBackwardQVIPINN(dim, TWO_PERIODS, params, hidden_dim=16, num_layers=2, device="cpu")

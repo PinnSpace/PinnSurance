@@ -847,6 +847,7 @@ def _precompute_impulse_operator_tables(
     a_grid: torch.Tensor,
     contract: GMWBContract,
     n_gamma: int,
+    use_residual_interp: bool = False,
 ) -> dict[str, torch.Tensor]:
     """Precompute state-grid PCHIP-in-w / linear-in-a tables for vectorized impulse control."""
     n_w = int(w_grid.shape[0])
@@ -887,7 +888,7 @@ def _precompute_impulse_operator_tables(
     idx10 = ((iw + 1) * n_a + ia).reshape(-1)
     idx11 = ((iw + 1) * n_a + (ia + 1)).reshape(-1)
 
-    return {
+    tables = {
         "cf_cand": cf_cand,
         "surr_grid": surr_grid,
         "surr_guard": surr_guard,
@@ -905,6 +906,10 @@ def _precompute_impulse_operator_tables(
         "dw10": (hw11 * one_m_ta).reshape(-1),
         "dw11": (hw11 * ta).reshape(-1),
     }
+    if use_residual_interp:
+        tables["reference"] = _impulse_reference(w_mesh, a_mesh, contract)
+        tables["post_reference"] = _impulse_reference(w_post, a_post, contract)
+    return tables
 
 
 def _apply_grid_impulse_control(
@@ -915,6 +920,8 @@ def _apply_grid_impulse_control(
 ) -> torch.Tensor:
     """Apply exact anniversary impulse control ``M`` to ``u_plus`` of shape ``(B_out, n_w, n_a)``."""
     b_out, n_w, n_a = u_plus.shape
+    if "reference" in tables:
+        u_plus = u_plus - tables["reference"]
     du_dw = _pchip_slopes_w(w_grid, u_plus)
     u_flat = u_plus.reshape(b_out, n_w * n_a)
     d_flat = du_dw.reshape(b_out, n_w * n_a)
@@ -931,6 +938,8 @@ def _apply_grid_impulse_control(
         + tables["dw11"][None, :] * d_flat[:, i11]
     ).reshape(b_out, n_w, n_a, n_gamma)
 
+    if "post_reference" in tables:
+        v_post += tables["post_reference"]
     v_post = torch.where(tables["exhausted"][None, :, :, :], torch.zeros_like(v_post), v_post)
     best_withdraw = (tables["cf_cand"][None, :, :, :] + v_post).max(dim=-1).values
 
@@ -978,6 +987,12 @@ def _lognormal_max_mean(
     d1 = (f.log() - x.log()) / vol + 0.5 * vol
     value = x * torch.special.ndtr(vol - d1) + f * torch.special.ndtr(d1)
     return torch.where(regular, value, torch.maximum(forward, strike))
+
+
+def _impulse_reference(w: torch.Tensor, a: torch.Tensor, contract: GMWBContract) -> torch.Tensor:
+    """Smooth terminal payoff with fixed total log-variance 0.04."""
+    strike = a - contract.surrender_penalty * (a - contract.g_step).clamp_min(0.)
+    return _lognormal_max_mean(w, strike, w.new_tensor(.04))
 
 
 # Factor shock belonging to each factor Greek: (row of `increments`, correlation with equity).
@@ -1167,6 +1182,7 @@ def compute_dual_upper_bound(
     strict_finite: bool = False,
     lower_bound: float | None = None,
     lower_se: float = 0.0,
+    use_residual_interp: bool = False,
 ) -> dict[str, Any]:
     """Estimate the Brown-Smith-Sun (2010) information-relaxation dual upper bound.
 
@@ -1211,6 +1227,9 @@ def compute_dual_upper_bound(
     antithetic : bool
         Pair even outer samples of size at least four. SE uses independent pair averages.
         Nested inner stratification is independent of this option.
+    use_residual_interp : bool
+        Interpolate post-action residuals around a smooth terminal payoff. The
+        separate pre-action wealth transport keeps its ordinary interpolation.
     use_mixed_innovations : bool
         Hedge the centered wealth-factor cross terms (ito only; no effect in 2D).
     use_exact_terminal_hedge : bool
@@ -1326,7 +1345,9 @@ def compute_dual_upper_bound(
     )
     a_grid = torch.linspace(float(b.a_min), float(b.a_max), n_a, dtype=dtype, device=dev)
     slopes = asymptotic_slopes(c)  # 1-indexed: slopes[k] is asymptotic slope at t_k^-
-    impulse_tables = _precompute_impulse_operator_tables(w_grid, a_grid, c, n_gamma=n_gamma)
+    impulse_tables = _precompute_impulse_operator_tables(
+        w_grid, a_grid, c, n_gamma=n_gamma, use_residual_interp=use_residual_interp
+    )
 
     w0_t = torch.tensor([float(c.w0)], dtype=dtype, device=dev)
     a0_t = torch.tensor([float(c.a0_norm)], dtype=dtype, device=dev)
@@ -1473,6 +1494,7 @@ def compute_dual_upper_bound(
         "use_mixed_innovations": use_mixed_innovations,
         "use_exact_terminal_hedge": use_exact_terminal_hedge,
         "nonfinite_greek_count": n_bad,
+        "use_residual_interp": use_residual_interp,
         **gaps,
         "elapsed_sec": elapsed_sec,
         "pathwise_bounds": pathwise_bounds,

@@ -63,7 +63,8 @@ class TestOperator(unittest.TestCase):
                 torch.testing.assert_close(r, slow[0], atol=1e-14, rtol=0)
                 error = (J - slow[1]).abs().max().item()
                 print(arch, k, error)
-                self.assertLess(error, 1e-11)
+                self.assertEqual(opt.jacobian, "layerwise")
+                self.assertLess(error, 1e-12)
 
     def test_maturity_tail_and_exhaustion(self):
         for mode in ("linear", "hw_gompertz"):
@@ -267,6 +268,34 @@ class TestOperator(unittest.TestCase):
         for k in (1, 2):
             self.assertEqual(plain["periods"][k]["val_loss_initial"],
                              balanced["periods"][k]["val_loss_initial"])
+
+    def test_unlogged_best_and_optimizer_restored(self):
+        m = model(width=4)
+        markers = []
+        dampings = iter([7., 11., 13., 9., 17., 19.])
+        original = fl.LevenbergMarquardt.load_state_dict
+
+        def restore(opt, state):
+            markers.append(state["damping"])
+            return original(opt, state)
+
+        def step(opt, closure):
+            opt.damping = next(dampings)
+            return SimpleNamespace(accepted=True, damping=1., loss=1.)
+
+        # Force the minimum at the unlogged first step of each first pass.
+        losses = iter([4., 1., 2., 3.] * 2)
+        def score(*args):
+            return {"interior": torch.tensor([next(losses)])}
+
+        with (patch.object(m, "_weighted", side_effect=score),
+              patch.object(fl.LevenbergMarquardt, "step", step),
+              patch.object(fl.LevenbergMarquardt, "load_state_dict", restore)):
+            h = m.fit(3, 3, 12, 8, 3, log_every=0)
+        for row in h["periods"].values():
+            self.assertEqual(row["best_step"], 1)
+            self.assertEqual(row["val_loss_final"], 1.)
+        self.assertEqual(markers, [7., 7., 9., 9.])
 
     def test_stall_guard_and_ntk_weights(self):
         m = model(width=4)

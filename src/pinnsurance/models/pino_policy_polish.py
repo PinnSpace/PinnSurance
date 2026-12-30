@@ -18,7 +18,8 @@ from pinnsurance.models.pino_v4 import _arb_count, _check_refinement, _impulse
 
 @torch.no_grad()
 def sample_on_policy_trajectories(
-    model, n_paths=1024, *, substeps_per_year=12, seed=2026, n_gamma: int = 41, refine_steps: int = 0
+    model, n_paths=1024, *, substeps_per_year=12, seed=2026, n_gamma: int = 41, refine_steps: int = 0,
+    inception_share: float = .5,
 ) -> dict[int, dict[str, Tensor]]:
     """Return period -> {interior, terminal}, each FP64 (N, 10) on model.device.
 
@@ -28,6 +29,8 @@ def sample_on_policy_trajectories(
     at surrender. Only in-domain observations are retained, without clipping
     the simulated paths or changing the policy's inputs.
     """
+    if not 0 <= inception_share <= 1:
+        raise ValueError("inception_share must be in [0,1]")
     if n_paths < 1 or substeps_per_year <= 0:
         raise ValueError("Expected positive path count and substep frequency")
     _check_refinement(refine_steps)
@@ -48,7 +51,7 @@ def sample_on_policy_trajectories(
     psi = lo + (hi - lo) * ((u + torch.rand(u.shape, generator=gen, **opts)) / n_paths)
     w = torch.full((n_paths,), c.w0, **opts)
     a = torch.full_like(w, c.a0_norm)
-    n = n_paths // 2
+    n = int(n_paths * (1 - inception_share))
     w[:n].uniform_(b.w_min, b.w_max, generator=gen)
     a[:n].uniform_(b.a_min, b.a_max, generator=gen)
     v, r = torch.full_like(w, p.v0), torch.full_like(w, p.r0)
@@ -158,9 +161,15 @@ def polish_pino_on_policy_trajectories(
     model, *, n_paths=2048, polish_steps=10, n_pde=1024, n_term=1024, n_bc=96,
     on_policy_fraction=0.5, solver="auto", seed=2026, n_gamma: int = 41, refine_steps: int = 0,
     w_no_arb: float = 0., n_no_arb: int | None = None, geodesic: bool = False,
+    inception_share: float = 1., w_interior: float = 1.,
     w_term=25., w_w0=2., w_wmax=1., w_a0=10., w_zero=20., n_test_paths: int | None = None,
 ) -> dict[str, Any]:
     """Refine in place and return held-out metrics under result['periods'][k].
+
+    By default every visited trajectory starts at contract inception. The
+    remaining global Sobol pool retains coverage away from the policy.
+    Set inception_share=.5 for the original half-random initial states.
+    w_interior weights the PDE block independently of anniversary errors.
 
     Freeze occupancy under the incoming policy. Use independent training and
     validation paths, filling empty strata from global Sobol rows. Both pools
@@ -179,16 +188,17 @@ def polish_pino_on_policy_trajectories(
         raise ValueError("Expected positive sizes, nonnegative steps and fraction in [0,1]")
     _check_lm_options(refine_steps, solver)
     n_arb = _arb_count(n_pde, n_no_arb)
-    weights = dict(interior=1., w0=w_w0, wmax=w_wmax, a0=w_a0, zero=w_zero, terminal=w_term)
+    weights = dict(interior=w_interior, w0=w_w0, wmax=w_wmax, a0=w_a0, zero=w_zero, terminal=w_term)
     if w_no_arb:
         weights["no_arb"] = w_no_arb
     if any(not math.isfinite(w) or w < 0 for w in weights.values()):
         raise ValueError("Residual weights must be finite and nonnegative")
     policy = dict(n_gamma=n_gamma, refine_steps=refine_steps)
-    train, valid = (sample_on_policy_trajectories(model, n_paths, seed=seed+i, **policy)
+    sampling = dict(inception_share=inception_share, **policy)
+    train, valid = (sample_on_policy_trajectories(model, n_paths, seed=seed+i, **sampling)
                     if on_policy_fraction else {} for i in range(2))
     test_seed = seed + _TEST_SEED_OFFSET
-    test = sample_on_policy_trajectories(model, n_test_paths, seed=test_seed, **policy) if on_policy_fraction else {}
+    test = sample_on_policy_trajectories(model, n_test_paths, seed=test_seed, **sampling) if on_policy_fraction else {}
     periods = {}
     m = model.contract.n_periods
     for k in range(m, 0, -1):
@@ -211,34 +221,47 @@ def polish_pino_on_policy_trajectories(
             errors = model._errors(k, data)
             pde = errors["interior"].square().mean().sqrt().item()
             term = errors["terminal"].square().mean().sqrt().item() if "terminal" in errors else 0.
-            return pde, term
+            signed = (errors["interior"].mean().item(),
+                      errors["terminal"].mean().item() if "terminal" in errors else 0.)
+            return pde, term, signed
 
         rows = n_pde + (n_arb if w_no_arb else 0) + 4*n_bc + (n_term if k < m else 0)
         method = _lm_solver(net, rows, solver)
         opt = fl.LevenbergMarquardt(net, damping="auto", scaling="identity", solver=method,
                                     jacobian="layerwise", solve_dtype=torch.float64, geodesic=geodesic)
         before = best = validate()
-        pde_before, term_before = rmse()
-        pre_test, pre_test_pde = validate(untouched), rmse(untouched)[0]
+        pde_before, term_before, _ = rmse()
+        pre_test = validate(untouched)
+        pre_test_pde, pre_test_term, pre_signed = rmse(untouched)
+        best_step = 0
+        opt_state = deepcopy(opt.state_dict())
         state = deepcopy(net.state_dict())
         rejected = 0
         try:
-            for _ in range(polish_steps):
+            for step in range(1, polish_steps + 1):
                 info = opt.step(lambda: model._weighted(k, pool, weights))
                 if opt.jacobian != "layerwise":
                     raise RuntimeError("Unexpected LM Jacobian fallback")
                 candidate = validate()
                 if math.isfinite(candidate) and candidate < best:
                     best, state = candidate, deepcopy(net.state_dict())
+                    opt_state = deepcopy(opt.state_dict())
+                    best_step = step
                 if info is not None:
                     rejected = 0 if info.accepted else rejected + 1
                     if _stop_lm(info, rejected, 1e-12):
                         break
         finally:
             net.load_state_dict(state)
-        pde_after, term_after = rmse() if best < before else (pde_before, term_before)
-        post_test, post_test_pde = validate(untouched), rmse(untouched)[0]
+            opt.load_state_dict(opt_state)
+        pde_after, term_after, _ = rmse()
+        post_test = validate(untouched)
+        post_test_pde, post_test_term, post_signed = rmse(untouched)
         periods[k] = dict(before_loss=before, after_loss=best,
+                          best_step=best_step,
+                          pre_test_pde_mean=pre_signed[0], post_test_pde_mean=post_signed[0],
+                          pre_test_term_mean=pre_signed[1], post_test_term_mean=post_signed[1],
+                          pre_test_term_rmse=pre_test_term, post_test_term_rmse=post_test_term,
                           accepted=best < before, jacobian=opt.jacobian, solver=method,
                           pde_rmse_before=pde_before, pde_rmse_after=pde_after,
                           term_rmse_before=term_before, term_rmse_after=term_after,

@@ -461,6 +461,7 @@ class TestDualCertificateReports(unittest.TestCase):
         def audit_then_save(fig, out_path):
             problems.extend(_find_layout_collisions(fig))
             texts["suptitle"] = fig.get_suptitle()
+            texts["titles"] = " ".join(child.get_title() for ax in fig.axes for child in [ax, *ax.child_axes])
             texts.update({f"{ax.get_title()[:3]} xlabel": ax.get_xlabel() for ax in fig.axes})
             texts.update({ax.get_title()[:3]: "\n".join(t.get_text() for t in ax.texts) for ax in fig.axes})
             return save(fig, out_path)
@@ -490,6 +491,20 @@ class TestDualCertificateReports(unittest.TestCase):
         self.assertIn("INSIDE CI95", texts["(d)"])
         self.assertEqual(texts["(b)"].count("x lower"), 3)
 
+    def test_structural_pass_figure_layout(self) -> None:
+        fl, base, upgrades = _make_full_v4_metrics()
+        record = {"passed_all_gates": True, "passed_all_gates_99pct": True,
+                  "summary": {g: {"n_violations": 0} for g in ("delta", "gamma", "va")}}
+        fl["sr26_2_multi_period"] = {"models": {"4d": {"shape_convex": record}}}
+        r4d = fl["ratchet4d"]
+        r4d["ratchet_dominance"] = {"n_grid": 6588, "n_violations": 0, "n_seeds": 3}
+        for entry in r4d["per_seed"].values():
+            entry["ratchet_dominance"] = {"n_grid": 2196, "n_violations": 0}
+        problems, texts = self._render_fig8(fl, base, upgrades)
+        self.assertEqual(problems, [])
+        self.assertIn("0 Greek violations, strict PASS", texts["titles"])
+        self.assertIn("0/2196 per seed (PASS)", texts["titles"])
+
     def test_fig8_layout_without_v4_and_with_v1(self) -> None:
         fl, base, upgrades = _make_full_v4_metrics()
         del fl["pino_v4"], fl["ratchet4d"]["fl_4d_ratchet_dual"]
@@ -518,6 +533,8 @@ class TestDualCertificateReports(unittest.TestCase):
         self.assertEqual(badge(9.71e-4, 1.106e-3, -5.0), ("+13.9% higher\nmax PDE -5.0%", palette["vermillion"]))
         self.assertEqual(badge(2.4e-3, 2.0e-3, -10.9), ("1.2x lower\nmax PDE -10.9%", palette["green"]))
         self.assertEqual(badge(2.4e-3, 2.0e-3, 20.0), ("1.2x lower\nmax PDE +20.0%", palette["orange"]))
+        self.assertEqual(badge(9.71e-4, 1.92e-16), ("5.1e+12x lower", palette["green"]))
+        self.assertEqual(badge(9.71e-4, 1.92e-16, -99.9), ("5.1e+12x lower\nmax PDE -99.9%", palette["green"]))
         self.assertEqual(badge(1.0, 0.98), ("-2.0% lower", palette["green"]))
         self.assertEqual(badge(1.0, 1.0), ("no change", palette["grey"]))
 
@@ -757,21 +774,115 @@ class TestRunnerContracts(unittest.TestCase):
         return runner.build_parser().parse_args(list(argv))
 
     def test_standard_presets(self) -> None:
-        presets = runner.FLTORCH_PRESETS["standard"]
-        for stage, weights, inception in (
-            ("pinn2d", (2.0, 2.0, 8.0), 0.10), ("pinn4d", (2.0, 1.5, 8.0), 0.12), ("pinn5d", (2.0, 1.5, 8.0), 0.15),
-        ):
-            cfg = presets[stage]
-            self.assertEqual(
-                (cfg["n_no_arb"], cfg["n_rad_passes"], cfg["no_arb_margin"], cfg["w_no_arb"],
-                 cfg["no_arb_weights"], cfg["inception_fraction"]),
-                (2048, 3, 1e-4, 0.05, weights, inception), stage,
-            )
-        cfg = presets["ratchet4d"]
-        self.assertEqual(
-            [cfg[k] for k in ("w_term", "w_w0", "inception_fraction", "n_rad_passes", "n_gamma", "refine_steps")],
-            [10.0, 1.0, 0.10, 3, 41, 8],
-        )
+        published = runner._load_json(_SCRIPTS_DIR.parent / "results" / "fltorch_metrics.json")
+        self.assertEqual(runner._resolve_pinn_seeds(self._args()), [2026, 2027, 2028])
+        self.assertEqual(runner._resolve_pinn_seeds(self._args("--mode", "quick")), [2026])
+        for stage in ("pinn2d", "pinn4d", "pinn5d", "ratchet4d"):
+            cfg = runner._resolve_preset(self._args())[stage]
+            config = {k: v for k, v in cfg.items() if k != "log_every" and not k.startswith("dual_")}
+            if stage == "ratchet4d":
+                config["sim_seed_stride"] = runner.RATCHET_SIM_SEED_STRIDE
+            for seed in ("2026", "2027", "2028"):
+                with self.subTest(stage=stage, seed=seed):
+                    self.assertEqual(runner._json_sanitize(config), published[stage]["per_seed"][seed]["config"])
+
+    def test_plain_seed_inclusion_and_serialization(self) -> None:
+        metrics = {"dual_fl": {}}
+        for dim in ("2d", "4d", "5d"):
+            metrics["dual_fl"][dim] = {"ci95_interval": [1.0, 1.01]}
+            metrics["pinn" + dim] = {"per_seed": {
+                str(2026 + i): {"pinn_price": p, "oos_price": 1.0}
+                for i, p in enumerate((1.0, 0.999, 1.012))
+            }}
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "fltorch_metrics.json"
+            runner._save_json(path, metrics)
+            report = runner._load_json(path)["plain_seed_inclusion"]
+        self.assertEqual((report["n_inside"], report["n_total"]), (3, 9))
+        np.testing.assert_allclose([r["outside_bps"] for r in report["rows"]], [0, -10, 20] * 3)
+        self.assertAlmostEqual(report["rows"][2]["pinn_minus_own_oos_bps"], 120)
+        self.assertIn("3/9 INSIDE CI95", runner._plain_inclusion_md_lines(metrics)[0])
+
+    def test_ablation_flags(self) -> None:
+        cfg = runner._resolve_preset(self._args(
+            "--pinn-arch", "shape_convex", "--pinn-no-arb-weights", "1", "2", "3",
+            "--pinn-no-arb-margin", "0.002", "--pinn-net-kwargs", '{"width": 12}',
+            "--ratchet-residual-dom", "--pino-baseline", "hw_gompertz",
+        ))
+        for dim in ("2d", "4d", "5d"):
+            plain = cfg["pinn" + dim]
+            self.assertEqual(plain["arch"], "shape_convex")
+            self.assertEqual(plain["no_arb_weights"], (1., 2., 3.))
+            self.assertEqual(plain["no_arb_margin"], 0.002)
+            self.assertEqual(plain["net_kwargs"], {"width": 12})
+        self.assertTrue(cfg["ratchet4d"]["residual_dom"])
+        self.assertEqual(cfg["pino_v4"]["baseline_mode"], "hw_gompertz")
+        with self.assertRaisesRegex(ValueError, "requires training"):
+            runner._resolve_preset(self._args("--pino-baseline", "linear", "--pino-eval-only"))
+
+    def test_wave_one_overrides_reach_training_and_polish(self):
+        before = copy.deepcopy(runner.FLTORCH_PRESETS)
+        preset = runner._resolve_preset(self._args(
+            "--pinn-use-depleted-dp", "--pinn-reachable-frac", ".2", "--pinn-shape-tau-min", ".01",
+            "--pinn-hidden-dim", "32", "--pinn-num-layers", "2", "--pinn-first-steps", "12",
+            "--pinn-warm-steps", "6", "--pinn-n-pde", "128", "--pinn-n-term", "96", "--pinn-w-term", "17",
+            "--pino-n-rad-passes", "2", "--pino-polish-w-interior", "4", "--pino-polish-paths", "123",
+            "--pino-polish-steps", "7", "--pino-on-policy-fraction", ".7", "--pino-polish-inception-share", ".9",
+        ))
+        self.assertEqual(before, runner.FLTORCH_PRESETS)
+        self.assertNotIn("use_depleted_dp", preset["pinn5d"])
+        self.assertTrue(preset["pinn4d"]["use_depleted_dp"])
+        with mock.patch.object(runner, "_load_fl_qvipinn_cls") as load:
+            cls = load.return_value
+            cls.return_value.fit.return_value = {}
+            cls.return_value.price_at_inception.return_value = 1.
+            runner._fit_fl_qvipinn(2, preset["pinn2d"], "cpu", 12)
+            for key, value in dict(use_depleted_dp=True, hidden_dim=32, num_layers=2).items():
+                self.assertEqual(cls.call_args.kwargs[key], value)
+            for key, value in dict(first_period_steps=12, warm_period_steps=6, n_pde=128, n_term=96,
+                                   w_term=17., reachable_fraction=.2, shape_tau_min=.01).items():
+                self.assertEqual(cls.return_value.fit.call_args.kwargs[key], value)
+        cfg = preset["pino_v4"]
+        self.assertEqual(cfg["n_rad_passes"], 2)
+        with mock.patch.object(runner, "_load_optional") as load, contextlib.redirect_stdout(io.StringIO()) as out:
+            load.return_value.return_value = dict(n_test_paths=4, test_seed=5, periods={1: dict(
+                accepted=True, test_loss_ratio=.5, pre_test_loss=2., post_test_loss=1.,
+                pre_test_pde_mean=-.3, post_test_pde_mean=.1, pre_test_term_mean=.5, post_test_term_mean=-.2)})
+            report = runner._polish_pino_v4(object(), cfg, 123)
+            for key, value in dict(w_interior=4., n_paths=123, polish_steps=7,
+                                   on_policy_fraction=.7, inception_share=.9).items():
+                self.assertEqual(load.return_value.call_args.kwargs[key], value)
+            self.assertIn("post_test_term_mean=-", out.getvalue())
+            self.assertEqual(report["post_test_term_mean"], -.2)
+            self.assertEqual(report["periods"]["1"]["pre_test_pde_mean"], -.3)
+        with self.assertRaises(ValueError):
+            runner._resolve_preset(self._args("--pino-polish-w-interior", "4", "--pino-eval-only"))
+
+    def test_refresh_hedge_without_training(self) -> None:
+        entry = {"pinn_price": 1.02, "config": {"hedge_paths": 1500}}
+        block = {"primary_seed": 2026, "pinn_price": 1.02, "per_seed": {"2026": entry}}
+        with mock.patch.object(runner, "_load_fl_qvipinn_cls") as cls, mock.patch.object(runner, "_hedge4d") as hedge:
+            model = cls.return_value.load.return_value
+            model.price_at_inception.return_value = 1.02
+            runner.run_stage_hedge4d({"pinn4d": block}, "cpu", Path("out"))
+            hedge.assert_called_once_with(model, entry["config"], 1.02, 2026, "cpu")
+            self.assertIs(block["hedging"], entry["hedging"])
+            model.price_at_inception.return_value = 1.03
+            with self.assertRaisesRegex(ValueError, "does not match"):
+                runner.run_stage_hedge4d({"pinn4d": block}, "cpu", Path("out"))
+
+    def test_missing_boundary_and_raw_cdf_are_separate_from_anomalies(self) -> None:
+        import run_v3_modules as v3
+
+        part = {"boundary": {"found": [False], "w_surr": [math.nan], "residual": [math.nan]},
+                "shift": {k: np.array([[math.nan]]) for k in ("w_surr", "dw_dv", "dw_dr")}}
+        v3._normalize_absent_boundary(part)
+        self.assertIsNone(part["shift"]["w_surr"][0][0])
+        with contextlib.redirect_stdout(io.StringIO()):
+            clean = v3._v3_json_payload({"free_boundary": part, "other": math.inf,
+                "solvency2_is": {"replicate_metrics": [{"var_995_raw_cdf": math.nan}]}})
+        self.assertEqual(clean["json_nonfinite_conversions"]["paths"], ["/other"])
+        self.assertEqual(clean["solvency2_is"]["raw_cdf_unreached_count"], 1)
 
     def test_cli_overrides_do_not_touch_the_shared_presets(self) -> None:
         before = copy.deepcopy(runner.FLTORCH_PRESETS)
@@ -871,6 +982,11 @@ class TestRunnerContracts(unittest.TestCase):
             self.assertTrue(matches({"pinn_price": 1.02}, ckpt, model))
             self.assertFalse(matches({"pinn_price": 1.0201}, ckpt, model))
             self.assertFalse(matches({}, ckpt, model))
+            model.use_depleted_dp = True
+            block = {"checkpoint_sha256": digest}
+            self.assertFalse(matches(block, ckpt, model))
+            block.update(primary_seed=12, per_seed={"12": {"config": {"use_depleted_dp": True}}})
+            self.assertTrue(matches(block, ckpt, model))
 
     def test_run_manifest_records_this_run_and_archives_older_ones(self) -> None:
         with tempfile.TemporaryDirectory() as tmp, contextlib.redirect_stdout(io.StringIO()):

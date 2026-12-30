@@ -36,6 +36,62 @@ from pinnsurance.specs import (
 CHECKPOINT_4D = Path(__file__).resolve().parents[1] / "results" / "checkpoints" / "fl_ratchet_4d.pt"
 
 
+class TestStructuralDominance(unittest.TestCase):
+    def test_grid_random_greeks_and_checkpoint(self):
+        torch.manual_seed(102)
+        opts = dict(dim=4, contract=GMWBContract(maturity=2., n_periods=2),
+                    hidden_dim=8, num_layers=2, device="cpu")
+        plain = FLRatchetQVIPINN(**opts, enable_ratchet=False)
+        grid = [z.flatten() for z in torch.meshgrid(
+            torch.linspace(0., 3., 61, dtype=torch.double),
+            *[torch.tensor(axis, dtype=torch.double) for axis in (
+                [.25, .5, .75, 1.], [.02, .04, .08], [.01, .03, .05])], indexing="ij")]
+        self.assertEqual(len(grid[0]), 2196)
+        t, w, a, v, r = torch.rand(5, 10000, dtype=torch.double)
+        t *= 2
+        w *= 8
+        a *= 2
+        v = .005 + .24*v
+        r = -.02 + .14*r
+        w[::11], a[::7], a[1::7] = 0., 0., 2.
+        t[::23] = 2.
+        fit = dict(first_period_steps=3, warm_period_steps=2, n_pde=48, n_term=32,
+                   n_bc=16, n_gamma=7, log_every=0)
+        for trained in (False, True):
+            if trained:
+                plain.fit(**fit)
+            model = FLRatchetQVIPINN(**opts, plain_reference_model=plain)
+            if trained:
+                hist = model.fit(**fit)["periods"]
+                self.assertEqual(hist[2]["steps"], 0)
+                self.assertEqual(hist[1]["jacobian"], "layerwise")
+            for args in ((0., *grid), (t, w, a, v, r)):
+                diff = model.eval_value(*args) - plain.eval_value(*args)
+                self.assertTrue(torch.isfinite(diff).all())
+                self.assertEqual(int((diff < 0).sum()), 0)
+            self.assertTrue((diff[(w == 0) | (t > 1)] == 0).all())
+            greek = model.eval_value_and_greeks(t, w, a, v, r)
+            torch.testing.assert_close(greek["V"], model.eval_value(t, w, a, v, r, side="plus"))
+            self.assertTrue((greek["gamma"][(w > 4) & (t < 2)] == 0.).all())
+            state = torch.tensor([[.4, .8, .75, .04, .03]], dtype=torch.double, requires_grad=True)
+            value = (plain.period_nets["1"](*state.unbind(1))
+                     + model.period_nets["1"].correction_from_x(state))
+            grad = torch.autograd.grad(value.sum(), state, create_graph=True)[0]
+            gamma = torch.autograd.grad(grad[0, 1], state)[0][0, 1]
+            got = model.eval_value_and_greeks(.6, .8, .75, .04, .03)
+            for key, ref in zip(("delta", "gamma", "vega_v", "rho"),
+                                (grad[0, 1], gamma, grad[0, 3], grad[0, 4])):
+                self.assertAlmostEqual(got[key], ref.item(), 12)
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "paired.pt"
+            model.save(path)
+            restored = FLRatchetQVIPINN.load(path, device="cpu")
+            torch.testing.assert_close(restored.eval_value(t, w, a, v, r),
+                                       model.eval_value(t, w, a, v, r), atol=0, rtol=0)
+            torch.testing.assert_close(restored.policy_fn(1, *[x[:40] for x in grid]),
+                                       model.policy_fn(1, *[x[:40] for x in grid]))
+
+
 class TestRatchetImpulseOperator(unittest.TestCase):
     """Verify apply_ratchet_impulse_operator matches FD2DRatchetSolver verbatim."""
 

@@ -19,33 +19,35 @@ Tallene er hentet fra `results/*.json` og `results_exp_*/`. Metode og forbehold 
 | ✅ | Fase 2 | Kodefikser fra runde 1 |
 | ✅ | Fase 3 | Nye GPU-kjøringer med fiksene, se under |
 | ✅ | Fase 5 | Teknisk rapport ([PDF](docs/pinnsurance_report.pdf), [LaTeX](docs/pinnsurance_report.tex)) og synkronisering av README, metode og kjøreliste mot JSON-filene |
-| ⏳ | Fase 6 | Astra runde 2 og videre arbeid, se del 2 |
+| ✅ | Fase 6a (`shape_convex` v2) | Strukturell konveks/monoton `FLShapePeriodNet` v2 i 2D/4D/5D: **`9/9` SR 26-2 PASS (`0/118`)**, **`9/9` frø i `CI95`**, justert `standard`-preset (`0` avvik / 12 frø), $V_{wa} \le 0$ kill-test + `BaseGridFD`-kontroll, frittstående 8-siders metodeartikkel ([PDF](docs/shape_preserving_fl_qvi_paper.pdf), [LaTeX](docs/shape_preserving_fl_qvi_paper.tex), `527/527` `--check`) og **`429/429`** CUDA-tester |
+| ⏳ | Fase 6b | Videre arbeid (ratchet residual-dominans med flere LM-steg, PINO, 10 frø), se del 2 |
 
-### Fase 3-kjøringer (CUDA)
+### `shape_convex` v2-kjøringer (CUDA, gjeldende `results/`)
 
 | Status | Jobb | Målt tid | Nøkkelresultat |
 |:---:|---|---:|---|
-| ✅ | Alle enhetstester | **146,7 s** | **398/398** bestått (konsollresultat, ikke lagret i JSON) |
+| ✅ | Alle enhetstester | **166,6 s** | **429/429** bestått (konsollresultat, ikke lagret i JSON) |
+| ✅ | `pinn2d` (`shape_convex`, 3 frø) | **164,5 s** | `1.02213 ± 0.00003` (`OOS 1.02224 ± 0.00022`). Frø 2026: **0.381 bps** fra FD, median **0.728 bps**, maks **27.113 bps**, PDE **1.92e-16** |
+| ✅ | `pinn4d` (`shape_convex`, 3 frø) | **437,1 s** | `1.02649 ± 0.00008` (`OOS 1.02671 ± 0.00007`), PDE `6.80e-04` |
+| ✅ | `pinn5d` (`shape_convex`, 3 frø) | **848,5 s** | `1.02423 ± 0.00016` (`OOS 1.02379 ± 0.00036`), PDE `1.80e-03` |
+| ✅ | `dual_fl` (frø 2026) | **272,1 s** | 95 %-bredde: **9.0 / 12.4 / 11.2 bps** (eksakt `8.97 / 12.45 / 11.20`). **`9/9` frø ligger innenfor** (`+0.0 bps` utenfor) |
+| ✅ | `run_v3_modules.py --sr-points 4096` | **667,7 s** | **SR 26-2: `9/9` PASS (`0/118` feilede snitt, `0/0/0` Δ/Γ/$V_a$-brudd)**! Se egen tabell under |
+| ✅ | Submodularitet kill-test ($V_{wa} \le 0$, CPU) | **~58 s** | `interior tau>0` maks `rect`: `0.1485 → 0.0714 → 0.0170 bps` (`641×201×160`); hotspot-feil `-0.046 bps` (`tau>0`), `+0.254 bps` (`tau=0`). `BaseGridFD` + lukket-form $k=9$-kontroll gir `< 1e-9 bps` (kubisk interpolasjonsartefakt i `FD2DSolver`; antakelsen er fortsatt ubevist) |
+| ✅ | Figur 8 og dashboard | få sekunder | Oppdatert med `shape_convex` v2 og `9/9` SR 26-2 PASS (`5.1e+12x lower` i panel (b)) |
+| ✅ | Metodeartikkel (`shape_preserving_fl_qvi_paper.pdf`) | — | 8 sider, 0 feil/advarsler/overfull, `build_shape_paper_tables.py --check`: **`527/527`**, 0 forbudte hype-ord |
+
+### Fase 3-kjøringer (CUDA, ratchet & historiske referanser)
+
+| Status | Jobb | Målt tid | Nøkkelresultat |
+|:---:|---|---:|---|
 | ✅ | Ratchet: gamle nett, eksakt verdi ved `w = 0` | **176,5 s** | Parvis gevinst for policyen: **+45.35 ± 0.33 / +38.93 ± 0.42 / +41.31 ± 0.59 bps** på 300 000 stier per frø |
-| ✅ | `ratchet4d`: trent på nytt, frø 2026–2028 | **1 095,7 s** | 2D-feil mot FD: 36.6 → **10.6 bps**. Egen policy mot 2D-FD-policy: −29.7 → **+12.7 bps**. PINN − egen policy: +84.7 → **+30.7 bps**. Prisen ligger i intervallet for **3/3 frø** |
+| ✅ | `ratchet4d`: trent på nytt, frø 2026–2028 | **1 095,7 s** | 2D-feil mot FD: 36.6 → **10.6 bps**. Egen policy mot 2D-FD-policy: −29.7 → **+12.7 bps**. PINN − egen policy: +84.7 → **+30.7 bps**. Prisen ligger i intervallet for **3/3 frø**. Dominansbrudd på 2 196-gitteret: `93 / 48 / 127` (verst `-69.6 bps`) |
 | ✅ | Pilot med sterkere formstraff (`results_exp_plain/`) | 778,8 s | Verste Γ-brudd 11–17× mindre, men medianfeilen i 2D gikk fra 5.79 til 14.28 bps. **Ikke tatt i bruk** |
-| ✅ | Dual-gap med høyt budsjett (`run_gap_tightening.py`) | **758,3 s** | 95 %-bredde: **14.93 / 14.21 / 20.02 bps**, alle tre priser innenfor |
-| ✅ | `dual_fl` med ny straff | **163,2 s** | 95 %-bredde: **17.2 / 17.1 / 20.2 bps**, alle tre priser for frø 2026 innenfor |
+| ✅ | Dual-gap med høyt budsjett (`run_gap_tightening.py`, `rwf_mlp`) | **758,3 s** | 95 %-bredde: **14.93 / 14.21 / 20.02 bps**, alle tre `rwf_mlp`-priser innenfor |
 | ✅ | PINO v4: 60/60 sertifikater | **1 441,5 s** | Snitt UB − LB +19.1 bps, 95 %-bredde 30.4 bps. Bare **65 %** av prisene ligger innenfor |
-| ✅ | `run_v3_modules.py --sr-points 4096` | **478,3 s** | Se egen tabell under |
-| ✅ | Figur 8 og dashboard | få sekunder | Oppdatert med de nye tallene |
 
-### Plain QVI-PINN og PINO v4 (fase 0, fortsatt gjeldende)
-
-| Status | Steg | Målt tid (tre frø) | Pris, snitt ± std | Policyverdi (OOS), snitt ± std |
-|:---:|---|---:|---:|---:|
-| ✅ | `pinn2d` | 364,9 s | 1.02198 ± 0.00045 | 1.02201 ± 0.00018 |
-| ✅ | `pinn4d` | 449,3 s | 1.02682 ± 0.00090 | 1.02610 ± 0.00038 |
-| ✅ | `pinn5d` | 444,8 s | 1.02362 ± 0.00170 | 1.02343 ± 0.00020 |
-
-- **2D, frø 2026:** 0.498 bps fra FD ved start. Medianfeilen på flaten er 5.795 bps og maksfeilen 36.147 bps. PDE-avviket er 13.9 % høyere enn for Adam.
-- **Frø 2028 ligger utenfor intervallet i alle tre dimensjoner:** 0.9 bps (2D), 2.3 bps (4D) og 13.1 bps (5D).
 - **PINO v4 på 60 usette kontrakter:** RMSE 32.8 bps. Mot v2: −5.8 ± 2.5 bps, som ikke består Bonferroni (`p ≈ 0.023` mot `0.0167`). Mot v3: −1.6 ± 3.1 bps, ikke signifikant. 15/60 priser ligger mer enn 2 SE under verdien av egen policy.
+- **Ratchet residual-dominans (`results_exp_ratchet_dom/`):** `0/2 196` dominansbrudd på alle tre frø og strammere gap (`56.7 / 50.1 / 41.2 bps`), men kun `1/3` i `CI95` ved `48/24` LM-steg. **Ikke tatt i bruk ennå.**
 
 ### Utvidede moduler (`v3_modules_metrics.json`)
 
@@ -53,17 +55,17 @@ Tallene er hentet fra `results/*.json` og `results_exp_*/`. Metode og forbehold 
 |:---:|---|---|
 | ✅ | H1-HW-paritet, 5 regimer × 35 priser | RMSE 6.3–23.2 bps mot 31.5–98.5 bps for ren Heston |
 | ✅ | `TimeDependentHW1F` | Frittstående demonstrasjon av kurvetilpasning. Brukes ikke av løserne |
-| ✅ | SR 26-2 (avløste SR 11-7 den 17. april 2026) | 9 sjekkpunkter × 118 snitt × 4 096 punkter. **PDE-kravet: 9/9 bestått** (RMS høyst 3.49e-3). **Formkravet: 0/9 bestått**, 107–118 av 118 snitt feiler |
+| ✅ | SR 26-2 (avløste SR 11-7 den 17. april 2026) | 9 `shape_convex`-sjekkpunkter × 118 snitt × 4 096 punkter. **PDE-kravet: 9/9 bestått** (RMS høyst 3.77e-3). **Formkravet: 9/9 bestått**, **0/118** snitt feiler, `0/0/0` brudd! (Gammel `rwf_mlp`: `0/9`, 107–118/118 feilet) |
 | ✅ | IFRS 17 | Ikke-finansiell RA: $90.69 (bestand) og $110.08 (nysalg). Nysalget er lønnsomt også uten påslag. Markedsbasert RA ($3,860.46 og $6,961.09) er bare en illustrasjon |
 | ✅ | Solvency II, ett år frem | 99,5 % VaR **$26,501** med 50 000 scenarier. Dobbel aldring er rettet |
 | ✅ | Solvency II, QMC + IS | **$24,205 ± $71** med 32 replikater. FP32 avviker høyst 0.0237 bps i pris |
 | ✅ | FD-konvergens, fem nivåer | Standardgitteret avviker −0.173 bps fra Richardson og høyst 0.780 bps fra fineste gitter. Dette er en sensitivitet, ikke en feilgrense |
-| ✅ | Gammahedge, 50 000 stier | Uten kostnader: 85.8→33.1, 90.1→38.8 og 83.0→31.7 bps. Med 10 bps på fire ben **snur resultatet**: 104.2→142.7, 104.9→141.7 og 97.3→132.4 bps |
+| ✅ | Gammahedge, 50 000 stier | Uten kostnader: 83.6→26.0, 80.7→26.6 og 83.0→31.7 bps. Med 10 bps på fire ben **snur resultatet**: 108.0→153.7, 102.0→142.9 og 97.3→132.4 bps |
 | ✅ | Rettferdig gebyr | 12/12 røtter. MC-kontroll: prisavvik høyst 17.3 bps, gebyravvik høyst 5.87 bp |
-| ✅ | Fri rand for gjenkjøp | 9/9 punkter ved `k=1`, `w*` = 2.0992 i basispunktet. Ingen rand ved `k=5`, som forventet |
+| ✅ | Fri rand for gjenkjøp | 9/9 punkter ved `k=1`, `w*` = 2.1163 i basispunktet. Ingen rand ved `k=5`, som forventet |
 | ✅ | Arkitektur- og løserablasjon | `rwf_mlp` best med medianfeil 9.68 bps (ett frø, 25 steg) |
 
-57 ikke-endelige verdier er lagret som `null` i denne filen: 22 gjelder diagnosefeltet `var_995_raw_cdf`, og 35 gjelder randen ved `k=5` som ikke finnes.
+`json_nonfinite_conversions` er nå `0` (22 unådde `var_995_raw_cdf`-verdier og 35 fraværende `k=5`-randpunkter normaliseres eksplisitt til `null` før lagring).
 
 ### Tidligere grunnkjøringer (Adam, v1/v2)
 
@@ -83,12 +85,11 @@ Tallene er hentet fra `results/*.json` og `results_exp_*/`. Metode og forbehold 
 
 | # | Jobb | Hvorfor |
 |---:|---|---|
-| 1 | **Astra runde 2** | Ny kritisk gjennomgang etter fase 3 og dokumentasjonen. Runde 1 ble ikke godkjent |
-| 2 | **Rett `standard`-oppsettet for plain 2D/4D/5D** | Oppsettet i `run_fltorch_benchmarks.py` inneholder fortsatt pilotens innstillinger, ikke dem som ga tallene i `results/`. Se 2.1 |
-| 3 | **10 treningsfrø** for plain-modellene og ratcheten | Tre frø er for få til å beskrive spredningen, særlig i 5D |
-| 4 | **Nettverk som er monotont og konvekst ved konstruksjon** | Formstraffen hjelper ikke nok: 0/9 sjekkpunkter består. Gjelder bare plain-kontrakten, fordi en ratchet med tak ikke trenger å være konveks |
-| 5 | Ratchet som alltid er verdt minst like mye som plain | 93 / 48 / 127 av 2 196 gitterpunkter bryter dette, verst −69.6 bps |
-| 6 | Ny kjøring av `dvr`-hedgene fra v1/v2 og `pinn4d` | De ble kjørt før varianseswappen ble sentrert riktig |
+| 1 | **Ratchet residual-dominans med flere LM-steg** | `0/2 196` brudd allerede nådd (`results_exp_ratchet_dom/`), men `1/3` i `CI95` ved `48/24` steg |
+| 2 | **10 treningsfrø** for plain-modellene og ratcheten | Tre frø er for få til å beskrive spredningen i full detalj |
+| 3 | **Høydimensjonalt dual-budsjett på `shape_convex`** | `run_gap_tightening.py` kjører i dag mot historiske `rwf_mlp`-tall (`results_exp_gap/`) |
+| 4 | **Astra runde 2** | Ny kritisk gjennomgang etter `shape_convex` v2 og metodeartikkelen |
+| 5 | Ny kjøring av `dvr`-hedgene fra v1/v2 og `pinn4d` | De ble kjørt før varianseswappen ble sentrert riktig |
 
 ### Valgfritt
 
@@ -109,20 +110,15 @@ cd C:\Users\garde\Desktop\PinnSurance
 $env:PYTHONPATH = "src;tests"
 ```
 
-### 2.1 Flere frø for plain QVI-PINN
+### 2.1 Flere frø for plain `shape_convex` QVI-PINN
 
-Rett først oppsettet i `FLTORCH_PRESETS["standard"]` for `pinn2d`, `pinn4d` og `pinn5d` til verdiene bak tallene i `results/`:
-
-- `n_no_arb=1024`, `no_arb_weights=(1.0, 0.5, 6.0)`, `no_arb_margin=0.0`
-- `n_rad_passes=2`, `inception_fraction=0.10`
-
-Tre av disse kan også settes med flagg, men vektene og marginen kan bare endres i koden:
+`FLTORCH_PRESETS["standard"]` matcher nå alle 12 publiserte plain- og ratchet-frø uten avvik (kontrollert av `test_standard_presets`):
 
 ```powershell
-python scripts/run_fltorch_benchmarks.py --mode standard --stages pinn2d pinn4d pinn5d --device cuda --pinn-seeds 2026 2027 2028 --pinn-n-no-arb 1024 --pinn-n-rad-passes 2 --pinn-inception-frac 0.10 --out-dir results_seeds
+python scripts/run_fltorch_benchmarks.py --mode standard --stages pinn2d pinn4d pinn5d --device cuda --pinn-seeds 2026 2027 2028 --out-dir results_seeds
 ```
 
-Resultatet blir ikke helt likt det gamle, fordi punktutvalget for formstraffen og valget av beste iterasjon er endret siden. Regn med rundt 2,5 minutter per frø i 4D og 5D og 2 minutter i 2D.
+Regn med ca. 55 s per frø i 2D, 146 s i 4D og 283 s i 5D.
 
 ### 2.2 Flere frø for ratcheten
 
@@ -165,6 +161,6 @@ Bruk `FLRatchetQVIPINN(dim=4, enable_ratchet=False, glwb_mode=True)`. Valider f�
 
 ```powershell
 $env:PYTHONPATH = "src;tests"
-python -m unittest discover -s tests -v        # forventet: 398 tester, OK
+python -m unittest discover -s tests -v        # forventet: 429 tester, OK
 python scripts/verify_docs_consistency.py      # forventet: 0 mismatches
 ```

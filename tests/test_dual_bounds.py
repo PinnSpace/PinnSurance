@@ -12,6 +12,9 @@ import torch
 from pinnsurance.models.qvi_pinn import BackwardQVIPINN
 from pinnsurance.sim.paths import simulate_paths
 from pinnsurance.solvers.dual_bounds import (
+    _apply_grid_impulse_control,
+    _impulse_reference,
+    _precompute_impulse_operator_tables,
     _compute_step_penalty,
     _ito_penalty,
     _lognormal_max_mean,
@@ -25,6 +28,7 @@ from pinnsurance.specs import (
     GMWBContract,
     HestonHWParams,
     MortalityParams,
+    build_candidate_withdrawals,
     terminal_payoff,
 )
 
@@ -123,6 +127,7 @@ class TestDualBounds(unittest.TestCase):
             "n_gamma",
             "substeps_per_year",
             "use_mixed_innovations",
+            "use_residual_interp",
             "use_exact_terminal_hedge",
             "nonfinite_greek_count",
             "mean_gap_bps",
@@ -348,6 +353,32 @@ class TestDualBounds(unittest.TestCase):
                 z = float((x.mean(0) * math.sqrt(n) / x.std(0)).abs().max())
                 print(f"\n[centering {dim}D age={age} {name}] max |z|={z:.2f}", end="")
                 self.assertLess(z, 3.0)
+
+    def test_residual_impulse_before_max(self):
+        c = GMWBContract()
+        w = torch.tensor([0., .2, .7, 1., 1.6, 3.], dtype=torch.float64)
+        a = w[:5]
+        tables = _precompute_impulse_operator_tables(w, a, c, 11, use_residual_interp=True)
+
+        def surface(x, y):
+            return _impulse_reference(x, y, c) + .17*x - .13*y
+
+        values = surface(w[:, None], a)
+        got = _apply_grid_impulse_control(w, values[None], tables, 11)[0]
+        g = build_candidate_withdrawals(w[:, None], a[None], c.g_step, n_grid=11)
+        post = surface((w[:, None, None] - g).clamp_min(0.), (a[:, None] - g).clamp_min(0.))
+        best = (tables["cf_cand"] + post).amax(-1)
+        expected = torch.where(tables["surr_guard"], torch.maximum(best, tables["surr_grid"]), best)
+        torch.testing.assert_close(got, expected, atol=1e-11, rtol=0.)
+
+    def test_mixed_gaussian_moments(self):
+        h, vol = 1 / 24, .2
+        x, y = torch.randn(2, 65536, generator=torch.Generator().manual_seed(755),
+                           dtype=torch.float64) * math.sqrt(h)
+        m = torch.expm1(vol*x - .5*vol**2*h)
+        for rho in (-.7, .7):
+            centered = m * (rho*x + math.sqrt(1 - rho**2)*y) - rho*vol*h
+            self.assertLess(abs(centered.mean()), 5 * centered.std() / math.sqrt(len(x)))
 
     def test_mixed_innovation_mean_is_exact(self):
         """``E[m1 dB_i] = rho sqrt(v) h`` by Gauss-Hermite quadrature, for large steps too."""

@@ -641,6 +641,19 @@ class TestVizUpgrades(unittest.TestCase):
             self.assertTrue(res_4arg.is_file())
             self.assertIn("fltorch 2nd-Order LM", res_4arg.read_text(encoding="utf-8"))
 
+    def test_structural_validation_pass(self) -> None:
+        fl = self._make_synthetic_fltorch_metrics()
+        fl["ratchet4d"]["ratchet_dominance"] = {"n_grid": 2196, "n_violations": 0}
+        record = {"passed_all_gates": True, "passed_all_gates_99pct": True,
+                  "summary": {g: {"n_violations": 0} for g in ("delta", "gamma", "va")}}
+        fl["sr26_2_multi_period"] = {"models": {"4d": {"shape_convex": record}}}
+        with tempfile.TemporaryDirectory() as tmp:
+            page = build_interactive_dashboard(
+                _make_synthetic_metrics(), _make_synthetic_upgrades(), Path(tmp), Path(tmp) / "index.html", fl
+            ).read_text(encoding="utf-8")
+        self.assertIn("0/2196 grid points below zero (PASS)", page)
+        self.assertIn("<td>shape_convex</td><td>0</td><td>0</td><td>0</td><td>PASS</td><td>PASS</td>", page)
+
     def test_fltorch_dashboard_honest_pino_and_multi_seed_ratchet(self) -> None:
         metrics = _make_synthetic_metrics()
         fl_metrics = self._make_synthetic_fltorch_metrics()

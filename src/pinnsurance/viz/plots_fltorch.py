@@ -550,6 +550,41 @@ def primal_dual_interval(raw: Any, primal: Any = None) -> dict[str, Any]:
     }
 
 
+def plain_seed_inclusion(metrics: Mapping[str, Any]) -> dict[str, Any]:
+    """Compare each plain model with the shared primary-model bracket of its dimension."""
+    rows = []
+    for dim in ("2d", "4d", "5d"):
+        bounds = primal_dual_interval((metrics.get("dual_fl") or {}).get(dim))
+        lo, hi = bounds.get("lb_95"), bounds.get("ub_95")
+        if lo is None or hi is None or lo > hi:
+            continue
+        per_seed = (metrics.get("pinn" + dim) or {}).get("per_seed") or {}
+        for seed, entry in sorted(per_seed.items(), key=lambda item: int(item[0])):
+            price = _as_float(entry.get("pinn_price"))
+            own = _as_float(entry.get("oos_price"))
+            if own is None:
+                own = _as_float(((entry.get("oos") or {}).get("pinn") or {}).get("price"))
+            if price is None:
+                continue
+            rows.append(dict(dim=dim, seed=int(seed), price=price, own_oos=own,
+                             pinn_minus_own_oos_bps=None if own is None else 1e4 * (price - own),
+                             lb_95=lo, ub_95=hi, inside_ci95=lo <= price <= hi,
+                             outside_bps=1e4 * (price - min(hi, max(lo, price)))))
+    return {"n_inside": sum(r["inside_ci95"] for r in rows), "n_total": len(rows), "rows": rows}
+
+
+def sr26_rows(metrics: Mapping[str, Any]) -> list[list[Any]]:
+    """Keep the Greek counts separate from the validation gates, which also include PDE checks."""
+    rows = []
+    for models in (metrics.get("sr26_2_multi_period") or {}).get("models", {}).values():
+        for name, record in models.items():
+            summary = record["summary"]
+            counts = [summary[key]["n_violations"] for key in ("delta", "gamma", "va")]
+            gates = ["PASS" if record[key] else "FAIL" for key in ("passed_all_gates_99pct", "passed_all_gates")]
+            rows.append([name, *counts, *gates])
+    return rows
+
+
 def dual_inclusion_status(interval: Mapping[str, Any]) -> str:
     """Position of the point estimate relative to the 95% interval; empty when either is missing."""
     point, lo, hi = (_as_float(interval.get(k)) for k in ("point", "lb_95", "ub_95"))
@@ -759,7 +794,13 @@ def _pde_change_badge(adam: float, lm: float, max_change_pct: float | None = Non
         text, color = f"{pct:+.1f}% higher", "vermillion"
     else:
         ratio = adam / lm
-        text, color = (f"{ratio:,.0f}x lower" if ratio >= 10.0 else f"{ratio:.1f}x lower"), "green"
+        if ratio >= 1e4:
+            text = f"{ratio:.1e}x lower"
+        elif ratio >= 10.0:
+            text = f"{ratio:,.0f}x lower"
+        else:
+            text = f"{ratio:.1f}x lower"
+        color = "green"
         if ratio < 1.05:
             text = f"{pct:+.1f}% lower"
     if max_change_pct is not None:
@@ -776,6 +817,11 @@ def _plot_panel_b_pde_residuals(
     upgrades_metrics: Mapping[str, Any] | None = None,
 ) -> None:
     title = "(b) Interior PDE RMSE: Adam vs FL-LM"
+    checks = sr26_rows(fltorch_metrics)
+    if checks:
+        violations = sum(sum(row[1:4]) for row in checks)
+        verdict = "PASS" if all(row[-1] == "PASS" for row in checks) else "FAIL"
+        title += f"\nStored SR 26-2 ({len(checks)} checkpoints): {violations} Greek violations, strict {verdict}"
     adam_ref = fltorch_metrics.get("adam_ref") if isinstance(fltorch_metrics.get("adam_ref"), Mapping) else {}
     specs = [
         ("2D BS", "stage1", "2d", "pinn2d"),
@@ -1083,7 +1129,8 @@ def _plot_panel_c_pino_unseen(
 # Panel (d): 4D Heston + Hull-White Annual Ratchet GMWB Pricing Curves
 # ---------------------------------------------------------------------------
 def _draw_ratchet_difference_inset(
-    ax: matplotlib.axes.Axes, w: np.ndarray, ratchet: np.ndarray, plain: np.ndarray
+    ax: matplotlib.axes.Axes, w: np.ndarray, ratchet: np.ndarray, plain: np.ndarray,
+    grid: Mapping[str, Any] | None = None,
 ) -> None:
     """Ratchet minus plain on the plotted slice. A ratchet can never be worth less."""
     diff = 1e4 * (ratchet - plain)
@@ -1098,6 +1145,10 @@ def _draw_ratchet_difference_inset(
     note = f"{check['n_violations']}/{check['n_grid']} points < 0"
     if check["n_violations"]:
         note += f", worst {check['worst_violation_bps']:.1f}"
+    elif grid and grid.get("n_grid") and grid.get("n_violations") == 0:
+        note = f"0/{grid['n_grid']} grid (PASS)"
+        if grid.get("points_per_seed"):
+            note = f"0/{grid['points_per_seed']} per seed (PASS)"
     inset.set_title(f"Ratchet − plain (bps)\n{note}", fontsize=7.2, fontweight="semibold")
     inset.tick_params(labelsize=6.6)
 
@@ -1259,7 +1310,14 @@ def _plot_panel_d_ratchet_curves(
         left = w <= w.min() + 0.45 * (w.max() - w.min())
         highest = max(float(np.max(np.asarray(line.get_ydata())[left])) for line in ax.lines)
         y_hi = max(y_hi, y_lo + (highest - y_lo) / 0.40)
-        _draw_ratchet_difference_inset(ax, w, ratchet_arr, plain_arr)
+        grid = r4d.get("ratchet_dominance")
+        if grid and grid.get("n_seeds", 1) > 1 and grid.get("n_violations") == 0:
+            # Report a per-seed denominator only when the checked grids have equal sizes.
+            sizes = {row["ratchet_dominance"]["n_grid"] for row in (r4d.get("per_seed") or {}).values()
+                     if row.get("ratchet_dominance")}
+            if len(sizes) == 1 and sum(sizes) * grid["n_seeds"] == grid["n_grid"]:
+                grid = {**grid, "points_per_seed": sizes.pop()}
+        _draw_ratchet_difference_inset(ax, w, ratchet_arr, plain_arr, grid)
     ax.set_ylim(y_lo, y_hi)
     ax.set_xlabel("Normalized Wealth w = W / A0")
     ax.set_ylabel("Normalized Value V(0, w, a=1) / A0")

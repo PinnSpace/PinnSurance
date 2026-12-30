@@ -2,14 +2,16 @@
 
 import math
 import unittest
+from unittest.mock import patch
 
 import torch
 
 from pinnsurance.models.fl_ratchet_pinn import FLRatchetQVIPINN, evaluate_ratchet_policy_oos
 from pinnsurance.sim.paths import simulate_paths
-from pinnsurance.solvers.dual_bounds import _outer_increments
+from pinnsurance.solvers.dual_bounds import _impulse_reference, _outer_increments
 from pinnsurance.solvers.fd_2d_ratchet import FD2DRatchetSolver
 from pinnsurance.solvers.ratchet_dual import (
+    _impulse,
     _ratchet_ito_penalty,
     compute_ratchet_dual_upper_bound,
     evaluate_ratchet_policy_oos_cv,
@@ -33,6 +35,75 @@ class RatchetDualTests(unittest.TestCase):
             self.contract, self.bs, n_w=121, n_a=61, n_tau=12,
             mortality_age_x0=65.0, glwb_mode=glwb,
         ).solve()
+
+    def test_residual_nodes_cap_and_tail(self):
+        w = torch.tensor([0., .25, .9, 1.5, 3.], dtype=torch.float64)
+        a = torch.tensor([0., .4, 1., 2.], dtype=w.dtype)
+        ref = _impulse_reference(w[:, None], a, self.contract)
+        values = ref + .1*w[:, None] + .3*a
+        self.assertTrue(torch.equal(ref[:, 0], w))
+        slope = .87
+
+        def probe(fn, *args, **kwargs):
+            x, y = torch.meshgrid(torch.cat((w, w.new_tensor([.6, 3.5, 4.]))),
+                                  torch.cat((a, a.new_tensor([.75]))), indexing="ij")
+            got = fn(x, y, 0)
+            end = x.clamp_max(w[-1])
+            expected = (_impulse_reference(end, y, self.contract) + .1*end + .3*y
+                        + slope*(x - end))
+            torch.testing.assert_close(got, expected, atol=1e-11, rtol=0.)
+            torch.testing.assert_close(got[:len(w), :len(a)], values, atol=1e-11, rtol=0.)
+            torch.testing.assert_close(2*(got[-1] - got[-2]), torch.full_like(y[0], slope),
+                                       atol=1e-9, rtol=0.)
+            return (got,)
+
+        with patch("pinnsurance.solvers.ratchet_dual.apply_ratchet_impulse_operator", probe):
+            _impulse(values[None], w, a, w, a, self.contract, slope, reference=ref)
+
+    def test_hedge_switches(self):
+        args = dict(device="cpu", n_outer=8, n_w=9, n_a=7, n_gamma=6, substeps_per_year=4)
+        default = compute_ratchet_dual_upper_bound(self.net, 4, **args)
+        off = compute_ratchet_dual_upper_bound(
+            self.net, 4, **args, use_mixed_innovations=False, use_exact_terminal_hedge=False,
+            use_residual_interp=False, strict_finite=False,
+        )
+        torch.testing.assert_close(default["pathwise_bounds"], off["pathwise_bounds"],
+                                   atol=1e-12, rtol=0.)
+        full = compute_ratchet_dual_upper_bound(
+            self.net, 4, **args, use_mixed_innovations=True, use_exact_terminal_hedge=True,
+            use_residual_interp=True, strict_finite=True, ratchet_cap=1.1,
+        )
+        self.assertEqual(full["nonfinite_greek_count"], 0)
+        for flag in ("use_residual_interp", "use_exact_terminal_hedge"):
+            with self.assertRaisesRegex(ValueError, "GLWB"):
+                compute_ratchet_dual_upper_bound(self.net, 4, glwb_mode=True, **{flag: True})
+        for v in (.04, 0.):
+            result = compute_ratchet_dual_upper_bound(
+                self.net, 4, contract=GMWBContract(maturity=1., n_periods=1),
+                params=HestonHWParams(v0=v), mortality_age_x0=None, device="cpu",
+                n_outer=128, substeps_per_year=1, use_exact_terminal_hedge=True,
+            )
+            bounds = result["pathwise_bounds"]
+            self.assertLess(bounds.max() - bounds.min(), 1e-10)
+
+    def test_antithetic_accounting(self):
+        def policy(k, w, a):
+            return .1*a, w > 1.6
+
+        args = (policy, 2, self.contract, self.bs)
+        with self.assertRaisesRegex(ValueError, "even"):
+            evaluate_ratchet_policy_oos_cv(*args, n_paths=5, batch_size=4, device="cpu")
+        for size in (1, 2):
+            result = evaluate_ratchet_policy_oos_cv(
+                *args, n_paths=2, batch_size=size, device="cpu", rich_controls=True)
+            self.assertTrue(math.isnan(result["std_err"]))
+            self.assertEqual(len(result["cv_mean"]), 7)
+        for size in (4, 5):
+            result = evaluate_ratchet_policy_oos_cv(*args, n_paths=10, batch_size=size, device="cpu")
+            if size == 4:
+                baseline = result["price"]
+            else:
+                self.assertEqual(result["price"], baseline)
 
     def test_martingale(self):
         for dim, model, params in [(2, self.fd(False), self.bs), (4, self.net, self.net.market_params)]:

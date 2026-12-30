@@ -192,6 +192,35 @@ class TestPolicyPolish(unittest.TestCase):
             self.assertLessEqual(row["after_loss"], row["before_loss"])
             self.assertEqual(row["accepted"], row["after_loss"] < row["before_loss"])
 
+    def test_inception_polish_against_independent_own_policy(self):
+        from pinnsurance.solvers.lsm import evaluate_policy_oos
+
+        torch.manual_seed(314)
+        m = FLParametricPINO(GMWBContract(maturity=2., n_periods=2),
+                             HestonHWParams(rho_vr=.13, mortality_age_x0=64.),
+                             hidden_dim=8, num_layers=2, device="cpu")
+        m.fit(12, 12, 128, 96, 16, n_gamma=11, log_every=0)
+        psi = [.015, .1, .1, 64., -.7]
+
+        def gap():
+            result = evaluate_policy_oos(
+                m.policy_fn_for_params(psi), 4, m.contract, m.hhw_params,
+                n_paths=2048, substeps_per_year=12, seed=981, device="cpu",
+                mortality_age_x0=64., dtype=torch.float64, control_variate=True)
+            return (m.price_at_inception(psi) - result["price"]) * 1e4
+
+        before = gap()
+        report = polish_pino_on_policy_trajectories(
+            m, n_paths=128, polish_steps=12, n_pde=128, n_term=96,
+            n_bc=16, n_gamma=11, w_interior=4., inception_share=1.)
+        after = gap()
+        print(f"Controlled own-OOS gap {before:.2f} -> {after:.2f} bps")
+        self.assertLess(before, 0.)
+        self.assertLess(abs(after), .5 * abs(before))
+        row = report["periods"][1]
+        self.assertLess(row["post_test_pde_rmse"], row["pre_test_pde_rmse"])
+        self.assertLess(abs(row["post_test_term_mean"]), abs(row["pre_test_term_mean"]))
+
     def test_reject_worse_step(self):
         model = Fixture()
         original = {k: v.clone() for k, v in model.period_nets.state_dict().items()}

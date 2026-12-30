@@ -1,0 +1,238 @@
+{
+  "2d": {
+    "price": 1.0221618294351063,
+    "mean_pde_rmse": null,
+    "fl_2d_err_bps": null,
+    "fl_2d_surface_median_bps": null,
+    "fl_2d_surface_max_bps": null,
+    "pinn_keys": [
+      "a0_dollars",
+      "checkpoint",
+      "checkpoint_sha256",
+      "fd_elapsed_sec",
+      "fd_price",
+      "hedging",
+      "multi_seed_summary",
+      "oos",
+      "per_seed",
+      "pinn_history",
+      "pinn_price",
+      "pinn_vs_fd_bps",
+      "primary_seed",
+      "stage_elapsed_sec",
+      "surface_err_max_bps",
+      "surface_err_mean_bps",
+      "surface_err_median_bps"
+    ],
+    "dual_lb": 1.0224128208011236,
+    "dual_lb_se": 0.00025172222819273013,
+    "dual_ub": 1.0227029500789873,
+    "dual_ub_se": 5.738629214603381e-05,
+    "mean_gap_bps": 2.9012927786364884,
+    "ci95_gap_bps": 8.959819777276667,
+    "inside": true,
+    "sr_summary": {
+      "delta": {
+        "n_violations": 0,
+        "n_checks": 69632,
+        "max_violations_per_slice": 0,
+        "worst_value": -2.220446049250313e-13,
+        "worst_at": {
+          "period": 2,
+          "t": 2.0,
+          "region": "interior",
+          "w": 0.6454376965761185,
+          "a": 0.9190632402896882
+        }
+      },
+      "gamma": {
+        "n_violations": 0,
+        "n_checks": 51200,
+        "max_violations_per_slice": 0,
+        "worst_value": 2.170816362636545e-20,
+        "worst_at": {
+          "period": 10,
+          "t": 9.95,
+          "region": "interior",
+          "w": 3.276333022117615,
+          "a": 0.05100409500300884
+        }
+      },
+      "va": {
+        "n_violations": 0,
+        "n_checks": 69632,
+        "max_violations_per_slice": 0,
+        "worst_value": 5.981075038974939e-18,
+        "worst_at": {
+          "period": 10,
+          "t": 9.95,
+          "region": "depleted_corner",
+          "w": 0.24113086163997652,
+          "a": 0.011125793084502221
+        }
+      },
+      "max_pde_rms": 8.881805093626894e-16,
+      "n_slices_failing_99pct": 0,
+      "n_slices_failing_strict": 0,
+      "n_slices_failing_pde": 0
+    }
+  },
+  "4d": {
+    "price": 1.030537207577236,
+    "mean_pde_rmse": null,
+    "fl_2d_err_bps": null,
+    "fl_2d_surface_median_bps": null,
+    "fl_2d_surface_max_bps": null,
+    "pinn_keys": [
+      "a0_dollars",
+      "checkpoint",
+      "checkpoint_sha256",
+      "hedging",
+      "multi_seed_summary",
+      "oos",
+      "per_seed",
+      "pinn_history",
+      "pinn_price",
+      "primary_seed",
+      "stage_elapsed_sec"
+    ],
+    "dual_lb": 1.0254776565874708,
+    "dual_lb_se": 0.0003557171251855333,
+    "dual_ub": 1.0286037321975252,
+    "dual_ub_se": 0.0004283927376173979,
+    "mean_gap_bps": 31.260756100544018,
+    "ci95_gap_bps": 46.62930941148113,
+    "inside": false,
+    "sr_summary": {
+      "delta": {
+        "n_violations": 0,
+        "n_checks": 69632,
+        "max_violations_per_slice": 0,
+        "worst_value": -2.220446049250313e-13,
+        "worst_at": {
+          "period": 1,
+          "t": 1.0,
+          "region": "interior",
+          "w": 0.37791958749294285,
+          "a": 0.8419691503047944,
+          "v": 0.05575150913000106,
+          "r": 0.04737493115663527
+        }
+      },
+      "gamma": {
+        "n_violations": 0,
+        "n_checks": 51200,
+        "max_violations_per_slice": 0,
+        "worst_value": 1.691546178667448e-20,
+        "worst_at": {
+          "period": 10,
+          "t": 9.95,
+          "region": "interior",
+          "w": 3.6958579778671266,
+          "a": 0.051738645602017644,
+          "v": 0.1877984755933285,
+          "r": 0.07094175350666046
+        }
+      },
+      "va": {
+        "n_violations": 0,
+        "n_checks": 69632,
+        "max_violations_per_slice": 0,
+        "worst_value": 5.458263234602168e-18,
+        "worst_at": {
+          "period": 10,
+          "t": 9.95,
+          "region": "depleted_corner",
+          "w": 0.2328867018222809,
+          "a": 0.010073959231376649,
+          "v": 0.21256081804633142,
+          "r": 0.011712170660495753
+        }
+      },
+      "max_pde_rms": 0.011271546647870464,
+      "n_slices_failing_99pct": 0,
+      "n_slices_failing_strict": 0,
+      "n_slices_failing_pde": 15
+    }
+  },
+  "5d": {
+    "price": 1.0278614413632843,
+    "mean_pde_rmse": null,
+    "fl_2d_err_bps": null,
+    "fl_2d_surface_median_bps": null,
+    "fl_2d_surface_max_bps": null,
+    "pinn_keys": [
+      "a0_dollars",
+      "checkpoint",
+      "checkpoint_sha256",
+      "multi_seed_summary",
+      "oos",
+      "per_seed",
+      "pinn_history",
+      "pinn_price",
+      "primary_seed",
+      "stage_elapsed_sec"
+    ],
+    "dual_lb": 1.0235416708228748,
+    "dual_lb_se": 0.0003249778419815116,
+    "dual_ub": 1.0255770382303204,
+    "dual_ub_se": 0.0003219992512089236,
+    "mean_gap_bps": 20.353674074455874,
+    "ci95_gap_bps": 33.034425100988415,
+    "inside": false,
+    "sr_summary": {
+      "delta": {
+        "n_violations": 0,
+        "n_checks": 69632,
+        "max_violations_per_slice": 0,
+        "worst_value": -2.220446049250313e-13,
+        "worst_at": {
+          "period": 3,
+          "t": 3.0,
+          "region": "interior",
+          "w": 0.3180465668439865,
+          "a": 0.862775206565857,
+          "v": 0.18332614338397982,
+          "r": 0.10425480234622955,
+          "mu": 0.03998922162055969
+        }
+      },
+      "gamma": {
+        "n_violations": 0,
+        "n_checks": 51200,
+        "max_violations_per_slice": 0,
+        "worst_value": 1.8712159611472445e-20,
+        "worst_at": {
+          "period": 10,
+          "t": 9.95,
+          "region": "interior",
+          "w": 3.7670435905456547,
+          "a": 0.055714414454996586,
+          "v": 0.14503054288029674,
+          "r": 0.0848314881324768,
+          "mu": 0.034136953437328345
+        }
+      },
+      "va": {
+        "n_violations": 0,
+        "n_checks": 69632,
+        "max_violations_per_slice": 0,
+        "worst_value": 5.4911189919845214e-18,
+        "worst_at": {
+          "period": 10,
+          "t": 9.95,
+          "region": "depleted_corner",
+          "w": 0.25261635243892666,
+          "a": 0.010297542810440064,
+          "v": 0.13452560180425646,
+          "r": 0.093306844830513,
+          "mu": 0.005066633628495037
+        }
+      },
+      "max_pde_rms": 0.008546439418732742,
+      "n_slices_failing_99pct": 0,
+      "n_slices_failing_strict": 0,
+      "n_slices_failing_pde": 15
+    }
+  }
+}

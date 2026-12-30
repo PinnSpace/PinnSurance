@@ -641,6 +641,7 @@ class FLRatchetPeriodNet(nn.Module):
         self.num_layers = int(num_layers)
         self.activation = str(activation)
         self.use_put_baseline = bool(use_put_baseline)
+        self.plain_correction: Callable[[Tensor], Tensor] | None = None
         self.bs_r = float(bs_r)
         self.bs_sigma = float(bs_sigma)
         self.g_step = float(g_step)
@@ -695,6 +696,13 @@ class FLRatchetPeriodNet(nn.Module):
         out = self.mlp.out if self.arch == "modified_mlp" else self.mlp[-1]
         weight = out.V if isinstance(out, fl.RWFLinear) else out.weight
         weight.mul_(0.0 if self.use_put_baseline else 0.1)
+
+        if self.premium:
+            out.bias.fill_(-4.)
+
+    @property
+    def premium(self) -> bool:
+        return self.plain_correction is not None
 
     def _columns(self, coords: Sequence[Tensor]) -> list[Tensor]:
         if len(coords) != self.dim + 1 or any(c is None for c in coords):
@@ -833,6 +841,11 @@ class FLRatchetPeriodNet(nn.Module):
     def correction_from_x(self, x: Tensor) -> Tensor:
         """Trainable network correction on stacked ``x`` (compatible with ``fltorch.Jet``)."""
         x_norm = 2.0 * (x - self.x_low) / (self.x_high - self.x_low) - 1.0
+        if self.premium:
+            # Bounded wealth feature keeps both the premium and its tail slope finite.
+            gate = torch.tanh(x[:, 1:2])
+            features = torch.cat((x_norm[:, :1], 2 * gate - 1, x_norm[:, 2:]), dim=1)
+            return gate * nn.functional.softplus(self.mlp(features))
         out = self.mlp(x_norm)
         return x[:, :1] * out if self.use_put_baseline else out
 
@@ -852,7 +865,10 @@ class FLRatchetPeriodNet(nn.Module):
         coords = (tau, w, a, v, r)[: self.dim + 1]
         cols = self._columns(coords)
         x = torch.cat(cols, dim=1)
-        return self.baseline_from_x(x) + self.correction_from_x(x)
+        base = self.baseline_from_x(x)
+        if self.plain_correction is not None:
+            base = base + self.plain_correction(x)
+        return base + self.correction_from_x(x)
 
 
 # ------------------------------------------------------ collocation bundle
@@ -886,6 +902,7 @@ class _CollocationBatch:
 
     x_zero: Tensor
     x_a0: Tensor | None
+    plain_slopes: tuple[Tensor, Tensor] | None = None
 
 
 def _snapshot(
@@ -926,10 +943,13 @@ class FLRatchetQVIPINN:
         device: torch.device | str | None = None,
         arch: str = "modified_mlp",
         use_depleted_dp: bool = True,
+        plain_reference_model: FLRatchetQVIPINN | None = None,
     ) -> None:
         """``use_depleted_dp=False`` keeps the networks at ``w = 0`` for counterfactual runs.
 
-        The attribute of the same name can be changed at any time. It has no effect for GLWB.
+        A plain reference enables structural dominance for ratchet GMWB. Both models
+        must use the exact depleted boundary. Newly trained plain GMWBs include the
+        full ratchet cap so their last period is valid after a benefit-base reset.
         """
         if dim not in _FACTORS:
             raise ValueError(f"dim must be 2 or 4, got {dim}")
@@ -970,10 +990,13 @@ class FLRatchetQVIPINN:
 
         # Effective spatial box matching FD2DRatchetSolver (with extended w_max if cap > 2)
         self.a_min_eff: float = 0.0 if self.enable_ratchet else float(self.bounds.a_min)
+        # A plain reference must see post-ratchet guarantees up to the cap,
+        # including in the shared last period. Old saves restore their trained box.
         if self.enable_ratchet:
             self.a_max_eff: float = self.ratchet_cap
         else:
-            self.a_max_eff = max(float(self.bounds.a_max), float(self.contract.a0_norm))
+            self.a_max_eff = max(float(self.bounds.a_max), float(self.contract.a0_norm),
+                                 0. if self.glwb_mode else self.ratchet_cap)
 
         self.w_min_eff: float = float(self.bounds.w_min)
         if self.enable_ratchet:
@@ -1020,6 +1043,34 @@ class FLRatchetQVIPINN:
                 dtype=self.dtype,
             )
         self.period_nets.to(device=self.device, dtype=self.dtype)
+
+        self.plain_reference_model = None
+        if plain_reference_model is not None:
+            ref = plain_reference_model
+            if not self.enable_ratchet or self.glwb_mode or ref.enable_ratchet or ref.glwb_mode:
+                raise ValueError("Expected a ratchet GMWB and a plain GMWB reference")
+            for name in ("dim", "contract", "market_params", "ratchet_cap", "mortality_age_x0"):
+                if getattr(self, name) != getattr(ref, name):
+                    raise ValueError(f"Plain reference mismatch in {name}")
+            if not self.use_depleted_dp or not ref.use_depleted_dp:
+                raise ValueError("Structural dominance requires depleted DP")
+            if self.dtype != ref.dtype or self.w_min_eff != 0 or ref.w_min_eff != 0:
+                raise ValueError("Expected matching precision and zero minimum wealth")
+            if any(self._range(z) != ref._range(z) for z in self.factors):
+                raise ValueError("Expected matching market factor bounds")
+            # Snapshot independently of the caller and keep frozen weights out of LM.
+            frozen = copy.copy(ref)
+            frozen.device = self.device
+            frozen.last_optimizer = None
+            frozen.period_nets = copy.deepcopy(ref.period_nets).to(self.device).requires_grad_(False)
+            frozen.depleted_dp = self.depleted_dp
+            self.plain_reference_model = frozen
+            for k in range(1, c.n_periods):
+                net = self.period_nets[str(k)]
+                # A bound method keeps the frozen module out of trainable parameters.
+                net.plain_correction = frozen.period_nets[str(k)].correction_from_x
+                net.reset_parameters()
+            self.period_nets[str(c.n_periods)] = frozen.period_nets[str(c.n_periods)]
 
     def _range(self, name: str) -> tuple[float, float]:
         if name == "w":
@@ -1103,6 +1154,45 @@ class FLRatchetQVIPINN:
 
     def _pde_dims(self) -> list[int]:
         return [1] if self.dim == 2 else [1, 3, 4]
+
+    def _plain_x(self, x: Tensor) -> Tensor:
+        ref = self.plain_reference_model
+        y = x.clone()
+        y[:, 1] = y[:, 1].clamp(*ref._range("w"))
+        y[:, 2] = y[:, 2].clamp(*ref._range("a"))
+        return y
+
+    @torch.no_grad()
+    def _training_base(self, k: int, x: Tensor) -> Tensor:
+        net = self.period_nets[str(k)]
+        base = net.baseline_from_x(x)[:, 0]
+        if net.premium:
+            ref = self.plain_reference_model
+            base = base + net.plain_correction(self._plain_x(x))[:, 0]
+            depleted = x[:, 1] <= _DEPLETED_TOL
+            ids = depleted.nonzero()[:, 0]
+            if len(ids):
+                rate = x[ids, 4] if self.dim == 4 else None
+                base[ids] = ref.depleted_dp.eval(k, x[ids, 0], x[ids, 2], rate)
+        return base
+
+    @torch.no_grad()
+    def _plain_operator(self, k, x, curvature=False):
+        ref = self.plain_reference_model
+        y = self._plain_x(x)
+        tail = x[:, 1] > ref.w_max_eff
+        fn = ref.period_nets[str(k)].correction_from_x
+        if curvature:
+            d = fl.forward_operator(fn, y, A=x.new_tensor([2.]), dims=[1], grad=True)
+            return d.lap[:, 0].masked_fill(tail, 0.), d
+        # The linear part extends unchanged. Only the frozen correction is flat in the tail.
+        A, b, disc, _ = self._pde_coeffs(k, x)
+        A[tail, 0] = 0.
+        if self.dim == 4:
+            A[tail, :, 0] = 0.
+        b[tail, 0] = 0.
+        d = fl.forward_operator(fn, y, A=A, drift=b, dims=self._pde_dims(), grad=True)
+        return d.grad[:, 0, 0] - d.lap[:, 0] + disc * d.value[:, 0], d
 
     def _baseline_pde_source(
         self, period_k: int, x: Tensor, lam: Tensor
@@ -1280,6 +1370,19 @@ class FLRatchetQVIPINN:
         a_lo, a_hi = self._range("a")
         slope_next = float(self.slopes[period_k + 1]) * math.exp(-self.contract.fee_rate * dt)
 
+        if self.plain_reference_model is not None:
+            plain = self.plain_reference_model._continuation(period_k)
+            if not net_next.premium:
+                return plain
+
+            def paired(w, a, *z):
+                x = self._project_x(dict(tau=torch.full_like(w, dt), w=w, a=a,
+                                         **dict(zip(self.factors, z))))
+                extra = net_next.correction_from_x(x)[:, 0]
+                return plain(w, a, *z) + extra.masked_fill(w <= _DEPLETED_TOL, 0.)
+
+            return paired
+
         def eval_fn(w: Tensor, a: Tensor, *z: Tensor) -> Tensor:
             w_clamped = w.clamp(w_lo, w_hi)
             a_clamped = a.clamp(a_lo, a_hi)
@@ -1322,6 +1425,13 @@ class FLRatchetQVIPINN:
         # Interior PDE
         A_pde, b_pde, disc_pde, lam_pde = self._pde_coeffs(period_k, x_pde)
         src_pde, _ = self._baseline_pde_source(period_k, x_pde, lam_pde)
+        plain_slopes = None
+        if net.premium:
+            plain_source, d = self._plain_operator(period_k, x_pde)
+            src_pde = src_pde + plain_source
+            ref = self.plain_reference_model
+            plain_slopes = (d.grad[:, 0, 1].masked_fill(x_pde[:, 1] > ref.w_max_eff, 0.),
+                            d.grad[:, 0, 2].masked_fill(x_pde[:, 2] > ref.a_max_eff, 0.))
         tau_pde = x_pde[:, 0]
         w_tau = torch.sqrt(tau_pde / (tau_pde + _TAU_WEIGHT * dt))
 
@@ -1361,11 +1471,14 @@ class FLRatchetQVIPINN:
             x_w0[:, 2] = torch.where(index // 4 % 2 == 0, self._breakpoint_states(u), x_w0[:, 2])
             exact = dp.eval(period_k, x_w0[:, 0], x_w0[:, 2], x_w0[:, 4] if self.dim == 4 else None)
             with torch.no_grad():
-                tgt_w0 = exact - net.baseline_from_x(x_w0)[:, 0]
+                tgt_w0 = torch.zeros_like(exact) if net.premium else exact - net.baseline_from_x(x_w0)[:, 0]
 
         A_wmax = torch.full((x_wmax.shape[0], 1), 2.0, dtype=self.dtype, device=self.device)
         lam_wmax = self._lambda_at(period_k, x_wmax[:, 0])
-        _, src_wmax = self._baseline_pde_source(period_k, x_wmax, lam_wmax)
+        if net.premium:
+            src_wmax = self._plain_operator(period_k, x_wmax, curvature=True)[0]
+        else:
+            _, src_wmax = self._baseline_pde_source(period_k, x_wmax, lam_wmax)
 
         # Anniversary / terminal data rows (Period M satisfies terminal payoff identically!)
         tgt_term: Tensor | None = None
@@ -1390,11 +1503,12 @@ class FLRatchetQVIPINN:
                 chunk_size=131072,
             )
             with torch.no_grad():
-                tgt_term = v_minus - net.baseline_from_x(x_term)[:, 0]
+                tgt_term = v_minus - self._training_base(period_k, x_term)
         else:
             x_term = None
 
         return _CollocationBatch(
+            plain_slopes=plain_slopes,
             x_pde=x_pde,
             A_pde=A_pde,
             b_pde=b_pde,
@@ -1512,6 +1626,8 @@ class FLRatchetQVIPINN:
                                     dims=[1], grad=True)
             base = net.baseline_value_and_greeks(x, include_a=True)
             slopes = [base["delta"] + d.grad[:, 0, 1], base["V_a"] + d.grad[:, 0, 2]]
+            if batch.plain_slopes is not None:
+                slopes = [s + p for s, p in zip(slopes, batch.plain_slopes)]
             # The capped ratchet has a downward slope jump at w = ratchet_cap.
             if not self.enable_ratchet:
                 slopes.append(base["gamma"] + d.lap[:, 0])
@@ -1585,6 +1701,8 @@ class FLRatchetQVIPINN:
         cand_pde = self._sample_sobol_states(n_cand_pde, sobol_seed + 101, gen)
         A_c, b_c, disc_c, lam_c = self._pde_coeffs(period_k, cand_pde)
         src_c, _ = self._baseline_pde_source(period_k, cand_pde, lam_c)
+        if net.premium:
+            src_c = src_c + self._plain_operator(period_k, cand_pde)[0]
         d_c = fl.forward_operator(
             net.correction_from_x, cand_pde, A=A_c, drift=b_c, dims=dims, grad=True
         )
@@ -1624,7 +1742,7 @@ class FLRatchetQVIPINN:
                 refine_steps=refine_steps,
                 chunk_size=131072,
             )
-            pred_term = net.baseline_from_x(cand_term)[:, 0] + net.correction_from_x(cand_term)[:, 0]
+            pred_term = self._training_base(period_k, cand_term) + net.correction_from_x(cand_term)[:, 0]
             err_term = (pred_term - v_minus).abs()
             prob_term = err_term / err_term.mean().clamp(min=1e-12) + 1.0
             prob_term = prob_term / prob_term.sum()
@@ -1707,6 +1825,8 @@ class FLRatchetQVIPINN:
         if n_rad_passes not in (1, 2, 3):
             raise ValueError("n_rad_passes must be 1, 2 or 3")
         if use_depleted_dp is not None:
+            if self.plain_reference_model is not None and not use_depleted_dp:
+                raise ValueError("Structural dominance requires depleted DP")
             self.use_depleted_dp = bool(use_depleted_dp)
         weights = dict(w_term=w_term, w_w0=w_w0, w_wmax=w_wmax, w_zero=w_zero, w_a0=w_a0,
                        w_no_arb=w_no_arb)
@@ -1726,6 +1846,10 @@ class FLRatchetQVIPINN:
         for k in range(m, 0, -1):
             p_start = time.perf_counter()
             net: FLRatchetPeriodNet = self.period_nets[str(k)]  # type: ignore[assignment]
+            if k == m and self.plain_reference_model is not None:
+                periods[k] = dict(steps=0, best_step=0, jacobian="skipped", solver=None,
+                                  elapsed_sec=0., log=[], shared_plain=True)
+                continue
             fresh = k >= m - 1
             if fresh:
                 net.reset_parameters()
@@ -1845,6 +1969,8 @@ class FLRatchetQVIPINN:
                             break
 
                 net.load_state_dict(best_state)
+                if best_opt is not None:
+                    opt.load_state_dict(best_opt)
 
             after = self._eval_metrics(k, val_batch, **weights)
             if not math.isfinite(after["loss"]):
@@ -1958,6 +2084,13 @@ class FLRatchetQVIPINN:
     @torch.no_grad()
     def _eval_period_value(self, period_k: int, part: dict[str, Tensor], chunk_size: int = 131072) -> Tensor:
         net: FLRatchetPeriodNet = self.period_nets[str(period_k)]  # type: ignore[assignment]
+        if self.plain_reference_model is not None:
+            val = self.plain_reference_model._eval_period_value(period_k, part, chunk_size)
+            if not net.premium:
+                return val
+            extra = torch.cat([net.correction_from_x(x)[:, 0]
+                               for x in self._project_x(part).split(chunk_size)])
+            return val + extra.masked_fill(part["w"] <= _DEPLETED_TOL, 0.)
         x = self._project_x(part)
         vals = [
             (net.baseline_from_x(xc) + net.correction_from_x(xc))[:, 0]
@@ -2022,6 +2155,8 @@ class FLRatchetQVIPINN:
         ``delta`` is 0. The derivative in ``a`` is available from
         ``self.depleted_dp.eval_with_grads``.
         """
+        if self.plain_reference_model is not None:
+            return self._paired_greeks(t, w, a, v, r, side, chunk_size)
         x, restore = self._ingest(t=t, w=w, a=a, v=v, r=r)
         k, x["tau"] = self._split_time(x.pop("t"), side=side)
         c = self.contract
@@ -2080,6 +2215,28 @@ class FLRatchetQVIPINN:
         out["V"].masked_fill_((x["w"] <= 1e-7) & (x["a"] <= 1e-7), 0.)
         return {name: restore(out[name]) if name in out else None for name in GREEK_NAMES}
 
+    def _paired_greeks(self, t, w, a, v, r, side, chunk_size):
+        x, restore = self._ingest(t=t, w=w, a=a, v=v, r=r)
+        out = self.plain_reference_model.eval_value_and_greeks(**x, side=side, chunk_size=chunk_size)
+        k, x["tau"] = self._split_time(x.pop("t"), side=side)
+        for period in range(1, self.contract.n_periods):
+            net = self.period_nets[str(period)]
+            for ids in (k == period).nonzero()[:, 0].split(chunk_size):
+                if not len(ids):
+                    continue
+                part = {name: col[ids] for name, col in x.items()}
+                y = self._project_x(part)
+                d = fl.forward_operator(net.correction_from_x, y, A=y.new_tensor([2.]), dims=[1], grad=True)
+                depleted = part["w"] <= _DEPLETED_TOL
+                tail = part["w"] > self.w_max_eff
+                out["V"][ids] += d.value[:, 0].masked_fill(depleted, 0.)
+                out["delta"][ids] += d.grad[:, 0, 1].masked_fill(tail | (part["w"] < 0), 0.)
+                out["gamma"][ids] += d.lap[:, 0].masked_fill(tail | depleted, 0.)
+                if self.dim == 4:
+                    out["vega_v"][ids] += d.grad[:, 0, 3].masked_fill(depleted, 0.)
+                    out["rho"][ids] += d.grad[:, 0, 4].masked_fill(depleted, 0.)
+        return {key: restore(val) if val is not None else None for key, val in out.items()}
+
     def price_at_inception(self) -> float:
         """Normalized contract value ``V(0, w0, a0_norm)`` at inception."""
         return float(self.eval_value(0.0, self.contract.w0, self.contract.a0_norm, side="minus"))
@@ -2131,7 +2288,12 @@ class FLRatchetQVIPINN:
         """Save a self-contained checkpoint loadable with ``weights_only=True``."""
         out_path = Path(path)
         out_path.parent.mkdir(parents=True, exist_ok=True)
-        checkpoint = {
+        torch.save(self._checkpoint(), out_path)
+
+    def _checkpoint(self):
+        return {
+            "plain_reference_state": (self.plain_reference_model._checkpoint()
+                                      if self.plain_reference_model is not None else None),
             "dim": self.dim,
             "contract": self.contract.to_dict(),
             "market_params": self.market_params.to_dict(),
@@ -2149,7 +2311,6 @@ class FLRatchetQVIPINN:
             "state_dict": self.period_nets.state_dict(),
             "history": self.history,
         }
-        torch.save(checkpoint, out_path)
 
     @classmethod
     def load(
@@ -2165,9 +2326,15 @@ class FLRatchetQVIPINN:
         """
         dev = get_device() if device is None else torch.device(device)
         ckpt = torch.load(path, map_location=dev, weights_only=True)
+        return cls._from_checkpoint(ckpt, dev, use_depleted_dp)
+
+    @classmethod
+    def _from_checkpoint(cls, ckpt, dev, use_depleted_dp):
+        plain = ckpt.get("plain_reference_state")
         market_type = BlackScholesParams if ckpt["dim"] == 2 else HestonHWParams
         dtype = torch.float64 if ckpt.get("dtype_name", "float64") == "float64" else torch.float32
         model = cls(
+            plain_reference_model=cls._from_checkpoint(plain, dev, True) if plain else None,
             dim=ckpt["dim"],
             contract=GMWBContract(**ckpt["contract"]),
             market_params=market_type(**ckpt["market_params"]),
@@ -2187,6 +2354,13 @@ class FLRatchetQVIPINN:
             device=dev,
         )
         model.period_nets.load_state_dict(ckpt["state_dict"])
+        if not model.enable_ratchet:
+            trained_max = float(model.period_nets["1"].x_high[2])
+            if trained_max != model.a_max_eff and model.depleted_dp is not None:
+                model.depleted_dp = DepletedGMWBDP(
+                    model.dim, model.contract, model.market_params, a_max=trained_max,
+                    mortality_age_x0=model.mortality_age_x0, device=model.device)
+            model.a_max_eff = trained_max
         model.period_nets.requires_grad_(False)
         model.history = ckpt["history"]
         return model

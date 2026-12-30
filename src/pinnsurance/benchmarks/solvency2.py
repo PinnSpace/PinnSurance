@@ -951,7 +951,7 @@ def run_solvency2_streaming(
     }
 
 
-def _weighted_scr(losses: np.ndarray, weights: np.ndarray) -> dict[str, float]:
+def _weighted_scr(losses: np.ndarray, weights: np.ndarray) -> dict[str, float | bool | None]:
     """Invert the upper tail, splitting the mass at VaR for discrete losses."""
     order = np.argsort(losses)[::-1]
     x, w = losses[order], weights[order]
@@ -976,11 +976,13 @@ def _weighted_scr(losses: np.ndarray, weights: np.ndarray) -> dict[str, float]:
         "var_995": q, "es_995": es,
         "var_995_hajek": q_h, "es_995_hajek": es_h,
         "cdf_at_var": cdf, "cdf_at_var_hajek": cdf * n / float(mass[-1]),
-        "var_995_raw_cdf": float(x[::-1][j]) if j < n else math.nan,
+        "weight_sum_ratio": float(w.sum() / n),
+        "raw_cdf_crossed_995": bool(j < n),
+        "var_995_raw_cdf": float(x[::-1][j]) if j < n else None,
     }
 
 
-def _replicate_statistics(replicates: list[dict[str, float]]) -> dict[str, Any]:
+def _replicate_statistics(replicates: list[dict[str, float | bool | None]]) -> dict[str, Any]:
     """Mean, standard error and 95% Student-t interval over independent replicate estimates."""
     from scipy.stats import t as student_t
 

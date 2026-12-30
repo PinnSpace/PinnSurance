@@ -25,8 +25,9 @@ import copy
 import math
 import time
 import warnings
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, replace
+from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
@@ -172,6 +173,15 @@ class FLPeriodNet(nn.Module):
     x_low: Tensor
     x_high: Tensor
     head_gain: Tensor
+
+    @classmethod
+    def create(cls, dim: int, *, arch: str = "modified_mlp", **kwargs: Any) -> FLPeriodNet:
+        """Build a period, importing the constrained architecture only on request."""
+        if arch == "shape_convex":
+            from pinnsurance.models.fl_shape_net import FLShapePeriodNet
+
+            return FLShapePeriodNet(dim, arch=arch, **kwargs)
+        return cls(dim, arch=arch, **kwargs)
 
     def __init__(
         self,
@@ -363,6 +373,19 @@ class _Pool:
     shape_active: int = 0  # leading shape rows that were selected for a violation
     no_arb_margin: float = 0.0
     no_arb_beta: float | None = None
+    shape_tau_min: float = _SHAPE_TAU[0]
+
+
+@lru_cache(maxsize=16)
+def _plain_depleted_dp(dim, contract, market_params, bounds, device, substeps_per_year):
+    # The frozen market parameters include the constant hazard or Gompertz age.
+    from pinnsurance.models.fl_ratchet_pinn import DepletedGMWBDP
+
+    return DepletedGMWBDP(
+        dim, contract, market_params, a_max=bounds.a_max, device=device,
+        mortality_age_x0=getattr(market_params, "mortality_age_x0", None),
+        substeps_per_year=substeps_per_year,
+    )
 
 
 class FLBackwardQVIPINN(BackwardQVIPINN):
@@ -384,7 +407,10 @@ class FLBackwardQVIPINN(BackwardQVIPINN):
             :class:`BackwardQVIPINN`.
         hidden_dim, num_layers, activation: size of every period network.
         dtype: dtype of the networks and of the training.
-        arch: architecture for every period, as in FLPeriodNet.
+        arch: architecture for every period, as in FLPeriodNet.create.
+        net_kwargs: extra period constructor options, e.g. n_strikes for shape_convex.
+        use_depleted_dp: use the exact 2D/4D boundary for wealth at or below 1e-7.
+            Delta and Gamma still come from the network on the wealth side of the boundary.
     """
 
     def __init__(
@@ -400,19 +426,29 @@ class FLBackwardQVIPINN(BackwardQVIPINN):
         dtype: torch.dtype = torch.float64,
         device: torch.device | str | None = None,
         arch: str = "modified_mlp",
+        net_kwargs: dict[str, Any] | None = None,
+        use_depleted_dp: bool = False,
     ) -> None:
+        if use_depleted_dp and dim not in (2, 4):
+            raise ValueError("use_depleted_dp supports only 2D and 4D")
         super().__init__(
             dim, contract, market_params, mortality_params, bounds, hidden_dim, num_layers, device
         )
         self.activation = activation
         self.arch = arch
+        self.net_kwargs = copy.deepcopy(net_kwargs) if net_kwargs else {}
+        self.use_depleted_dp = use_depleted_dp
+        self.depleted_dp = (
+            _plain_depleted_dp(dim, self.contract, self.market_params, self.bounds, self.device, 24)
+            if use_depleted_dp else None
+        )
         self.dtype = dtype
         c = self.contract
         box = [(0.0, c.dt)] + [self._range(name) for name in ("w", "a", *self.factors)]
         low, high = zip(*box)
         self.period_nets = nn.ModuleDict()  # replaces the networks of the base class
         for k in range(1, c.n_periods + 1):
-            self.period_nets[str(k)] = FLPeriodNet(
+            self.period_nets[str(k)] = FLPeriodNet.create(
                 dim,
                 slope=self.slopes[k],
                 alpha=c.fee_rate,
@@ -429,6 +465,7 @@ class FLBackwardQVIPINN(BackwardQVIPINN):
                 kappa=c.surrender_penalty,
                 dt=c.dt,
                 dtype=dtype,
+                **self.net_kwargs,
             )
         self.period_nets.to(self.device)
 
@@ -548,11 +585,14 @@ class FLBackwardQVIPINN(BackwardQVIPINN):
     def _terminal_rows(
         self, k: int, n: int, n_gamma: int, seed: int, refine_steps: int = 0,
         solver: str = "auto", geodesic: bool = False, reserved: int = 0,
+        reachable_fraction: float = 0.0,
     ) -> tuple[Tensor, Tensor]:
         """Rows at ``tau = 0`` and the values left there for the correction."""
         _check_lm_options(refine_steps, solver)
         x = self._sample_states(n, seed, reserved)
         x[:, 0] = 0.0
+        if reachable_fraction:
+            self._anchor_reachable(k, x, reachable_fraction, seed)
         return x, self._terminal_target(k, x, n_gamma, refine_steps)
 
     def _terminal_target(self, k: int, x: Tensor, n_gamma: int, refine_steps: int) -> Tensor:
@@ -560,7 +600,7 @@ class FLBackwardQVIPINN(BackwardQVIPINN):
         w, a, *z = x[:, 1:].unbind(1)
         if k == c.n_periods:
             value = terminal_payoff(w, a, c.g_step, c.surrender_penalty)
-        elif refine_steps:
+        elif refine_steps or self.use_depleted_dp:
             value, _, _ = self._impulse_with_refinement(
                 k, w, a, dict(zip(self.factors, z)), n_gamma, refine_steps
             )
@@ -570,7 +610,7 @@ class FLBackwardQVIPINN(BackwardQVIPINN):
             )
         return value - net.baseline(*x.unbind(1))[:, 0]
 
-    def _sample_shape_states(self, k: int, n: int, seed: int) -> Tensor:
+    def _sample_shape_states(self, k: int, n: int, seed: int, tau_min: float = _SHAPE_TAU[0]) -> Tensor:
         """``n`` rows for the shape penalty, by the shares in ``_SHAPE_SHARES``.
 
         Half covers the state box with scrambled Sobol points, of which half (25% of all rows)
@@ -590,7 +630,7 @@ class FLBackwardQVIPINN(BackwardQVIPINN):
             u = engine.draw(size, dtype=torch.float64).to(low)
             u, pick = u[:, :-1], u[:, -1]
             lo, hi = low.clone(), high.clone()
-            lo[0], hi[0] = _SHAPE_TAU[0] * c.dt, (_SHAPE_TAU[1] if group == 0 else 1.0) * c.dt
+            lo[0], hi[0] = tau_min * c.dt, (_SHAPE_TAU[1] if group == 0 else 1.0) * c.dt
             if group == 2:
                 for col, edge in enumerate(_SHAPE_CORNER, start=1):
                     if edge > lo[col]:
@@ -641,20 +681,34 @@ class FLBackwardQVIPINN(BackwardQVIPINN):
             std = std.clamp(min=float(0.01 * (high[col] - low[col])))
             x[:, col] = _truncated_normal(u[:, col], mean, std, low[col], high[col])
 
+    def _anchor_reachable(self, k: int, x: Tensor, fraction: float, seed: int) -> None:
+        """Use the actual row time, including tau=0 at the anniversary, for the fund law."""
+        n = round(fraction * len(x))
+        if n:
+            engine = torch.quasirandom.SobolEngine(self.dim + 2, scramble=True, seed=seed + 5_000_000)
+            u = engine.draw(n, dtype=torch.float64).to(x.device)
+            self._reachable(k, x[:n], u[:, :-1], u[:, -1])
+
     def _make_pool(
         self, k: int, n_pde: int, n_term: int, n_bc: int, n_gamma: int, seed: int,
         refine_steps: int = 0, inception_fraction: float = 0.0,
         n_no_arb: int | None = None, no_arb_margin: float = 0.0, no_arb_beta: float | None = None,
+        reachable_fraction: float = 0.0, shape_tau_min: float = _SHAPE_TAU[0],
     ) -> _Pool:
-        ni, nt = round(inception_fraction * n_pde), round(inception_fraction * n_term)
+        protected = inception_fraction + reachable_fraction
+        ni, nt = round(protected * n_pde), round(protected * n_term)
         interior = self._sample_states(n_pde, seed, ni)
-        shape_x = self._sample_shape_states(k, n_no_arb, seed + 9) if n_no_arb else None
+        shape_x = self._sample_shape_states(k, n_no_arb, seed + 9, shape_tau_min) if n_no_arb else None
         w0, wmax, a0, zero = (self._sample_states(n_bc, seed + i) for i in range(1, 5))
         w0[:, 1] = self.bounds.w_min
         wmax[:, 1] = self.bounds.w_max
         a0[:, 2] = 0.0
         zero[:, 1:3] = 0.0
-        term, term_target = self._terminal_rows(k, n_term, n_gamma, seed + 5, refine_steps, reserved=nt)
+        if reachable_fraction:
+            self._anchor_reachable(k, interior, reachable_fraction, seed)
+        term, term_target = self._terminal_rows(
+            k, n_term, n_gamma, seed + 5, refine_steps, reserved=nt, reachable_fraction=reachable_fraction
+        )
         _, _, base_grads = self._residual(k, self.period_nets[str(k)].baseline, wmax, False)
         return _Pool(
             interior=self._pde_rows(k, interior),
@@ -671,6 +725,7 @@ class FLBackwardQVIPINN(BackwardQVIPINN):
             shape_root_weight=self._time_root_weight(shape_x) if shape_x is not None else None,
             no_arb_margin=no_arb_margin,
             no_arb_beta=no_arb_beta,
+            shape_tau_min=shape_tau_min,
         )
 
     @torch.no_grad()
@@ -722,7 +777,7 @@ class FLBackwardQVIPINN(BackwardQVIPINN):
         draws of :meth:`_sample_shape_states`.
         """
         n = len(pool.shape_x)
-        cand = self._sample_shape_states(k, _RAD_CANDIDATES * n, seed + 19)
+        cand = self._sample_shape_states(k, _RAD_CANDIDATES * n, seed + 19, pool.shape_tau_min)
         x = torch.cat((cand, pool.shape_x))
         v = self._no_arb(k, x, margin=pool.no_arb_margin, beta=None)
         scores = torch.stack([v["no_arb_delta"], v["no_arb_gamma"] * self._time_root_weight(x), v["no_arb_va"]])
@@ -734,7 +789,7 @@ class FLBackwardQVIPINN(BackwardQVIPINN):
         kept = rows[_balanced_worst(old[:, rows], n_keep)]
         n_new = min(n // 2 - n_keep, int((new > 0).any(0).sum()))
         chosen = _balanced_worst(new, n_new)
-        fresh = self._sample_shape_states(k, n - n_keep - n_new, seed + 29)
+        fresh = self._sample_shape_states(k, n - n_keep - n_new, seed + 29, pool.shape_tau_min)
         shape_x = torch.cat((pool.shape_x[kept], cand[chosen], fresh))
         return replace(pool, shape_x=shape_x, shape_root_weight=self._time_root_weight(shape_x),
                        shape_active=n_keep + n_new)
@@ -797,6 +852,8 @@ class FLBackwardQVIPINN(BackwardQVIPINN):
         loss = sum(b.square().mean() for b in self._weighted(errors, pool, coef).values())
         names = {"interior": "pde_rmse", "terminal": "term_rmse"}
         out = {names.get(name, name + "_rmse"): e.square().mean().sqrt() for name, e in errors.items()}
+        out["term_mean"] = errors["terminal"].mean()
+        out["pde_mean"] = errors["interior"].mean()
         out["bc_rmse"] = torch.cat([errors[name] for name in ("w0", "wmax", "a0", "zero")]).square().mean().sqrt()
         return dict(zip(("loss", *out), torch.stack([loss, *out.values()]).tolist()))
 
@@ -843,6 +900,8 @@ class FLBackwardQVIPINN(BackwardQVIPINN):
         no_arb_weights: tuple[float, float, float] = (1.0, 1.0, 1.0),
         no_arb_margin: float = 0.0,
         no_arb_beta: float | None = None,
+        reachable_fraction: float = 0.0,
+        shape_tau_min: float = _SHAPE_TAU[0],
     ) -> dict[str, Any]:
         """Train all periods backward from ``k = M`` to ``1`` by Levenberg-Marquardt.
 
@@ -860,6 +919,10 @@ class FLBackwardQVIPINN(BackwardQVIPINN):
             w_no_arb: weight for squared negative parts of delta, gamma and V_a.
                 Zero skips the extra forward operator entirely.
             inception_fraction: fraction of interior and terminal rows protected from RAD.
+            reachable_fraction: additional protected share drawn from the approximate
+                period-specific fund and factor laws of _reachable. Zero preserves sampling.
+            shape_tau_min: lower time limit in units of dt (up to 0.05), for isolating
+                short-time shape sensitivity. This does not recreate historical RAD rules.
             n_rad_passes: two or three pools sharing the same LM step budget.
             n_no_arb: number of shape states, default min(n_pde, 512). They include the
                 boundary layer 0.005 * dt <= tau <= 0.05 * dt and the depleted corner.
@@ -897,6 +960,10 @@ class FLBackwardQVIPINN(BackwardQVIPINN):
             raise ValueError("w_no_arb must be finite and nonnegative")
         if not 0 <= inception_fraction <= 1:
             raise ValueError("inception_fraction must be in [0, 1]")
+        if not 0 <= reachable_fraction <= 1 or inception_fraction + reachable_fraction > 1:
+            raise ValueError("reachable_fraction must be nonnegative and protected shares sum to at most 1")
+        if not 0 < shape_tau_min <= _SHAPE_TAU[1]:
+            raise ValueError("shape_tau_min must be in (0, 0.05]")
         if not isinstance(n_rad_passes, int) or n_rad_passes not in (2, 3):
             raise ValueError("n_rad_passes must be 2 or 3")
         if n_no_arb is not None and (not isinstance(n_no_arb, int) or n_no_arb < 1):
@@ -940,7 +1007,8 @@ class FLBackwardQVIPINN(BackwardQVIPINN):
             net.requires_grad_(True)
 
             held_out = self._make_pool(k, 2 * n_pde, 2 * n_term, n_bc, n_gamma, period_seed + 50,
-                                       refine_steps, inception_fraction, n_no_arb, no_arb_margin, no_arb_beta)
+                                       refine_steps, inception_fraction, n_no_arb, no_arb_margin, no_arb_beta,
+                                       reachable_fraction, shape_tau_min)
             before = self._metrics(k, held_out, coef)
             exact = k == m and max(before["pde_rmse"], before["term_rmse"]) < _EXACT_RMSE
             steps, log, jacobian, best_step = 0, [], None, 0
@@ -949,7 +1017,7 @@ class FLBackwardQVIPINN(BackwardQVIPINN):
                 steps, log, jacobian, best_step = self._run_lm(
                     k, held_out, before["loss"], budget, sizes, coef, use_rad, use_ntk_balance,
                     log_every, period_seed, scaling, refine_steps, solver, geodesic,
-                    inception_fraction, n_rad_passes,
+                    inception_fraction, n_rad_passes, reachable_fraction,
                 )  # fmt: skip
             after = self._metrics(k, held_out, coef)
             if not math.isfinite(after["loss"]):
@@ -1007,6 +1075,7 @@ class FLBackwardQVIPINN(BackwardQVIPINN):
         geodesic: bool = False,
         inception_fraction: float = 0.0,
         n_rad_passes: int = 2,
+        reachable_fraction: float = 0.0,
     ) -> tuple[int, list[dict[str, float]], str, int]:
         """LM passes that leave the best held-out weights in the network.
 
@@ -1040,7 +1109,8 @@ class FLBackwardQVIPINN(BackwardQVIPINN):
                 pool = self._adapt_pool(k, pool, key, n_gamma, refine_steps)
             else:
                 pool = self._make_pool(k, *sizes, key, refine_steps, inception_fraction,
-                                       n_shape, held_out.no_arb_margin, held_out.no_arb_beta)
+                                       n_shape, held_out.no_arb_margin, held_out.no_arb_beta,
+                                       reachable_fraction, held_out.shape_tau_min)
             if number:
                 opt.resampled()
 
@@ -1079,6 +1149,43 @@ class FLBackwardQVIPINN(BackwardQVIPINN):
     # ---------------------------------------------------------------- inference
 
     @torch.no_grad()
+    def anniversary_residuals(
+        self, paths: dict[str, Any], n_gamma: int = 41, refine_steps: int = 0,
+    ) -> tuple[Tensor, Tensor]:
+        """Discounted signed jump errors and their depleted-account component.
+
+        Pass a batch from simulate_paths for this contract. Each result has shape
+        (M-1, paths). Sum over anniversaries then average over paths for the signed
+        contribution in price units. Error is V_minus minus cash and continuation
+        under this model's policy. Surrender and exhaustion stop subsequent errors.
+        The same market draws can be reused across models.
+        """
+        c = self.contract
+        ratio = paths["w_ratio"].to(device=self.device, dtype=self.dtype)
+        discount = paths["cum_discount_survival"].to(ratio)
+        if ratio.ndim != 2 or len(ratio) != c.n_periods or discount.shape != ratio.shape:
+            raise ValueError("expected one wealth ratio and cumulative discount per period and path")
+        w, a = torch.full_like(ratio[0], c.w0), torch.full_like(ratio[0], c.a0_norm)
+        live = torch.ones_like(w, dtype=torch.bool)
+        errors = torch.zeros_like(ratio[:-1])
+        depleted = torch.zeros_like(errors)
+        for i in range(c.n_periods - 1):
+            w = w * ratio[i]
+            z = {f: paths[f + "_end"][i].to(ratio) for f in self.factors}
+            g, stop = self.policy_fn(i + 1, w, a, **z, n_gamma=n_gamma, refine_steps=refine_steps)
+            before = self._value(i + 1, dict(tau=torch.zeros_like(w), w=w, a=a, **z))
+            post = dict(tau=torch.full_like(w, c.dt), w=(w-g).clamp_min(0), a=(a-g).clamp_min(0), **z)
+            target = torch.where(
+                stop, surrender_payoff(w, a, c.g_step, c.surrender_penalty),
+                withdrawal_cashflow(g, c.g_step, c.surrender_penalty) + self._value(i + 2, post),
+            )
+            errors[i] = torch.where(live, discount[i] * (before - target), 0.)
+            depleted[i] = torch.where((w <= _EXHAUSTED_TOL) & (a > _EXHAUSTED_TOL), errors[i], 0.)
+            w, a = post["w"], post["a"]
+            live = live & ~stop & ~self._exhausted(post)
+        return errors, depleted
+
+    @torch.no_grad()
     def policy_fn(
         self, k: int, w: Any, a: Any, v: Any = None, r: Any = None, mu: Any = None,
         n_gamma: int = 41, refine_steps: int = 0,
@@ -1087,7 +1194,7 @@ class FLBackwardQVIPINN(BackwardQVIPINN):
         if not isinstance(refine_steps, int) or refine_steps < 0:
             raise ValueError("refine_steps must be a nonnegative integer")
         k, c = int(k), self.contract
-        if not refine_steps or not 1 <= k < c.n_periods:
+        if not (refine_steps or self.use_depleted_dp) or not 1 <= k < c.n_periods:
             return super().policy_fn(k, w, a, v, r, mu, n_gamma)
         x, restore = self._ingest(w=w, a=a, v=v, r=r, mu=mu)
         w, a = x.pop("w").clamp_min(0), x.pop("a").clamp_min(0)
@@ -1107,31 +1214,44 @@ class FLBackwardQVIPINN(BackwardQVIPINN):
             post["tau"] = torch.full_like(g.reshape(-1), c.dt)
             post["w"] = (w[:, None] - g).clamp_min(0).reshape(-1)
             post["a"] = (a[:, None] - g).clamp_min(0).reshape(-1)
-            return withdrawal_cashflow(g, c.g_step, c.surrender_penalty) + self._value(
-                k + 1, post
-            ).view_as(g)
+            return withdrawal_cashflow(g, c.g_step, c.surrender_penalty) + self._post_value(k, post).view_as(g)
 
         grid = build_candidate_withdrawals(w, a, c.g_step, n_grid=n_gamma)
-        best, index = objective(grid).max(dim=1, keepdim=True)
+        scores = objective(grid)
+        if self.use_depleted_dp and c.g_step > 0:
+            # Score only depleted actions here, without adding duplicate network evaluations.
+            breaks = (a[:, None] - self.depleted_dp.breakpoints.to(a)).clamp_min(0)
+            breaks = torch.where((breaks - c.g_step).abs() <= _TIE_TOL, c.g_step, breaks)
+            breaks = torch.minimum(breaks, a[:, None])
+            feasible = w[:, None] - breaks <= _EXHAUSTED_TOL
+            remaining = a[:, None] - breaks
+            rate = x["r"][:, None] if self.dim == 4 else None
+            cont = self.depleted_dp.eval_continuation(k, remaining, rate)
+            extra = withdrawal_cashflow(breaks, c.g_step, c.surrender_penalty)
+            extra = extra + cont.masked_fill(remaining <= _EXHAUSTED_TOL, 0.)
+            grid = torch.cat((grid, breaks.masked_fill(~feasible, 0.)), 1)
+            scores = torch.cat((scores, extra.masked_fill(~feasible, -torch.inf)), 1)
+        best, index = scores.max(dim=1, keepdim=True)
         gamma = grid.gather(1, index)
-        # Skip duplicate kink points, including repeated endpoints.
-        lo = torch.where(grid < gamma, grid, 0.0).amax(dim=1, keepdim=True)
-        hi = torch.where(grid > gamma, grid, a[:, None]).amin(dim=1, keepdim=True)
-        ratio = (math.sqrt(5.0) - 1.0) / 2.0
-        left, right = hi - ratio * (hi - lo), lo + ratio * (hi - lo)
-        flt, frt = objective(torch.cat([left, right], 1)).chunk(2, dim=1)
-        for step in range(refine_steps):
-            go_right = frt > flt
-            score = torch.maximum(flt, frt)
-            gamma = torch.where(score > best, torch.where(go_right, right, left), gamma)
-            best = torch.maximum(best, score)
-            if step + 1 == refine_steps:
-                break
-            lo, hi = torch.where(go_right, left, lo), torch.where(go_right, hi, right)
-            trial = torch.where(go_right, lo + ratio * (hi - lo), hi - ratio * (hi - lo))
-            value = objective(trial)
-            left, right = torch.where(go_right, right, trial), torch.where(go_right, trial, left)
-            flt, frt = torch.where(go_right, frt, value), torch.where(go_right, value, flt)
+        if refine_steps:
+            # Skip duplicate kink points, including repeated endpoints.
+            lo = torch.where(grid < gamma, grid, 0.0).amax(dim=1, keepdim=True)
+            hi = torch.where(grid > gamma, grid, a[:, None]).amin(dim=1, keepdim=True)
+            ratio = (math.sqrt(5.0) - 1.0) / 2.0
+            left, right = hi - ratio * (hi - lo), lo + ratio * (hi - lo)
+            flt, frt = objective(torch.cat([left, right], 1)).chunk(2, dim=1)
+            for step in range(refine_steps):
+                go_right = frt > flt
+                score = torch.maximum(flt, frt)
+                gamma = torch.where(score > best, torch.where(go_right, right, left), gamma)
+                best = torch.maximum(best, score)
+                if step + 1 == refine_steps:
+                    break
+                lo, hi = torch.where(go_right, left, lo), torch.where(go_right, hi, right)
+                trial = torch.where(go_right, lo + ratio * (hi - lo), hi - ratio * (hi - lo))
+                value = objective(trial)
+                left, right = torch.where(go_right, right, trial), torch.where(go_right, trial, left)
+                flt, frt = torch.where(go_right, frt, value), torch.where(go_right, value, flt)
 
         surrender = surrender_payoff(w, a, c.g_step, c.surrender_penalty)
         take = (surrender > best[:, 0] + _TIE_TOL) & (w > 1e-6)
@@ -1155,7 +1275,44 @@ class FLBackwardQVIPINN(BackwardQVIPINN):
 
     def _value(self, k: int, x: dict[str, Tensor], chunk_size: int = 262144) -> Tensor:
         """``V`` of period ``k`` at flat states; exactly zero for an exhausted contract."""
-        return super()._value(k, x, chunk_size).masked_fill(self._exhausted(x), 0.0)
+        value = super()._value(k, x, chunk_size).masked_fill(self._exhausted(x), 0.0)
+        if self.use_depleted_dp:
+            rows = self._depleted_rows(x)
+            rate = x["r"][rows] if self.dim == 4 else None
+            value[rows] = self.depleted_dp.eval(k, x["tau"][rows], x["a"][rows], rate).to(value)
+        return value
+
+    @staticmethod
+    def _depleted_rows(x: dict[str, Tensor]) -> Tensor:
+        return ((x["w"] <= _EXHAUSTED_TOL) & (x["a"] > _EXHAUSTED_TOL)).nonzero()[:, 0]
+
+    def _continuation(self, k: int) -> Callable[..., Tensor]:
+        network = super()._continuation(k)
+        if not self.use_depleted_dp:
+            return network
+
+        def continuation(w: Tensor, a: Tensor, *z: Tensor) -> Tensor:
+            value = network(w, a, *z)
+            depleted = w <= _EXHAUSTED_TOL
+            rate = z[1][depleted] if self.dim == 4 else None
+            exact = self.depleted_dp.eval_continuation(k, a[depleted], rate)
+            value[depleted, 0] = exact.masked_fill(a[depleted] <= _EXHAUSTED_TOL, 0.).to(value)
+            return value
+
+        return continuation
+
+    def _post_value(self, k: int, state: dict[str, Tensor]) -> Tensor:
+        """Fast anniversary lookup, avoiding network calls for depleted candidates."""
+        if not self.use_depleted_dp:
+            return self._value(k + 1, state)
+        value = torch.zeros_like(state["w"])
+        live = (state["w"] > _EXHAUSTED_TOL).nonzero()[:, 0]
+        if len(live):
+            value[live] = super()._value(k + 1, {key: col[live] for key, col in state.items()})
+        rows = self._depleted_rows(state)
+        rate = state["r"][rows] if self.dim == 4 else None
+        value[rows] = self.depleted_dp.eval_continuation(k, state["a"][rows], rate).to(value)
+        return value
 
     def eval_value(
         self,
@@ -1247,6 +1404,16 @@ class FLBackwardQVIPINN(BackwardQVIPINN):
                     else:
                         col = col.masked_fill(clamped[name], 0.0)
                     out[name][rows] = col
+                if self.use_depleted_dp:
+                    idx = self._depleted_rows(part)
+                    rate = part["r"][idx] if self.dim == 4 else None
+                    exact = self.depleted_dp.eval_with_grads(period, part["tau"][idx], part["a"][idx], rate)
+                    ids = rows[idx]
+                    # The boundary table supplies no right-hand wealth derivatives.
+                    out["V"][ids] = exact["V"]
+                    if self.dim == 4:
+                        out["rho"][ids] = exact["V_r"]
+                        out["vega_v"][ids] = 0.
         n_bad = int(sum((~torch.isfinite(col)).sum() for col in out.values()))
         if n_bad:
             message = f"{n_bad} non-finite entries in the value and Greeks"
@@ -1269,6 +1436,8 @@ class FLBackwardQVIPINN(BackwardQVIPINN):
             "num_layers": self.num_layers,
             "activation": self.activation,
             "arch": self.arch,
+            "net_kwargs": self.net_kwargs,
+            "use_depleted_dp": self.use_depleted_dp,
             "dtype": str(self.dtype).removeprefix("torch."),
             "contract": self.contract.to_dict(),
             "market_params": self.market_params.to_dict(),
@@ -1280,7 +1449,10 @@ class FLBackwardQVIPINN(BackwardQVIPINN):
         torch.save(checkpoint, path)
 
     @classmethod
-    def load(cls, path: str | Path, device: torch.device | str | None = None) -> FLBackwardQVIPINN:
+    def load(
+        cls, path: str | Path, device: torch.device | str | None = None,
+        use_depleted_dp: bool | None = None,
+    ) -> FLBackwardQVIPINN:
         """Rebuild a model written by :meth:`save` (tensors and plain containers only)."""
         device = get_device() if device is None else torch.device(device)
         ckpt = torch.load(path, map_location=device, weights_only=True)
@@ -1298,6 +1470,8 @@ class FLBackwardQVIPINN(BackwardQVIPINN):
             num_layers=ckpt["num_layers"],
             activation=ckpt["activation"],
             arch=ckpt.get("arch", "modified_mlp"),
+            net_kwargs=ckpt.get("net_kwargs"),
+            use_depleted_dp=ckpt.get("use_depleted_dp", False) if use_depleted_dp is None else use_depleted_dp,
             dtype=getattr(torch, ckpt["dtype"]),
             device=device,
         )

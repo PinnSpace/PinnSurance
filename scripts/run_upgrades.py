@@ -1006,6 +1006,10 @@ def main(argv: list[str] | None = None) -> int:
                 upgrades_metrics,
                 out_dir / "figures",
                 out_dir / "dashboard" / "pinnsurance_dashboard.html",
+                fltorch_metrics={
+                    **_load_json(out_dir / "fltorch_metrics.json"),
+                    "sr26_2_multi_period": _load_json(out_dir / "v3_modules_metrics.json").get("sr26_2_multi_period"),
+                },
             )
             elapsed_d = time.perf_counter() - t_d0
             print(f"[Upgrade: Dashboard] Built {dash_path} in {elapsed_d:.2f}s", flush=True)
