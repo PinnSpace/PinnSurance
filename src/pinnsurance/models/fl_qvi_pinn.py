@@ -402,6 +402,13 @@ class FLBackwardQVIPINN(BackwardQVIPINN):
     state. Both are kept for existing callers. Pass ``side`` explicitly to compare values and
     Greeks at an anniversary; at all other times it has no effect.
 
+    Above ``w_max`` values continue linearly in ``w``. The slope is the fee baseline
+    ``B = s_k exp(-alpha tau)``, except for the 5D ``shape_convex`` network, whose slope is its
+    full equity factor ``E(tau, z) >= B`` (:meth:`FLShapePeriodNet.equity_slope`). That
+    network has ``V_w <= E`` inside the box, so the extended value stays convex across
+    ``w_max``. States with ``w`` and ``a`` both at or below ``1e-7`` are exhausted and worth
+    exactly zero.
+
     Args:
         dim, contract, market_params, mortality_params, bounds, device: see
             :class:`BackwardQVIPINN`.
@@ -1269,6 +1276,22 @@ class FLBackwardQVIPINN(BackwardQVIPINN):
             k, tau = torch.where(before, k - 1, k), tau.masked_fill(before, 0.0)
         return k, tau
 
+    def _tail(self, k: int, x: dict[str, Tensor]) -> tuple[Tensor, Tensor]:
+        """Slope of the linear extension above ``w_max`` and distance beyond it.
+
+        The 5D shape network uses its equity factor ``E`` at the projected factors. It is
+        evaluated only on rows beyond ``w_max``; the slope elsewhere is the unused baseline.
+        """
+        slope, excess = super()._tail(k, x)
+        net = self.period_nets[str(k)]
+        if self.dim == 5 and hasattr(net, "equity_slope"):
+            idx = (excess > 0.0).nonzero()[:, 0]
+            if idx.numel():
+                tau, _, _, *z = self._project(x)
+                slope = slope.clone()
+                slope[idx] = net.equity_slope(tau[idx], *(u[idx] for u in z)).to(slope)
+        return slope, excess
+
     @staticmethod
     def _exhausted(x: dict[str, Tensor]) -> Tensor:
         return (x["w"] <= _EXHAUSTED_TOL) & (x["a"] <= _EXHAUSTED_TOL)
@@ -1329,7 +1352,9 @@ class FLBackwardQVIPINN(BackwardQVIPINN):
         ``side`` matters only at interior anniversaries and defaults to ``"minus"`` here but to
         ``"plus"`` in :meth:`eval_value_and_greeks`; see the class docstring. Inputs
         broadcast and the output has their type. Missing ``v, r, mu`` default to their time-0
-        values. Above ``w_max`` the value continues linearly with the asymptotic slope.
+        values. Above ``w_max`` the value continues linearly with the slope of :meth:`_tail`;
+        the other coordinates are projected onto the box. The value is exactly zero where both
+        ``w`` and ``a`` are at most ``1e-7``.
         """
         x, restore = self._ingest(t=t, w=w, a=a, v=v, r=r, mu=mu)
         k, x["tau"] = self._split_time(x.pop("t"), side)
@@ -1365,7 +1390,10 @@ class FLBackwardQVIPINN(BackwardQVIPINN):
         Outside the training box the Greeks are those of the function :meth:`eval_value`
         returns, which projects the state onto the box: the derivative in a coordinate that was
         strictly clamped is zero, except that wealth above ``w_max`` keeps the slope of the
-        linear extension. On the edge itself they are one-sided, from the inside.
+        linear extension. Where that slope is the 5D equity factor ``E(tau, z)``, the factor
+        Greeks above ``w_max`` include ``(w - w_max) dE/dz``. On the edge itself they are
+        one-sided, from the inside. In exhausted states (``w`` and ``a`` at most ``1e-7``) only
+        ``V`` is set to zero; the other entries are the one-sided derivatives of the network.
 
         Non-finite results raise ``ValueError`` if ``strict_finite``, else they are returned as
         they are with a ``RuntimeWarning``.
@@ -1393,6 +1421,15 @@ class FLBackwardQVIPINN(BackwardQVIPINN):
                 base = net.baseline_greeks(*coords)
                 slope, excess = self._tail(period, part)
                 beyond = excess > 0.0
+                idx, tail_grad = beyond.nonzero()[:, 0], {}
+                if self.dim == 5 and hasattr(net, "equity_slope_from_tz") and idx.numel():
+                    # Forward mode again, so this also works under torch.inference_mode().
+                    # ``dims`` may not be empty; with A = 0 it does not limit the gradient.
+                    tz = torch.stack([y[idx] for y in (coords[0], *coords[3:])], dim=1)
+                    e = fl.forward_operator(
+                        net.equity_slope_from_tz, tz, A=tz.new_zeros(1, 1), dims=[0], grad=True
+                    )
+                    tail_grad = dict(zip(names[3:], e.grad[:, 0, 1:].unbind(1)))
                 for name, partial in zip(names, partials):
                     col = (base[name][:, 0] + partial).to(slope.dtype)
                     if name == "V":
@@ -1402,6 +1439,8 @@ class FLBackwardQVIPINN(BackwardQVIPINN):
                     elif name == "gamma":
                         col = col.masked_fill(beyond | below, 0.0)
                     else:
+                        if name in tail_grad:
+                            col[idx] += excess[idx] * tail_grad[name].to(col)
                         col = col.masked_fill(clamped[name], 0.0)
                     out[name][rows] = col
                 if self.use_depleted_dp:

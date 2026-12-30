@@ -1,9 +1,12 @@
 {
   "meta": {
     "mode": "standard",
-    "device": "cpu",
+    "device": "cuda",
     "seed": 2026,
     "stages_last_run": [
+      "pinn2d",
+      "pinn5d",
+      "dual_fl",
       "plots",
       "dashboard"
     ]
@@ -11,56 +14,56 @@
   "pinn2d": {
     "a0_dollars": 100.0,
     "fd_price": 1.0221231684887362,
-    "fd_elapsed_sec": 0.5038862000001245,
-    "pinn_price": 1.0221613174378725,
+    "fd_elapsed_sec": 0.5015192000000752,
+    "pinn_price": 1.0222010734212463,
     "pinn_history": {
-      "total_elapsed_sec": 55.687462900001265,
-      "price_at_inception": 1.0221613174378725,
+      "total_elapsed_sec": 58.756059099999675,
+      "price_at_inception": 1.0222010734212463,
       "max_pde_rmse": 1.2661401483702736e-15,
-      "max_term_rmse": 0.0006291550622300301,
-      "mean_pde_rmse": 1.9194318993034613e-16,
-      "mean_term_rmse": 0.00032308913546054944,
+      "max_term_rmse": 0.0003958510803365499,
+      "mean_pde_rmse": 1.8735433535147026e-16,
+      "mean_term_rmse": 0.00025641394926774675,
       "n_periods": 10
     },
     "oos": {
       "pinn": {
-        "raw_price": 1.0238946256975332,
-        "raw_std_err": 0.0014328171009359964,
+        "raw_price": 1.023870653150479,
+        "raw_std_err": 0.0014288443443300958,
         "cv_beta": [
           [
-            0.9260367478234391,
-            0.03513930067719841
+            0.9251522815009551,
+            0.036110035919188446
           ],
           [
-            0.9272740515886566,
-            0.029764479585588588
+            0.9276933663304359,
+            0.029066774409802765
           ]
         ],
         "cv_mean": [
-          0.0015304790191167247,
-          0.0014498889873609084
+          0.0015138091121067335,
+          0.0014537316255818175
         ],
         "cv_std_err": [
-          0.0014948026902311797,
-          0.00085303914093087
+          0.0014908986597149535,
+          0.0008510415981099123
         ],
-        "variance_reduction_factor": 31.96777237396905,
-        "price": 1.0224317591498049,
-        "std_err": 0.00025341631368514287,
+        "variance_reduction_factor": 31.92711854749018,
+        "price": 1.0224229714212083,
+        "std_err": 0.0002528745120248664,
         "regime_fractions": {
-          "hold": 0.36625292618603134,
-          "guaranteed": 0.5696784158591874,
-          "excess": 0.06405754585592793,
+          "hold": 0.3645120306990251,
+          "guaranteed": 0.5717341541470353,
+          "excess": 0.06374270305508638,
           "surrender": 1.1112098853231398e-05
         },
         "n_paths": 60000,
-        "elapsed_sec": 2.5661538999993354
+        "elapsed_sec": 2.482759200000146
       }
     },
-    "pinn_vs_fd_bps": 0.38148949136340704,
-    "surface_err_median_bps": 0.727832180635879,
-    "surface_err_mean_bps": 1.8272770557478077,
-    "surface_err_max_bps": 27.112795506422096,
+    "pinn_vs_fd_bps": 0.7790493251014219,
+    "surface_err_median_bps": 0.6811960235891812,
+    "surface_err_mean_bps": 1.055809090983289,
+    "surface_err_max_bps": 15.683300497444375,
     "hedging": {
       "initial_price": 1.0221231684887362,
       "day_one_shortfall_bps": 221.2316848873619,
@@ -143,24 +146,24 @@
         },
         "pinn_delta": {
           "summary": {
-            "mean": -0.000246662282720515,
-            "std": 0.010209943686301699,
-            "rmse": 0.010209519923048154,
-            "mae": 0.007767673252358788,
-            "q05": -0.01711480198392282,
-            "q01": -0.02759398963737277,
-            "cvar_95": 0.023461632919746914,
-            "cvar_99": 0.034822383004858584,
-            "mean_bps": -2.46662282720515,
-            "std_bps": 102.09943686301699,
-            "rmse_bps": 102.09519923048154,
-            "mae_bps": 77.67673252358787,
-            "q05_bps": -171.1480198392282,
-            "q01_bps": -275.93989637372766,
-            "cvar_95_bps": 234.61632919746913,
-            "cvar_99_bps": 348.22383004858585,
-            "std_reduction_pct": 97.24498370809162,
-            "std_reduction_vs_fund_pct": 93.62886182978531,
+            "mean": -0.00024787928876976895,
+            "std": 0.010215336244247746,
+            "rmse": 0.010214938570305776,
+            "mae": 0.007759631875569302,
+            "q05": -0.016946487110560026,
+            "q01": -0.027457720286717887,
+            "cvar_95": 0.02345337143416545,
+            "cvar_99": 0.03484113035793246,
+            "mean_bps": -2.4787928876976895,
+            "std_bps": 102.15336244247746,
+            "rmse_bps": 102.14938570305776,
+            "mae_bps": 77.59631875569302,
+            "q05_bps": -169.46487110560025,
+            "q01_bps": -274.57720286717887,
+            "cvar_95_bps": 234.5337143416545,
+            "cvar_99_bps": 348.41130357932457,
+            "std_reduction_pct": 97.24352859869505,
+            "std_reduction_vs_fund_pct": 93.62549680321702,
             "initial_price": 1.0221231684887362,
             "n_paths": 1500
           }
@@ -168,8 +171,8 @@
       }
     },
     "checkpoint": "results\\checkpoints\\fl_pinn_2d.pt",
-    "checkpoint_sha256": "b69245388545d6d0ca7d7713c2d3061de990eadeb537cdf74e02f30226d1bffb",
-    "stage_elapsed_sec": 176.9841149000058,
+    "checkpoint_sha256": "af0a46d3a3024d68ee5dfe446790835050134143f588e96b36f4361ce0806fda",
+    "stage_elapsed_sec": 174.05985469999996,
     "primary_seed": 2026,
     "per_seed": {
       "2026": {
@@ -198,6 +201,8 @@
           "n_pde": 2048,
           "n_term": 2048,
           "n_bc": 256,
+          "w_term": 25.0,
+          "reachable_fraction": 0.15,
           "fd_nw": 161,
           "fd_na": 51,
           "fd_ntau": 40,
@@ -205,9 +210,7 @@
           "oos_substeps": 24,
           "hedge_paths": 1500,
           "hedge_substeps": 24,
-          "solver": "auto",
-          "reachable_fraction": 0.15,
-          "w_term": 25.0
+          "solver": "auto"
         },
         "preset_config": {
           "arch": "shape_convex",
@@ -233,6 +236,8 @@
           "n_pde": 2048,
           "n_term": 2048,
           "n_bc": 256,
+          "w_term": 25.0,
+          "reachable_fraction": 0.15,
           "fd_nw": 161,
           "fd_na": 51,
           "fd_ntau": 40,
@@ -240,61 +245,59 @@
           "oos_substeps": 24,
           "hedge_paths": 1500,
           "hedge_substeps": 24,
-          "solver": "auto",
-          "reachable_fraction": 0.15,
-          "w_term": 25.0
+          "solver": "auto"
         },
-        "pinn_price": 1.0221613174378725,
+        "pinn_price": 1.0222010734212463,
         "pinn_history": {
-          "total_elapsed_sec": 55.687462900001265,
-          "price_at_inception": 1.0221613174378725,
+          "total_elapsed_sec": 58.756059099999675,
+          "price_at_inception": 1.0222010734212463,
           "max_pde_rmse": 1.2661401483702736e-15,
-          "max_term_rmse": 0.0006291550622300301,
-          "mean_pde_rmse": 1.9194318993034613e-16,
-          "mean_term_rmse": 0.00032308913546054944,
+          "max_term_rmse": 0.0003958510803365499,
+          "mean_pde_rmse": 1.8735433535147026e-16,
+          "mean_term_rmse": 0.00025641394926774675,
           "n_periods": 10
         },
-        "mean_pde_rmse": 1.9194318993034613e-16,
+        "mean_pde_rmse": 1.8735433535147026e-16,
         "oos": {
           "pinn": {
-            "raw_price": 1.0238946256975332,
-            "raw_std_err": 0.0014328171009359964,
+            "raw_price": 1.023870653150479,
+            "raw_std_err": 0.0014288443443300958,
             "cv_beta": [
               [
-                0.9260367478234391,
-                0.03513930067719841
+                0.9251522815009551,
+                0.036110035919188446
               ],
               [
-                0.9272740515886566,
-                0.029764479585588588
+                0.9276933663304359,
+                0.029066774409802765
               ]
             ],
             "cv_mean": [
-              0.0015304790191167247,
-              0.0014498889873609084
+              0.0015138091121067335,
+              0.0014537316255818175
             ],
             "cv_std_err": [
-              0.0014948026902311797,
-              0.00085303914093087
+              0.0014908986597149535,
+              0.0008510415981099123
             ],
-            "variance_reduction_factor": 31.96777237396905,
-            "price": 1.0224317591498049,
-            "std_err": 0.00025341631368514287,
+            "variance_reduction_factor": 31.92711854749018,
+            "price": 1.0224229714212083,
+            "std_err": 0.0002528745120248664,
             "regime_fractions": {
-              "hold": 0.36625292618603134,
-              "guaranteed": 0.5696784158591874,
-              "excess": 0.06405754585592793,
+              "hold": 0.3645120306990251,
+              "guaranteed": 0.5717341541470353,
+              "excess": 0.06374270305508638,
               "surrender": 1.1112098853231398e-05
             },
             "n_paths": 60000,
-            "elapsed_sec": 2.5661538999993354
+            "elapsed_sec": 2.482759200000146
           }
         },
-        "oos_price": 1.0224317591498049,
-        "pinn_vs_fd_bps": 0.38148949136340704,
-        "surface_err_median_bps": 0.727832180635879,
-        "surface_err_mean_bps": 1.8272770557478077,
-        "surface_err_max_bps": 27.112795506422096,
+        "oos_price": 1.0224229714212083,
+        "pinn_vs_fd_bps": 0.7790493251014219,
+        "surface_err_median_bps": 0.6811960235891812,
+        "surface_err_mean_bps": 1.055809090983289,
+        "surface_err_max_bps": 15.683300497444375,
         "hedging": {
           "initial_price": 1.0221231684887362,
           "day_one_shortfall_bps": 221.2316848873619,
@@ -377,24 +380,24 @@
             },
             "pinn_delta": {
               "summary": {
-                "mean": -0.000246662282720515,
-                "std": 0.010209943686301699,
-                "rmse": 0.010209519923048154,
-                "mae": 0.007767673252358788,
-                "q05": -0.01711480198392282,
-                "q01": -0.02759398963737277,
-                "cvar_95": 0.023461632919746914,
-                "cvar_99": 0.034822383004858584,
-                "mean_bps": -2.46662282720515,
-                "std_bps": 102.09943686301699,
-                "rmse_bps": 102.09519923048154,
-                "mae_bps": 77.67673252358787,
-                "q05_bps": -171.1480198392282,
-                "q01_bps": -275.93989637372766,
-                "cvar_95_bps": 234.61632919746913,
-                "cvar_99_bps": 348.22383004858585,
-                "std_reduction_pct": 97.24498370809162,
-                "std_reduction_vs_fund_pct": 93.62886182978531,
+                "mean": -0.00024787928876976895,
+                "std": 0.010215336244247746,
+                "rmse": 0.010214938570305776,
+                "mae": 0.007759631875569302,
+                "q05": -0.016946487110560026,
+                "q01": -0.027457720286717887,
+                "cvar_95": 0.02345337143416545,
+                "cvar_99": 0.03484113035793246,
+                "mean_bps": -2.4787928876976895,
+                "std_bps": 102.15336244247746,
+                "rmse_bps": 102.14938570305776,
+                "mae_bps": 77.59631875569302,
+                "q05_bps": -169.46487110560025,
+                "q01_bps": -274.57720286717887,
+                "cvar_95_bps": 234.5337143416545,
+                "cvar_99_bps": 348.41130357932457,
+                "std_reduction_pct": 97.24352859869505,
+                "std_reduction_vs_fund_pct": 93.62549680321702,
                 "initial_price": 1.0221231684887362,
                 "n_paths": 1500
               }
@@ -402,8 +405,8 @@
           }
         },
         "checkpoint": "results\\checkpoints\\fl_pinn_2d.pt",
-        "checkpoint_sha256": "b69245388545d6d0ca7d7713c2d3061de990eadeb537cdf74e02f30226d1bffb",
-        "stage_elapsed_sec": 62.56796239999676
+        "checkpoint_sha256": "af0a46d3a3024d68ee5dfe446790835050134143f588e96b36f4361ce0806fda",
+        "stage_elapsed_sec": 65.27772279999999
       },
       "2027": {
         "seed": 2027,
@@ -431,6 +434,8 @@
           "n_pde": 2048,
           "n_term": 2048,
           "n_bc": 256,
+          "w_term": 25.0,
+          "reachable_fraction": 0.15,
           "fd_nw": 161,
           "fd_na": 51,
           "fd_ntau": 40,
@@ -438,9 +443,7 @@
           "oos_substeps": 24,
           "hedge_paths": 1500,
           "hedge_substeps": 24,
-          "solver": "auto",
-          "reachable_fraction": 0.15,
-          "w_term": 25.0
+          "solver": "auto"
         },
         "preset_config": {
           "arch": "shape_convex",
@@ -466,6 +469,8 @@
           "n_pde": 2048,
           "n_term": 2048,
           "n_bc": 256,
+          "w_term": 25.0,
+          "reachable_fraction": 0.15,
           "fd_nw": 161,
           "fd_na": 51,
           "fd_ntau": 40,
@@ -473,64 +478,62 @@
           "oos_substeps": 24,
           "hedge_paths": 1500,
           "hedge_substeps": 24,
-          "solver": "auto",
-          "reachable_fraction": 0.15,
-          "w_term": 25.0
+          "solver": "auto"
         },
-        "pinn_price": 1.0220940475918978,
+        "pinn_price": 1.0221277581909203,
         "pinn_history": {
-          "total_elapsed_sec": 55.05796610000107,
-          "price_at_inception": 1.0220940475918978,
+          "total_elapsed_sec": 52.02466570000024,
+          "price_at_inception": 1.0221277581909203,
           "max_pde_rmse": 1.252757414988483e-15,
-          "max_term_rmse": 0.0007066899971089834,
-          "mean_pde_rmse": 1.8420084170981771e-16,
-          "mean_term_rmse": 0.00031491938434111144,
+          "max_term_rmse": 0.00042261837056488844,
+          "mean_pde_rmse": 1.877422167214746e-16,
+          "mean_term_rmse": 0.00026685901850312046,
           "n_periods": 10
         },
-        "mean_pde_rmse": 1.8420084170981771e-16,
+        "mean_pde_rmse": 1.877422167214746e-16,
         "oos": {
           "pinn": {
-            "raw_price": 1.0227812113205592,
-            "raw_std_err": 0.0013817615500732868,
+            "raw_price": 1.0228615526358287,
+            "raw_std_err": 0.0013819932559632087,
             "cv_beta": [
               [
-                0.9267469865494078,
-                0.028114117753362422
+                0.9290707387136746,
+                0.024933950056222783
               ],
               [
-                0.9258649693099157,
-                0.03219320380062739
+                0.9271243565895578,
+                0.03075381232292728
               ]
             ],
             "cv_mean": [
-              0.0005423863424185067,
-              -0.00047171877895551867
+              0.0006282710507482818,
+              -0.0004393584608011159
             ],
             "cv_std_err": [
-              0.0014434606656796305,
-              0.0008052958507332519
+              0.001442676753496257,
+              0.000805995267374714
             ],
-            "variance_reduction_factor": 30.40158669558824,
-            "price": 1.0222938623293163,
-            "std_err": 0.0002506022570998641,
+            "variance_reduction_factor": 30.4472310930532,
+            "price": 1.022291359776591,
+            "std_err": 0.0002504563354740837,
             "regime_fractions": {
-              "hold": 0.37077555041929655,
-              "guaranteed": 0.5647372359024506,
-              "excess": 0.06447610157939965,
-              "surrender": 1.1112098853231398e-05
+              "hold": 0.3646896715214911,
+              "guaranteed": 0.5708962410916688,
+              "excess": 0.06440112307943045,
+              "surrender": 1.2964307409657298e-05
             },
             "n_paths": 60000,
-            "elapsed_sec": 2.472622399996908
+            "elapsed_sec": 2.4344780999999784
           }
         },
-        "oos_price": 1.0222938623293163,
-        "pinn_vs_fd_bps": 0.2912089683837493,
-        "surface_err_median_bps": 0.7840050070706539,
-        "surface_err_mean_bps": 3.8226948270805345,
-        "surface_err_max_bps": 38.732971191286495,
+        "oos_price": 1.022291359776591,
+        "pinn_vs_fd_bps": 0.045897021840879404,
+        "surface_err_median_bps": 0.5599462956462631,
+        "surface_err_mean_bps": 1.6745935350475039,
+        "surface_err_max_bps": 15.469770076901312,
         "checkpoint": "results\\checkpoints\\fl_pinn_2d_s2027.pt",
-        "checkpoint_sha256": "cd984bd0708d1b2332dcd0580a7b41a3f145172d6f3cbd99917f948a94d24064",
-        "stage_elapsed_sec": 57.65645670000231
+        "checkpoint_sha256": "077d791ffb5df3ce5177f35e5cde5e44fdb60acf6ef55e43423df55396512ec5",
+        "stage_elapsed_sec": 54.501739799999996
       },
       "2028": {
         "seed": 2028,
@@ -558,6 +561,8 @@
           "n_pde": 2048,
           "n_term": 2048,
           "n_bc": 256,
+          "w_term": 25.0,
+          "reachable_fraction": 0.15,
           "fd_nw": 161,
           "fd_na": 51,
           "fd_ntau": 40,
@@ -565,9 +570,7 @@
           "oos_substeps": 24,
           "hedge_paths": 1500,
           "hedge_substeps": 24,
-          "solver": "auto",
-          "reachable_fraction": 0.15,
-          "w_term": 25.0
+          "solver": "auto"
         },
         "preset_config": {
           "arch": "shape_convex",
@@ -593,6 +596,8 @@
           "n_pde": 2048,
           "n_term": 2048,
           "n_bc": 256,
+          "w_term": 25.0,
+          "reachable_fraction": 0.15,
           "fd_nw": 161,
           "fd_na": 51,
           "fd_ntau": 40,
@@ -600,64 +605,62 @@
           "oos_substeps": 24,
           "hedge_paths": 1500,
           "hedge_substeps": 24,
-          "solver": "auto",
-          "reachable_fraction": 0.15,
-          "w_term": 25.0
+          "solver": "auto"
         },
-        "pinn_price": 1.0221225974004524,
+        "pinn_price": 1.0222029725632285,
         "pinn_history": {
-          "total_elapsed_sec": 53.70911449999403,
-          "price_at_inception": 1.0221225974004524,
+          "total_elapsed_sec": 51.28749169999992,
+          "price_at_inception": 1.0222029725632285,
           "max_pde_rmse": 1.2483061336834961e-15,
-          "max_term_rmse": 0.00045962600076384096,
-          "mean_pde_rmse": 1.8458854595415118e-16,
-          "mean_term_rmse": 0.00027513773404740777,
+          "max_term_rmse": 0.0004023609337546909,
+          "mean_pde_rmse": 1.8782725712924988e-16,
+          "mean_term_rmse": 0.0002553341509692498,
           "n_periods": 10
         },
-        "mean_pde_rmse": 1.8458854595415118e-16,
+        "mean_pde_rmse": 1.8782725712924988e-16,
         "oos": {
           "pinn": {
-            "raw_price": 1.0245847904264926,
-            "raw_std_err": 0.0014235898371153424,
+            "raw_price": 1.0245145416796206,
+            "raw_std_err": 0.0014321654220638546,
             "cv_beta": [
               [
-                0.9299587062270019,
-                0.029490313647936164
+                0.9285337377380577,
+                0.03166408152416075
               ],
               [
-                0.9283285550700835,
-                0.029883787962521915
+                0.9269045005037013,
+                0.03223672652175692
               ]
             ],
             "cv_mean": [
-              0.0027265748295988825,
-              0.002020609273500779
+              0.002589164535372391,
+              0.0020306391577027474
             ],
             "cv_std_err": [
-              0.0014840368483436271,
-              0.0008401850482547315
+              0.0014935301745764111,
+              0.0008435844241981642
             ],
-            "variance_reduction_factor": 32.36875626685865,
-            "price": 1.0219929371214078,
-            "std_err": 0.00025021991529044227,
+            "variance_reduction_factor": 32.47368112418428,
+            "price": 1.0220491484972467,
+            "std_err": 0.0002513202152974765,
             "regime_fractions": {
-              "hold": 0.36432362756827436,
-              "guaranteed": 0.5715746156154042,
-              "excess": 0.0640906447586276,
+              "hold": 0.36719609448212254,
+              "guaranteed": 0.5689651340669761,
+              "excess": 0.06382765939320757,
               "surrender": 1.1112057693803546e-05
             },
             "n_paths": 60000,
-            "elapsed_sec": 2.5041115999993053
+            "elapsed_sec": 2.447273999999652
           }
         },
-        "oos_price": 1.0219929371214078,
-        "pinn_vs_fd_bps": 0.005710882837739462,
-        "surface_err_median_bps": 0.8906043278811282,
-        "surface_err_mean_bps": 1.2730054567093483,
-        "surface_err_max_bps": 15.352962320317465,
+        "oos_price": 1.0220491484972467,
+        "pinn_vs_fd_bps": 0.7980407449226234,
+        "surface_err_median_bps": 0.8735847548546616,
+        "surface_err_mean_bps": 1.2973951450789505,
+        "surface_err_max_bps": 15.830865780490644,
         "checkpoint": "results\\checkpoints\\fl_pinn_2d_s2028.pt",
-        "checkpoint_sha256": "4d8b624da5a5771298dacafc3f7e31b1ac18e46282ed2a411c2aaf4a11daad01",
-        "stage_elapsed_sec": 56.255809600006614
+        "checkpoint_sha256": "d5a7e2795266927561ce921f1b40e574cde95fbf088442cda2d3ac31bc09da70",
+        "stage_elapsed_sec": 53.7788728999999
       }
     },
     "multi_seed_summary": {
@@ -668,38 +671,38 @@
         2028
       ],
       "pinn_price": {
-        "mean": 1.022125987476741,
-        "std": 3.37628124909182e-05,
-        "min": 1.0220940475918978,
-        "max": 1.0221613174378725,
+        "mean": 1.022177268058465,
+        "std": 4.28873165783376e-05,
+        "min": 1.0221277581909203,
+        "max": 1.0222029725632285,
         "n": 3
       },
       "oos_price": {
-        "mean": 1.0222395195335097,
-        "std": 0.00022440153240049383,
-        "min": 1.0219929371214078,
-        "max": 1.0224317591498049,
+        "mean": 1.0222544932316822,
+        "std": 0.0001896186995524064,
+        "min": 1.0220491484972467,
+        "max": 1.0224229714212083,
         "n": 3
       },
       "mean_pde_rmse": {
-        "mean": 1.86910859198105e-16,
-        "std": 4.3624354544522965e-18,
-        "min": 1.8420084170981771e-16,
-        "max": 1.9194318993034613e-16,
+        "mean": 1.8764126973406493e-16,
+        "std": 2.521040909522855e-19,
+        "min": 1.8735433535147026e-16,
+        "max": 1.8782725712924988e-16,
         "n": 3
       },
       "pinn_vs_fd_bps": {
-        "mean": 0.22613644752829862,
-        "std": 0.19615864850736006,
-        "min": 0.005710882837739462,
-        "max": 0.38148949136340704,
+        "mean": 0.5409956972883082,
+        "std": 0.42887316578337603,
+        "min": 0.045897021840879404,
+        "max": 0.7980407449226234,
         "n": 3
       },
       "surface_err_median_bps": {
-        "mean": 0.8008138385292204,
-        "std": 0.08267766077338633,
-        "min": 0.727832180635879,
-        "max": 0.8906043278811282,
+        "mean": 0.7049090246967019,
+        "std": 0.15815815056391663,
+        "min": 0.5599462956462631,
+        "max": 0.8735847548546616,
         "n": 3
       }
     }
@@ -1358,7 +1361,7 @@
     "a0_dollars": 100.0,
     "pinn_price": 1.0240545784846369,
     "pinn_history": {
-      "total_elapsed_sec": 283.90057920000254,
+      "total_elapsed_sec": 283.11221039999964,
       "price_at_inception": 1.0240545784846369,
       "max_pde_rmse": 0.0027299632989281402,
       "max_term_rmse": 0.0008364630184569833,
@@ -1398,12 +1401,12 @@
           "surrender": 0.0
         },
         "n_paths": 60000,
-        "elapsed_sec": 5.32517829999415
+        "elapsed_sec": 5.5002001000002565
       }
     },
     "checkpoint": "results\\checkpoints\\fl_pinn_5d.pt",
-    "checkpoint_sha256": "ceac8be87a78a30c8dea92e9eab5478eaa9de4890d1882f8506c98a5c82503f5",
-    "stage_elapsed_sec": 864.7445550999983,
+    "checkpoint_sha256": "c21c877317ded65d439a6488c6f9aa0e67e723de3d5264fd92d54d28b34a4557",
+    "stage_elapsed_sec": 867.972211499999,
     "primary_seed": 2026,
     "per_seed": {
       "2026": {
@@ -1432,11 +1435,11 @@
           "n_pde": 2560,
           "n_term": 2560,
           "n_bc": 256,
+          "w_term": 25.0,
+          "reachable_fraction": 0.15,
           "n_oos": 60000,
           "oos_substeps": 24,
-          "solver": "auto",
-          "reachable_fraction": 0.15,
-          "w_term": 25.0
+          "solver": "auto"
         },
         "preset_config": {
           "arch": "shape_convex",
@@ -1462,15 +1465,15 @@
           "n_pde": 2560,
           "n_term": 2560,
           "n_bc": 256,
+          "w_term": 25.0,
+          "reachable_fraction": 0.15,
           "n_oos": 60000,
           "oos_substeps": 24,
-          "solver": "auto",
-          "reachable_fraction": 0.15,
-          "w_term": 25.0
+          "solver": "auto"
         },
         "pinn_price": 1.0240545784846369,
         "pinn_history": {
-          "total_elapsed_sec": 283.90057920000254,
+          "total_elapsed_sec": 283.11221039999964,
           "price_at_inception": 1.0240545784846369,
           "max_pde_rmse": 0.0027299632989281402,
           "max_term_rmse": 0.0008364630184569833,
@@ -1511,13 +1514,13 @@
               "surrender": 0.0
             },
             "n_paths": 60000,
-            "elapsed_sec": 5.32517829999415
+            "elapsed_sec": 5.5002001000002565
           }
         },
         "oos_price": 1.024200256913824,
         "checkpoint": "results\\checkpoints\\fl_pinn_5d.pt",
-        "checkpoint_sha256": "ceac8be87a78a30c8dea92e9eab5478eaa9de4890d1882f8506c98a5c82503f5",
-        "stage_elapsed_sec": 289.3631275000007
+        "checkpoint_sha256": "c21c877317ded65d439a6488c6f9aa0e67e723de3d5264fd92d54d28b34a4557",
+        "stage_elapsed_sec": 288.6666916999998
       },
       "2027": {
         "seed": 2027,
@@ -1545,11 +1548,11 @@
           "n_pde": 2560,
           "n_term": 2560,
           "n_bc": 256,
+          "w_term": 25.0,
+          "reachable_fraction": 0.15,
           "n_oos": 60000,
           "oos_substeps": 24,
-          "solver": "auto",
-          "reachable_fraction": 0.15,
-          "w_term": 25.0
+          "solver": "auto"
         },
         "preset_config": {
           "arch": "shape_convex",
@@ -1575,15 +1578,15 @@
           "n_pde": 2560,
           "n_term": 2560,
           "n_bc": 256,
+          "w_term": 25.0,
+          "reachable_fraction": 0.15,
           "n_oos": 60000,
           "oos_substeps": 24,
-          "solver": "auto",
-          "reachable_fraction": 0.15,
-          "w_term": 25.0
+          "solver": "auto"
         },
         "pinn_price": 1.024263986970292,
         "pinn_history": {
-          "total_elapsed_sec": 281.7202032999994,
+          "total_elapsed_sec": 284.7137051999998,
           "price_at_inception": 1.024263986970292,
           "max_pde_rmse": 0.0026831455196338373,
           "max_term_rmse": 0.0008347880193843004,
@@ -1624,13 +1627,13 @@
               "surrender": 0.0
             },
             "n_paths": 60000,
-            "elapsed_sec": 5.317141799998353
+            "elapsed_sec": 5.5051485000003595
           }
         },
         "oos_price": 1.0236024696808812,
         "checkpoint": "results\\checkpoints\\fl_pinn_5d_s2027.pt",
-        "checkpoint_sha256": "5d4c59d9bab6bd3a6d140de6e6ff4e70d7c3ebfbfb11c6f4b09745af62624aa0",
-        "stage_elapsed_sec": 287.09078099999897
+        "checkpoint_sha256": "61459458496fc8f066cb22158bae1df19f31ff614e952bbecacdea9620cd90d4",
+        "stage_elapsed_sec": 290.2731391999996
       },
       "2028": {
         "seed": 2028,
@@ -1658,11 +1661,11 @@
           "n_pde": 2560,
           "n_term": 2560,
           "n_bc": 256,
+          "w_term": 25.0,
+          "reachable_fraction": 0.15,
           "n_oos": 60000,
           "oos_substeps": 24,
-          "solver": "auto",
-          "reachable_fraction": 0.15,
-          "w_term": 25.0
+          "solver": "auto"
         },
         "preset_config": {
           "arch": "shape_convex",
@@ -1688,15 +1691,15 @@
           "n_pde": 2560,
           "n_term": 2560,
           "n_bc": 256,
+          "w_term": 25.0,
+          "reachable_fraction": 0.15,
           "n_oos": 60000,
           "oos_substeps": 24,
-          "solver": "auto",
-          "reachable_fraction": 0.15,
-          "w_term": 25.0
+          "solver": "auto"
         },
         "pinn_price": 1.0243784965456588,
         "pinn_history": {
-          "total_elapsed_sec": 282.8350210999997,
+          "total_elapsed_sec": 283.43515410000055,
           "price_at_inception": 1.0243784965456588,
           "max_pde_rmse": 0.002760136933395343,
           "max_term_rmse": 0.000922556463192654,
@@ -1737,13 +1740,13 @@
               "surrender": 0.0
             },
             "n_paths": 60000,
-            "elapsed_sec": 5.401728400000138
+            "elapsed_sec": 5.543094700000438
           }
         },
         "oos_price": 1.0235578774665877,
         "checkpoint": "results\\checkpoints\\fl_pinn_5d_s2028.pt",
-        "checkpoint_sha256": "4774b17fc086d41e022644a948409b8be531a8348231abf5c0669a0ab2a34115",
-        "stage_elapsed_sec": 288.2906465999986
+        "checkpoint_sha256": "da1efa3fc368e65f004bd893bca44eef188596af20eadd8f2109d41a57de0db4",
+        "stage_elapsed_sec": 289.03238059999967
       }
     },
     "multi_seed_summary": {
@@ -1778,34 +1781,34 @@
   },
   "dual_fl": {
     "2d": {
-      "lower_bound": 1.0224317591498049,
-      "lower_se": 0.00025341631368514287,
-      "upper_bound": 1.022719721557897,
-      "upper_se": 5.7219420556753256e-05,
-      "duality_gap_bps": 2.879624080920351,
-      "mean_gap_bps": 2.879624080920351,
-      "ci95_gap_bps": 8.968084472062987,
-      "gap_bps": 8.968084472062987,
-      "gap_se_bps": 2.597958624201266,
-      "midpoint": 1.022575740353851,
-      "point_estimate": 1.0221613174378725,
+      "lower_bound": 1.0224229714212083,
+      "lower_se": 0.0002528745120248664,
+      "upper_bound": 1.0226911247080603,
+      "upper_se": 5.5833838176771634e-05,
+      "duality_gap_bps": 2.681532868520353,
+      "mean_gap_bps": 2.681532868520353,
+      "ci95_gap_bps": 8.732216532472137,
+      "gap_bps": 8.732216532472137,
+      "gap_se_bps": 2.589651256778878,
+      "midpoint": 1.0225570480646344,
+      "point_estimate": 1.0222010734212463,
       "point_in_interval": true,
       "ci95_interval": [
-        1.021935063174982,
-        1.0228318716221882
+        1.0219273373776396,
+        1.0228005590308868
       ],
       "label": "2D BS (fltorch)",
       "method_used": "ito",
       "n_outer": 256,
       "n_inner": 0,
-      "elapsed_sec": 56.350224199995864,
-      "lb_mean": 1.0224317591498049,
-      "lb_se": 0.00025341631368514287,
-      "lb_95": 1.021935063174982,
-      "ub_mean": 1.022719721557897,
-      "ub_se": 5.7219420556753256e-05,
-      "ub_95": 1.0228318716221882,
-      "mid_gap_bps": 2.879624080920351,
+      "elapsed_sec": 55.878813600000285,
+      "lb_mean": 1.0224229714212083,
+      "lb_se": 0.0002528745120248664,
+      "lb_95": 1.0219273373776396,
+      "ub_mean": 1.0226911247080603,
+      "ub_se": 5.5833838176771634e-05,
+      "ub_95": 1.0228005590308868,
+      "mid_gap_bps": 2.681532868520353,
       "price_in_ci95": true,
       "lb_source": "stored, same checkpoint",
       "fd_oracle": 1.0221231684887362
@@ -1831,7 +1834,7 @@
       "method_used": "ito",
       "n_outer": 256,
       "n_inner": 0,
-      "elapsed_sec": 97.94170179999492,
+      "elapsed_sec": 101.7646451999999,
       "lb_mean": 1.0267047324295193,
       "lb_se": 0.0003247349991572741,
       "lb_95": 1.026068251831171,
@@ -1845,36 +1848,36 @@
     "5d": {
       "lower_bound": 1.024200256913824,
       "lower_se": 0.00030450546567506226,
-      "upper_bound": 1.0244389571798738,
-      "upper_se": 0.00014502719406367487,
-      "duality_gap_bps": 2.387002660497739,
-      "mean_gap_bps": 2.387002660497739,
-      "ci95_gap_bps": 11.197842791377255,
-      "gap_bps": 11.197842791377255,
-      "gap_se_bps": 3.3727802425294375,
-      "midpoint": 1.024319607046849,
+      "upper_bound": 1.0244389571783237,
+      "upper_se": 0.00014502719410339774,
+      "duality_gap_bps": 2.387002644996805,
+      "mean_gap_bps": 2.387002644996805,
+      "ci95_gap_bps": 11.197842776653477,
+      "gap_bps": 11.197842776653477,
+      "gap_se_bps": 3.3727802427002436,
+      "midpoint": 1.0243196070460738,
       "point_estimate": 1.0240545784846369,
       "point_in_interval": true,
       "ci95_interval": [
         1.023603426201101,
-        1.0247232104802386
+        1.0247232104787662
       ],
       "label": "5D Mortality (fltorch)",
       "method_used": "ito",
       "n_outer": 256,
       "n_inner": 0,
-      "elapsed_sec": 117.71750250000332,
+      "elapsed_sec": 145.3718359000004,
       "lb_mean": 1.024200256913824,
       "lb_se": 0.00030450546567506226,
       "lb_95": 1.023603426201101,
-      "ub_mean": 1.0244389571798738,
-      "ub_se": 0.00014502719406367487,
-      "ub_95": 1.0247232104802386,
-      "mid_gap_bps": 2.387002660497739,
+      "ub_mean": 1.0244389571783237,
+      "ub_se": 0.00014502719410339774,
+      "ub_95": 1.0247232104787662,
+      "mid_gap_bps": 2.387002644996805,
       "price_in_ci95": true,
       "lb_source": "stored, same checkpoint"
     },
-    "stage_elapsed_sec": 272.14211040000373
+    "stage_elapsed_sec": 303.1541561999993
   },
   "pino_v3": {
     "pino_history": {
@@ -12383,38 +12386,50 @@
     "checkpoint_sha256": "b93b2b6b63f109d8cb77afdaa3c00e6ecbf93d7eccc0e12f0417958c72069bc4"
   },
   "run_manifest": {
-    "started_utc": "2026-12-30T02:01:50+00:00",
+    "started_utc": "2026-12-30T15:30:09+00:00",
     "argv": [
+      "--mode",
+      "standard",
       "--stages",
+      "pinn2d",
+      "pinn5d",
+      "dual_fl",
       "plots",
-      "dashboard"
+      "dashboard",
+      "--pinn-seeds",
+      "2026",
+      "2027",
+      "2028"
     ],
-    "device": "cpu",
-    "gpu_name": null,
+    "device": "cuda",
+    "gpu_name": "NVIDIA GeForce RTX 2080",
     "python": "3.13.5",
     "platform": "Windows-11-10.0.26300-SP0",
     "torch": "2.11.0+cu128",
     "cuda": "12.8",
     "fltorch": "0.4.1",
     "numpy": "2.3.2",
-    "git_head": "949386c24b2eb4027d89d880853f75dafb75583f",
+    "git_head": "d5f1a7abc13b29e1ce8f8cbdacbdb601a8e0c545",
     "git_dirty": true,
     "completed_stages": [
+      "pinn2d",
+      "pinn5d",
+      "dual_fl",
       "plots",
       "dashboard"
     ],
     "checkpoints": {
       "fl_pinn_2d.pt": {
-        "sha256": "b69245388545d6d0ca7d7713c2d3061de990eadeb537cdf74e02f30226d1bffb",
-        "status": "available"
+        "sha256": "af0a46d3a3024d68ee5dfe446790835050134143f588e96b36f4361ce0806fda",
+        "status": "written"
       },
       "fl_pinn_2d_s2027.pt": {
-        "sha256": "cd984bd0708d1b2332dcd0580a7b41a3f145172d6f3cbd99917f948a94d24064",
-        "status": "available"
+        "sha256": "077d791ffb5df3ce5177f35e5cde5e44fdb60acf6ef55e43423df55396512ec5",
+        "status": "written"
       },
       "fl_pinn_2d_s2028.pt": {
-        "sha256": "4d8b624da5a5771298dacafc3f7e31b1ac18e46282ed2a411c2aaf4a11daad01",
-        "status": "available"
+        "sha256": "d5a7e2795266927561ce921f1b40e574cde95fbf088442cda2d3ac31bc09da70",
+        "status": "written"
       },
       "fl_pinn_4d.pt": {
         "sha256": "d4f024728830bb561e8164d58f64f0883fac93aa6f32c1f5adff85a8759f9b05",
@@ -12429,16 +12444,16 @@
         "status": "available"
       },
       "fl_pinn_5d.pt": {
-        "sha256": "ceac8be87a78a30c8dea92e9eab5478eaa9de4890d1882f8506c98a5c82503f5",
-        "status": "available"
+        "sha256": "c21c877317ded65d439a6488c6f9aa0e67e723de3d5264fd92d54d28b34a4557",
+        "status": "written"
       },
       "fl_pinn_5d_s2027.pt": {
-        "sha256": "5d4c59d9bab6bd3a6d140de6e6ff4e70d7c3ebfbfb11c6f4b09745af62624aa0",
-        "status": "available"
+        "sha256": "61459458496fc8f066cb22158bae1df19f31ff614e952bbecacdea9620cd90d4",
+        "status": "written"
       },
       "fl_pinn_5d_s2028.pt": {
-        "sha256": "4774b17fc086d41e022644a948409b8be531a8348231abf5c0669a0ab2a34115",
-        "status": "available"
+        "sha256": "da1efa3fc368e65f004bd893bca44eef188596af20eadd8f2109d41a57de0db4",
+        "status": "written"
       },
       "fl_plain_4d_mort.pt": {
         "sha256": "9af2ef3e7691a27c28307b2e4c7a2c85c9925dce00f535aebc9b5d5e65ae1827",
@@ -12501,16 +12516,16 @@
         "status": "available"
       }
     },
-    "last_update_utc": "2026-12-30T02:01:51+00:00"
+    "last_update_utc": "2026-12-30T15:52:36+00:00"
   },
   "stage_runs": {
-    "dual_fl": "2026-12-29T23:08:49+00:00",
+    "dual_fl": "2026-12-30T15:30:09+00:00",
     "pino_v4": "2026-12-29T17:13:13+00:00",
-    "plots": "2026-12-30T02:01:50+00:00",
-    "dashboard": "2026-12-30T02:01:50+00:00",
-    "pinn2d": "2026-12-29T23:01:38+00:00",
+    "plots": "2026-12-30T15:30:09+00:00",
+    "dashboard": "2026-12-30T15:30:09+00:00",
+    "pinn2d": "2026-12-30T15:30:09+00:00",
     "pinn4d": "2026-12-29T23:01:38+00:00",
-    "pinn5d": "2026-12-29T23:08:49+00:00"
+    "pinn5d": "2026-12-30T15:30:09+00:00"
   },
   "run_manifest_history": [
     {
@@ -13131,6 +13146,127 @@
         }
       },
       "last_update_utc": "2026-12-29T17:55:23+00:00"
+    },
+    {
+      "started_utc": "2026-12-30T02:01:50+00:00",
+      "argv": [
+        "--stages",
+        "plots",
+        "dashboard"
+      ],
+      "device": "cpu",
+      "gpu_name": null,
+      "python": "3.13.5",
+      "platform": "Windows-11-10.0.26300-SP0",
+      "torch": "2.11.0+cu128",
+      "cuda": "12.8",
+      "fltorch": "0.4.1",
+      "numpy": "2.3.2",
+      "git_head": "949386c24b2eb4027d89d880853f75dafb75583f",
+      "git_dirty": true,
+      "completed_stages": [
+        "plots",
+        "dashboard"
+      ],
+      "checkpoints": {
+        "fl_pinn_2d.pt": {
+          "sha256": "b69245388545d6d0ca7d7713c2d3061de990eadeb537cdf74e02f30226d1bffb",
+          "status": "available"
+        },
+        "fl_pinn_2d_s2027.pt": {
+          "sha256": "cd984bd0708d1b2332dcd0580a7b41a3f145172d6f3cbd99917f948a94d24064",
+          "status": "available"
+        },
+        "fl_pinn_2d_s2028.pt": {
+          "sha256": "4d8b624da5a5771298dacafc3f7e31b1ac18e46282ed2a411c2aaf4a11daad01",
+          "status": "available"
+        },
+        "fl_pinn_4d.pt": {
+          "sha256": "d4f024728830bb561e8164d58f64f0883fac93aa6f32c1f5adff85a8759f9b05",
+          "status": "available"
+        },
+        "fl_pinn_4d_s2027.pt": {
+          "sha256": "e943be4a61b166fd3da9213f8fa625a69ee676800cc52e58b301c7dc73755f10",
+          "status": "available"
+        },
+        "fl_pinn_4d_s2028.pt": {
+          "sha256": "4c2d5ab8ace760c48d13c35409c126ca019fc6031ae353cbd1335e8413a72de8",
+          "status": "available"
+        },
+        "fl_pinn_5d.pt": {
+          "sha256": "ceac8be87a78a30c8dea92e9eab5478eaa9de4890d1882f8506c98a5c82503f5",
+          "status": "available"
+        },
+        "fl_pinn_5d_s2027.pt": {
+          "sha256": "5d4c59d9bab6bd3a6d140de6e6ff4e70d7c3ebfbfb11c6f4b09745af62624aa0",
+          "status": "available"
+        },
+        "fl_pinn_5d_s2028.pt": {
+          "sha256": "4774b17fc086d41e022644a948409b8be531a8348231abf5c0669a0ab2a34115",
+          "status": "available"
+        },
+        "fl_plain_4d_mort.pt": {
+          "sha256": "9af2ef3e7691a27c28307b2e4c7a2c85c9925dce00f535aebc9b5d5e65ae1827",
+          "status": "available"
+        },
+        "fl_plain_4d_mort_s2027.pt": {
+          "sha256": "adb314501c13d761cfad00bba937709f9ed9aa4ddbe2457752f2e76fd57069ba",
+          "status": "available"
+        },
+        "fl_plain_4d_mort_s2028.pt": {
+          "sha256": "c24e36f8e6a5e518295cb10d3fcb83fac5ed6233d1a7830c84f57a3eb23ca6b5",
+          "status": "available"
+        },
+        "fl_ratchet_2d.pt": {
+          "sha256": "427731000e1efcdd262504b91a3cd539f1d7dadff1d7ef08044e2f9e89df5b82",
+          "status": "available"
+        },
+        "fl_ratchet_2d_s2027.pt": {
+          "sha256": "fa33f40c9003bb3924b234f22ee96ec74b78a8d59b0b9597c3495156b458c596",
+          "status": "available"
+        },
+        "fl_ratchet_2d_s2028.pt": {
+          "sha256": "c268b524439a9e6bc4e89070af3b495b62ca3b2483275b567616426ff3acb065",
+          "status": "available"
+        },
+        "fl_ratchet_4d.pt": {
+          "sha256": "c6592b508012cd0a36ef386d8828bfc451a63ce859fc2c829758e08daf4286e2",
+          "status": "available"
+        },
+        "fl_ratchet_4d_s2027.pt": {
+          "sha256": "fb0bdd343947e1b1ec5864145b2e151862eb7e72c8122500cd67e5b36299a404",
+          "status": "available"
+        },
+        "fl_ratchet_4d_s2028.pt": {
+          "sha256": "19dd4b781bccbe19939033a7929955428a6f6c41aaf0474104a24f020bec83d3",
+          "status": "available"
+        },
+        "pinn_2d.pt": {
+          "sha256": "608c339521bb2619600ad3bdb0600108ad17573e13d1c454cbee3ff15b30b894",
+          "status": "available"
+        },
+        "pinn_4d.pt": {
+          "sha256": "cb544834e4e80cffde09a43e55c7fade2846a1d4040c21f0bcaa0218c84d2458",
+          "status": "available"
+        },
+        "pinn_5d.pt": {
+          "sha256": "d0e9270199a056d5a55d775a12ee4a3872899e97b13003fb11e55cb6284aeaf4",
+          "status": "available"
+        },
+        "pino_4d.pt": {
+          "sha256": "aedb84a7e51afe77248c4a432247583af7e08bd741c7bb37e74b81dfafa1f332",
+          "status": "available"
+        },
+        "pino_4d_v3.pt": {
+          "sha256": "95903b7c8c40ef82ad0d6597bb599d3071f5e11f21dc0b13033e7f0698537d70",
+          "status": "available"
+        },
+        "pino_4d_v4.pt": {
+          "sha256": "b93b2b6b63f109d8cb77afdaa3c00e6ecbf93d7eccc0e12f0417958c72069bc4",
+          "status": "available"
+        }
+      },
+      "last_update_utc": "2026-12-30T02:01:51+00:00"
     }
   ],
   "plain_seed_inclusion": {
@@ -13140,33 +13276,33 @@
       {
         "dim": "2d",
         "seed": 2026,
-        "price": 1.0221613174378725,
-        "own_oos": 1.0224317591498049,
-        "pinn_minus_own_oos_bps": -2.7044171193235655,
-        "lb_95": 1.021935063174982,
-        "ub_95": 1.0228318716221882,
+        "price": 1.0222010734212463,
+        "own_oos": 1.0224229714212083,
+        "pinn_minus_own_oos_bps": -2.21897999961973,
+        "lb_95": 1.0219273373776396,
+        "ub_95": 1.0228005590308868,
         "inside_ci95": true,
         "outside_bps": 0.0
       },
       {
         "dim": "2d",
         "seed": 2027,
-        "price": 1.0220940475918978,
-        "own_oos": 1.0222938623293163,
-        "pinn_minus_own_oos_bps": -1.9981473741848,
-        "lb_95": 1.021935063174982,
-        "ub_95": 1.0228318716221882,
+        "price": 1.0221277581909203,
+        "own_oos": 1.022291359776591,
+        "pinn_minus_own_oos_bps": -1.6360158567074734,
+        "lb_95": 1.0219273373776396,
+        "ub_95": 1.0228005590308868,
         "inside_ci95": true,
         "outside_bps": 0.0
       },
       {
         "dim": "2d",
         "seed": 2028,
-        "price": 1.0221225974004524,
-        "own_oos": 1.0219929371214078,
-        "pinn_minus_own_oos_bps": 1.2966027904459665,
-        "lb_95": 1.021935063174982,
-        "ub_95": 1.0228318716221882,
+        "price": 1.0222029725632285,
+        "own_oos": 1.0220491484972467,
+        "pinn_minus_own_oos_bps": 1.538240659817447,
+        "lb_95": 1.0219273373776396,
+        "ub_95": 1.0228005590308868,
         "inside_ci95": true,
         "outside_bps": 0.0
       },
@@ -13210,7 +13346,7 @@
         "own_oos": 1.024200256913824,
         "pinn_minus_own_oos_bps": -1.4567842918711271,
         "lb_95": 1.023603426201101,
-        "ub_95": 1.0247232104802386,
+        "ub_95": 1.0247232104787662,
         "inside_ci95": true,
         "outside_bps": 0.0
       },
@@ -13221,7 +13357,7 @@
         "own_oos": 1.0236024696808812,
         "pinn_minus_own_oos_bps": 6.615172894108845,
         "lb_95": 1.023603426201101,
-        "ub_95": 1.0247232104802386,
+        "ub_95": 1.0247232104787662,
         "inside_ci95": true,
         "outside_bps": 0.0
       },
@@ -13232,7 +13368,7 @@
         "own_oos": 1.0235578774665877,
         "pinn_minus_own_oos_bps": 8.20619079071161,
         "lb_95": 1.023603426201101,
-        "ub_95": 1.0247232104802386,
+        "ub_95": 1.0247232104787662,
         "inside_ci95": true,
         "outside_bps": 0.0
       }

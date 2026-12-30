@@ -1,0 +1,4867 @@
+{
+ "smoke": false,
+ "last_update_utc": "2026-12-30T19:02:19+00:00",
+ "manifest": {
+  "utc_timestamp": "2026-12-30T16:45:49+00:00",
+  "python": "3.13.5",
+  "platform": "Windows-11-10.0.26300-SP0",
+  "cpu_model": "Intel(R) Core(TM) i7-9700K CPU @ 3.60GHz (Intel64 Family 6 Model 158 Stepping 13, GenuineIntel)",
+  "logical_cores": 8,
+  "omp_threads": 4,
+  "torch": "2.11.0+cu128",
+  "cuda": "12.8",
+  "forward_laplacian_torch": "0.4.1",
+  "device": "cuda",
+  "gpu_name": "NVIDIA GeForce RTX 2080",
+  "gpu_total_mem_mib": 8191.6875,
+  "git_head": "d5f1a7abc13b29e1ce8f8cbdacbdb601a8e0c545",
+  "git_dirty": true,
+  "source_sha256": "408253c0c5506853cb8876622c8d03336309c87f251ed1adf3afb5f12058888d",
+  "argv": [
+   "--stages",
+   "dual_refine",
+   "--device",
+   "cuda"
+  ]
+ },
+ "dimensions": {
+  "2d": {
+   "dim": 2,
+   "seed": 2026,
+   "config": {
+    "activation": "silu",
+    "n_bc": 256,
+    "w_term": 25.0,
+    "inception_fraction": 0.1,
+    "n_rad_passes": 2,
+    "refine_steps": 6,
+    "scaling": "identity",
+    "n_gamma": 41,
+    "use_rad": true,
+    "use_ntk_balance": false,
+    "geodesic": false,
+    "solver": "auto",
+    "log_every": 25,
+    "n_pde": 2048,
+    "n_term": 2048,
+    "reachable_fraction": 0.15,
+    "first_period_steps": 70,
+    "warm_period_steps": 35,
+    "arch": "shape_convex",
+    "hidden_dim": 32,
+    "num_layers": 2,
+    "w_no_arb": 0.0,
+    "net_kwargs": {
+     "n_strikes": 8,
+     "n_a_gates": 10
+    }
+   },
+   "pinn_price": 1.0222010734212463,
+   "checkpoint": "C:\\Users\\garde\\Desktop\\PinnSurance\\results\\checkpoints\\fl_pinn_2d.pt",
+   "checkpoint_sha256": "af0a46d3a3024d68ee5dfe446790835050134143f588e96b36f4361ce0806fda",
+   "params_k": 98,
+   "params_M": 1,
+   "params_total": 883,
+   "rows": 5120,
+   "solver_k": "cholesky",
+   "solver_M": "cholesky",
+   "steps": {
+    "1": 35,
+    "2": 35,
+    "3": 35,
+    "4": 35,
+    "5": 35,
+    "6": 35,
+    "7": 35,
+    "8": 35,
+    "9": 70,
+    "10": 0
+   },
+   "first_period_steps": 70,
+   "warm_period_steps": 35,
+   "mean_pde_rmse": 1.8735433535147026e-16,
+   "max_pde_rmse": 1.2661401483702736e-15,
+   "mean_term_rmse": 0.00025641394926774675,
+   "max_term_rmse": 0.0003958510803365499,
+   "train_elapsed_sec": 58.756059099999675,
+   "jacobian_fallbacks": 0,
+   "training": {
+    "source": "loaded",
+    "pinn_price": 1.0222010734212463,
+    "checkpoint": "C:\\Users\\garde\\Desktop\\PinnSurance\\results\\checkpoints\\fl_pinn_2d.pt",
+    "checkpoint_sha256": "af0a46d3a3024d68ee5dfe446790835050134143f588e96b36f4361ce0806fda",
+    "params_k": 98,
+    "params_M": 1,
+    "params_total": 883,
+    "rows": 5120,
+    "solver_k": "cholesky",
+    "solver_M": "cholesky",
+    "mean_pde_rmse": 1.8735433535147026e-16,
+    "max_pde_rmse": 1.2661401483702736e-15,
+    "mean_term_rmse": 0.00025641394926774675,
+    "max_term_rmse": 0.0003958510803365499,
+    "train_elapsed_sec": 58.756059099999675,
+    "first_period_steps": 70,
+    "warm_period_steps": 35,
+    "steps": {
+     "1": 35,
+     "2": 35,
+     "3": 35,
+     "4": 35,
+     "5": 35,
+     "6": 35,
+     "7": 35,
+     "8": 35,
+     "9": 70,
+     "10": 0
+    },
+    "jacobian": {
+     "1": "layerwise",
+     "2": "layerwise",
+     "3": "layerwise",
+     "4": "layerwise",
+     "5": "layerwise",
+     "6": "layerwise",
+     "7": "layerwise",
+     "8": "layerwise",
+     "9": "layerwise",
+     "10": null
+    },
+    "jacobian_fallbacks": 0,
+    "periods": {
+     "1": {
+      "steps": 35,
+      "best_step": 35,
+      "pde_rmse": 7.572329215885168e-17,
+      "term_rmse": 0.0003958510803365499,
+      "val_loss_initial": 0.00022942724351354102,
+      "val_loss_final": 3.917460724462803e-06,
+      "elapsed_sec": 5.354528599999867,
+      "jacobian": "layerwise"
+     },
+     "2": {
+      "steps": 35,
+      "best_step": 35,
+      "pde_rmse": 7.84679636392612e-17,
+      "term_rmse": 0.00037742463008244044,
+      "val_loss_initial": 0.0014971144260190492,
+      "val_loss_final": 3.9217797106497155e-06,
+      "elapsed_sec": 5.505137099999956,
+      "jacobian": "layerwise"
+     },
+     "3": {
+      "steps": 35,
+      "best_step": 35,
+      "pde_rmse": 6.198188752256399e-17,
+      "term_rmse": 0.00030650401347745687,
+      "val_loss_initial": 0.000562442440879766,
+      "val_loss_final": 2.3486200370693568e-06,
+      "elapsed_sec": 5.583566399999654,
+      "jacobian": "layerwise"
+     },
+     "4": {
+      "steps": 35,
+      "best_step": 35,
+      "pde_rmse": 6.355827315583307e-17,
+      "term_rmse": 0.0003012114089624778,
+      "val_loss_initial": 0.000586852896046169,
+      "val_loss_final": 2.2682080839896965e-06,
+      "elapsed_sec": 5.505319900000359,
+      "jacobian": "layerwise"
+     },
+     "5": {
+      "steps": 35,
+      "best_step": 35,
+      "pde_rmse": 6.770622421571477e-17,
+      "term_rmse": 0.00029955157629400796,
+      "val_loss_initial": 0.0006419438593129153,
+      "val_loss_final": 2.243278832250877e-06,
+      "elapsed_sec": 5.291382400000202,
+      "jacobian": "layerwise"
+     },
+     "6": {
+      "steps": 35,
+      "best_step": 30,
+      "pde_rmse": 5.546678487989326e-17,
+      "term_rmse": 0.0002682228881904971,
+      "val_loss_initial": 0.0007803367272780115,
+      "val_loss_final": 1.7985879673146093e-06,
+      "elapsed_sec": 5.202570200000082,
+      "jacobian": "layerwise"
+     },
+     "7": {
+      "steps": 35,
+      "best_step": 30,
+      "pde_rmse": 7.571236089613558e-17,
+      "term_rmse": 0.00025020936279108243,
+      "val_loss_initial": 0.001078485347376354,
+      "val_loss_final": 1.565118130898912e-06,
+      "elapsed_sec": 5.285340400000223,
+      "jacobian": "layerwise"
+     },
+     "8": {
+      "steps": 35,
+      "best_step": 35,
+      "pde_rmse": 5.930131018632849e-17,
+      "term_rmse": 0.0001987005331374615,
+      "val_loss_initial": 0.0017844910296361187,
+      "val_loss_final": 9.870475467597152e-07,
+      "elapsed_sec": 7.118101699999897,
+      "jacobian": "layerwise"
+     },
+     "9": {
+      "steps": 70,
+      "best_step": 70,
+      "pde_rmse": 6.948510848984677e-17,
+      "term_rmse": 0.00016646399940549325,
+      "val_loss_initial": 0.031832392122851036,
+      "val_loss_final": 6.92756577451809e-07,
+      "elapsed_sec": 12.289296999999806,
+      "jacobian": "layerwise"
+     },
+     "10": {
+      "steps": 0,
+      "best_step": 0,
+      "pde_rmse": 1.2661401483702736e-15,
+      "term_rmse": 0.0,
+      "val_loss_initial": 3.56191207161926e-29,
+      "val_loss_final": 3.56191207161926e-29,
+      "elapsed_sec": 1.6204689999999573,
+      "jacobian": null
+     }
+    },
+    "note": "train_elapsed_sec is the stored time of the original training run, runtime_device describes this evaluation run",
+    "job_config": {
+     "smoke": false,
+     "dim": 2,
+     "seed": 2026,
+     "config": {
+      "activation": "silu",
+      "n_bc": 256,
+      "w_term": 25.0,
+      "inception_fraction": 0.1,
+      "n_rad_passes": 2,
+      "refine_steps": 6,
+      "scaling": "identity",
+      "n_gamma": 41,
+      "use_rad": true,
+      "use_ntk_balance": false,
+      "geodesic": false,
+      "solver": "auto",
+      "log_every": 25,
+      "n_pde": 2048,
+      "n_term": 2048,
+      "reachable_fraction": 0.15,
+      "first_period_steps": 70,
+      "warm_period_steps": 35,
+      "arch": "shape_convex",
+      "hidden_dim": 32,
+      "num_layers": 2,
+      "w_no_arb": 0.0,
+      "net_kwargs": {
+       "n_strikes": 8,
+       "n_a_gates": 10
+      }
+     },
+     "contract": {
+      "a0": 100.0,
+      "maturity": 10.0,
+      "n_periods": 10,
+      "guaranteed_rate": 0.1,
+      "fee_rate": 0.015,
+      "surrender_penalty": 0.1,
+      "w0": 1.0,
+      "a0_norm": 1.0
+     },
+     "market_params": {
+      "r": 0.03,
+      "sigma": 0.2,
+      "mortality_rate": 0.0
+     },
+     "mortality_params": null,
+     "bounds": {
+      "w_min": 0.0,
+      "w_max": 4.0,
+      "a_min": 0.0,
+      "a_max": 1.0,
+      "v_min": 0.005,
+      "v_max": 0.25,
+      "r_min": -0.02,
+      "r_max": 0.12,
+      "mu_min": 0.001,
+      "mu_max": 0.06
+     },
+     "dtype": "float64",
+     "use_depleted_dp": false,
+     "loaded_checkpoint_sha256": "af0a46d3a3024d68ee5dfe446790835050134143f588e96b36f4361ce0806fda"
+    },
+    "completed_utc": "2026-12-30T16:45:50+00:00",
+    "runtime_device": {
+     "utc_timestamp": "2026-12-30T16:45:49+00:00",
+     "python": "3.13.5",
+     "platform": "Windows-11-10.0.26300-SP0",
+     "cpu_model": "Intel(R) Core(TM) i7-9700K CPU @ 3.60GHz (Intel64 Family 6 Model 158 Stepping 13, GenuineIntel)",
+     "logical_cores": 8,
+     "omp_threads": 4,
+     "torch": "2.11.0+cu128",
+     "cuda": "12.8",
+     "forward_laplacian_torch": "0.4.1",
+     "device": "cuda",
+     "gpu_name": "NVIDIA GeForce RTX 2080",
+     "gpu_total_mem_mib": 8191.6875,
+     "git_head": "d5f1a7abc13b29e1ce8f8cbdacbdb601a8e0c545",
+     "git_dirty": true,
+     "source_sha256": "408253c0c5506853cb8876622c8d03336309c87f251ed1adf3afb5f12058888d",
+     "argv": [
+      "--stages",
+      "dual_refine",
+      "--device",
+      "cuda"
+     ]
+    }
+   },
+   "runtime_device": {
+    "utc_timestamp": "2026-12-30T16:45:49+00:00",
+    "python": "3.13.5",
+    "platform": "Windows-11-10.0.26300-SP0",
+    "cpu_model": "Intel(R) Core(TM) i7-9700K CPU @ 3.60GHz (Intel64 Family 6 Model 158 Stepping 13, GenuineIntel)",
+    "logical_cores": 8,
+    "omp_threads": 4,
+    "torch": "2.11.0+cu128",
+    "cuda": "12.8",
+    "forward_laplacian_torch": "0.4.1",
+    "device": "cuda",
+    "gpu_name": "NVIDIA GeForce RTX 2080",
+    "gpu_total_mem_mib": 8191.6875,
+    "git_head": "d5f1a7abc13b29e1ce8f8cbdacbdb601a8e0c545",
+    "git_dirty": true,
+    "source_sha256": "408253c0c5506853cb8876622c8d03336309c87f251ed1adf3afb5f12058888d",
+    "argv": [
+     "--stages",
+     "dual_refine",
+     "--device",
+     "cuda"
+    ]
+   },
+   "runs": {
+    "51x21_g81_s24_n64_seed41002": {
+     "method_used": "ito",
+     "dim": 2,
+     "upper_bound": 1.0226052517233926,
+     "std_err": 0.000103328927634299,
+     "ci95_high": 1.0228077764215557,
+     "n_outer": 64,
+     "n_inner": 0,
+     "n_w": 51,
+     "n_a": 21,
+     "n_gamma": 81,
+     "substeps_per_year": 24,
+     "use_mixed_innovations": true,
+     "use_exact_terminal_hedge": true,
+     "nonfinite_greek_count": 0,
+     "use_residual_interp": false,
+     "elapsed_sec": 14.122891800001526,
+     "seed": 41002,
+     "outer_chunk": 16,
+     "val_batch_size": 32768,
+     "oom_retries": 0,
+     "memory": {
+      "peak_allocated_mib": 309.9443359375,
+      "peak_reserved_mib": 460.0
+     },
+     "job_config": {
+      "smoke": false,
+      "checkpoint_sha256": "af0a46d3a3024d68ee5dfe446790835050134143f588e96b36f4361ce0806fda",
+      "grid": [
+       51,
+       21
+      ],
+      "n_gamma": 81,
+      "substeps": 24,
+      "n_outer": 64,
+      "seed": 41002,
+      "residual": false
+     },
+     "completed_utc": "2026-12-30T16:46:04+00:00",
+     "runtime_device": {
+      "utc_timestamp": "2026-12-30T16:45:49+00:00",
+      "python": "3.13.5",
+      "platform": "Windows-11-10.0.26300-SP0",
+      "cpu_model": "Intel(R) Core(TM) i7-9700K CPU @ 3.60GHz (Intel64 Family 6 Model 158 Stepping 13, GenuineIntel)",
+      "logical_cores": 8,
+      "omp_threads": 4,
+      "torch": "2.11.0+cu128",
+      "cuda": "12.8",
+      "forward_laplacian_torch": "0.4.1",
+      "device": "cuda",
+      "gpu_name": "NVIDIA GeForce RTX 2080",
+      "gpu_total_mem_mib": 8191.6875,
+      "git_head": "d5f1a7abc13b29e1ce8f8cbdacbdb601a8e0c545",
+      "git_dirty": true,
+      "source_sha256": "408253c0c5506853cb8876622c8d03336309c87f251ed1adf3afb5f12058888d",
+      "argv": [
+       "--stages",
+       "dual_refine",
+       "--device",
+       "cuda"
+      ]
+     }
+    },
+    "65x31_g81_s24_n64_seed41002": {
+     "method_used": "ito",
+     "dim": 2,
+     "upper_bound": 1.0222463546584568,
+     "std_err": 0.00011195507663511726,
+     "ci95_high": 1.0224657866086617,
+     "n_outer": 64,
+     "n_inner": 0,
+     "n_w": 65,
+     "n_a": 31,
+     "n_gamma": 81,
+     "substeps_per_year": 24,
+     "use_mixed_innovations": true,
+     "use_exact_terminal_hedge": true,
+     "nonfinite_greek_count": 0,
+     "use_residual_interp": false,
+     "elapsed_sec": 19.039496899998994,
+     "seed": 41002,
+     "outer_chunk": 16,
+     "val_batch_size": 32768,
+     "oom_retries": 0,
+     "memory": {
+      "peak_allocated_mib": 571.41357421875,
+      "peak_reserved_mib": 916.0
+     },
+     "job_config": {
+      "smoke": false,
+      "checkpoint_sha256": "af0a46d3a3024d68ee5dfe446790835050134143f588e96b36f4361ce0806fda",
+      "grid": [
+       65,
+       31
+      ],
+      "n_gamma": 81,
+      "substeps": 24,
+      "n_outer": 64,
+      "seed": 41002,
+      "residual": false
+     },
+     "completed_utc": "2026-12-30T16:46:23+00:00",
+     "runtime_device": {
+      "utc_timestamp": "2026-12-30T16:45:49+00:00",
+      "python": "3.13.5",
+      "platform": "Windows-11-10.0.26300-SP0",
+      "cpu_model": "Intel(R) Core(TM) i7-9700K CPU @ 3.60GHz (Intel64 Family 6 Model 158 Stepping 13, GenuineIntel)",
+      "logical_cores": 8,
+      "omp_threads": 4,
+      "torch": "2.11.0+cu128",
+      "cuda": "12.8",
+      "forward_laplacian_torch": "0.4.1",
+      "device": "cuda",
+      "gpu_name": "NVIDIA GeForce RTX 2080",
+      "gpu_total_mem_mib": 8191.6875,
+      "git_head": "d5f1a7abc13b29e1ce8f8cbdacbdb601a8e0c545",
+      "git_dirty": true,
+      "source_sha256": "408253c0c5506853cb8876622c8d03336309c87f251ed1adf3afb5f12058888d",
+      "argv": [
+       "--stages",
+       "dual_refine",
+       "--device",
+       "cuda"
+      ]
+     }
+    },
+    "101x51_g81_s24_n64_seed41002": {
+     "method_used": "ito",
+     "dim": 2,
+     "upper_bound": 1.0220855560079722,
+     "std_err": 0.0001286543572575171,
+     "ci95_high": 1.022337718548197,
+     "n_outer": 64,
+     "n_inner": 0,
+     "n_w": 101,
+     "n_a": 51,
+     "n_gamma": 81,
+     "substeps_per_year": 24,
+     "use_mixed_innovations": true,
+     "use_exact_terminal_hedge": true,
+     "nonfinite_greek_count": 0,
+     "use_residual_interp": false,
+     "elapsed_sec": 61.063783700001295,
+     "seed": 41002,
+     "outer_chunk": 8,
+     "val_batch_size": 32768,
+     "oom_retries": 0,
+     "memory": {
+      "peak_allocated_mib": 606.55810546875,
+      "peak_reserved_mib": 932.0
+     },
+     "job_config": {
+      "smoke": false,
+      "checkpoint_sha256": "af0a46d3a3024d68ee5dfe446790835050134143f588e96b36f4361ce0806fda",
+      "grid": [
+       101,
+       51
+      ],
+      "n_gamma": 81,
+      "substeps": 24,
+      "n_outer": 64,
+      "seed": 41002,
+      "residual": false
+     },
+     "completed_utc": "2026-12-30T16:47:24+00:00",
+     "runtime_device": {
+      "utc_timestamp": "2026-12-30T16:45:49+00:00",
+      "python": "3.13.5",
+      "platform": "Windows-11-10.0.26300-SP0",
+      "cpu_model": "Intel(R) Core(TM) i7-9700K CPU @ 3.60GHz (Intel64 Family 6 Model 158 Stepping 13, GenuineIntel)",
+      "logical_cores": 8,
+      "omp_threads": 4,
+      "torch": "2.11.0+cu128",
+      "cuda": "12.8",
+      "forward_laplacian_torch": "0.4.1",
+      "device": "cuda",
+      "gpu_name": "NVIDIA GeForce RTX 2080",
+      "gpu_total_mem_mib": 8191.6875,
+      "git_head": "d5f1a7abc13b29e1ce8f8cbdacbdb601a8e0c545",
+      "git_dirty": true,
+      "source_sha256": "408253c0c5506853cb8876622c8d03336309c87f251ed1adf3afb5f12058888d",
+      "argv": [
+       "--stages",
+       "dual_refine",
+       "--device",
+       "cuda"
+      ]
+     }
+    },
+    "161x81_g81_s24_n64_seed41002": {
+     "method_used": "ito",
+     "dim": 2,
+     "upper_bound": 1.022054440314675,
+     "std_err": 0.0001319494156479911,
+     "ci95_high": 1.022313061169345,
+     "n_outer": 64,
+     "n_inner": 0,
+     "n_w": 161,
+     "n_a": 81,
+     "n_gamma": 81,
+     "substeps_per_year": 24,
+     "use_mixed_innovations": true,
+     "use_exact_terminal_hedge": true,
+     "nonfinite_greek_count": 0,
+     "use_residual_interp": false,
+     "elapsed_sec": 123.63946539999961,
+     "seed": 41002,
+     "outer_chunk": 4,
+     "val_batch_size": 32768,
+     "oom_retries": 0,
+     "memory": {
+      "peak_allocated_mib": 671.609375,
+      "peak_reserved_mib": 1164.0
+     },
+     "job_config": {
+      "smoke": false,
+      "checkpoint_sha256": "af0a46d3a3024d68ee5dfe446790835050134143f588e96b36f4361ce0806fda",
+      "grid": [
+       161,
+       81
+      ],
+      "n_gamma": 81,
+      "substeps": 24,
+      "n_outer": 64,
+      "seed": 41002,
+      "residual": false
+     },
+     "completed_utc": "2026-12-30T16:49:28+00:00",
+     "runtime_device": {
+      "utc_timestamp": "2026-12-30T16:45:49+00:00",
+      "python": "3.13.5",
+      "platform": "Windows-11-10.0.26300-SP0",
+      "cpu_model": "Intel(R) Core(TM) i7-9700K CPU @ 3.60GHz (Intel64 Family 6 Model 158 Stepping 13, GenuineIntel)",
+      "logical_cores": 8,
+      "omp_threads": 4,
+      "torch": "2.11.0+cu128",
+      "cuda": "12.8",
+      "forward_laplacian_torch": "0.4.1",
+      "device": "cuda",
+      "gpu_name": "NVIDIA GeForce RTX 2080",
+      "gpu_total_mem_mib": 8191.6875,
+      "git_head": "d5f1a7abc13b29e1ce8f8cbdacbdb601a8e0c545",
+      "git_dirty": true,
+      "source_sha256": "408253c0c5506853cb8876622c8d03336309c87f251ed1adf3afb5f12058888d",
+      "argv": [
+       "--stages",
+       "dual_refine",
+       "--device",
+       "cuda"
+      ]
+     }
+    },
+    "51x21_g41_s24_n64_seed41002": {
+     "method_used": "ito",
+     "dim": 2,
+     "upper_bound": 1.0225272325577286,
+     "std_err": 0.00010141166522097864,
+     "ci95_high": 1.0227259994215616,
+     "n_outer": 64,
+     "n_inner": 0,
+     "n_w": 51,
+     "n_a": 21,
+     "n_gamma": 41,
+     "substeps_per_year": 24,
+     "use_mixed_innovations": true,
+     "use_exact_terminal_hedge": true,
+     "nonfinite_greek_count": 0,
+     "use_residual_interp": false,
+     "elapsed_sec": 13.64893850000044,
+     "seed": 41002,
+     "outer_chunk": 16,
+     "val_batch_size": 32768,
+     "oom_retries": 0,
+     "memory": {
+      "peak_allocated_mib": 305.65673828125,
+      "peak_reserved_mib": 476.0
+     },
+     "job_config": {
+      "smoke": false,
+      "checkpoint_sha256": "af0a46d3a3024d68ee5dfe446790835050134143f588e96b36f4361ce0806fda",
+      "grid": [
+       51,
+       21
+      ],
+      "n_gamma": 41,
+      "substeps": 24,
+      "n_outer": 64,
+      "seed": 41002,
+      "residual": false
+     },
+     "completed_utc": "2026-12-30T16:49:42+00:00",
+     "runtime_device": {
+      "utc_timestamp": "2026-12-30T16:45:49+00:00",
+      "python": "3.13.5",
+      "platform": "Windows-11-10.0.26300-SP0",
+      "cpu_model": "Intel(R) Core(TM) i7-9700K CPU @ 3.60GHz (Intel64 Family 6 Model 158 Stepping 13, GenuineIntel)",
+      "logical_cores": 8,
+      "omp_threads": 4,
+      "torch": "2.11.0+cu128",
+      "cuda": "12.8",
+      "forward_laplacian_torch": "0.4.1",
+      "device": "cuda",
+      "gpu_name": "NVIDIA GeForce RTX 2080",
+      "gpu_total_mem_mib": 8191.6875,
+      "git_head": "d5f1a7abc13b29e1ce8f8cbdacbdb601a8e0c545",
+      "git_dirty": true,
+      "source_sha256": "408253c0c5506853cb8876622c8d03336309c87f251ed1adf3afb5f12058888d",
+      "argv": [
+       "--stages",
+       "dual_refine",
+       "--device",
+       "cuda"
+      ]
+     }
+    },
+    "51x21_g81_s24_n64_seed41002_residual": {
+     "method_used": "ito",
+     "dim": 2,
+     "upper_bound": 1.0221404627439625,
+     "std_err": 0.00011524356102377044,
+     "ci95_high": 1.0223663401235692,
+     "n_outer": 64,
+     "n_inner": 0,
+     "n_w": 51,
+     "n_a": 21,
+     "n_gamma": 81,
+     "substeps_per_year": 24,
+     "use_mixed_innovations": true,
+     "use_exact_terminal_hedge": true,
+     "nonfinite_greek_count": 0,
+     "use_residual_interp": true,
+     "elapsed_sec": 13.801640899999256,
+     "seed": 41002,
+     "outer_chunk": 16,
+     "val_batch_size": 32768,
+     "oom_retries": 0,
+     "memory": {
+      "peak_allocated_mib": 310.61474609375,
+      "peak_reserved_mib": 464.0
+     },
+     "job_config": {
+      "smoke": false,
+      "checkpoint_sha256": "af0a46d3a3024d68ee5dfe446790835050134143f588e96b36f4361ce0806fda",
+      "grid": [
+       51,
+       21
+      ],
+      "n_gamma": 81,
+      "substeps": 24,
+      "n_outer": 64,
+      "seed": 41002,
+      "residual": true
+     },
+     "completed_utc": "2026-12-30T16:49:55+00:00",
+     "runtime_device": {
+      "utc_timestamp": "2026-12-30T16:45:49+00:00",
+      "python": "3.13.5",
+      "platform": "Windows-11-10.0.26300-SP0",
+      "cpu_model": "Intel(R) Core(TM) i7-9700K CPU @ 3.60GHz (Intel64 Family 6 Model 158 Stepping 13, GenuineIntel)",
+      "logical_cores": 8,
+      "omp_threads": 4,
+      "torch": "2.11.0+cu128",
+      "cuda": "12.8",
+      "forward_laplacian_torch": "0.4.1",
+      "device": "cuda",
+      "gpu_name": "NVIDIA GeForce RTX 2080",
+      "gpu_total_mem_mib": 8191.6875,
+      "git_head": "d5f1a7abc13b29e1ce8f8cbdacbdb601a8e0c545",
+      "git_dirty": true,
+      "source_sha256": "408253c0c5506853cb8876622c8d03336309c87f251ed1adf3afb5f12058888d",
+      "argv": [
+       "--stages",
+       "dual_refine",
+       "--device",
+       "cuda"
+      ]
+     }
+    },
+    "101x51_g41_s24_n64_seed41002": {
+     "method_used": "ito",
+     "dim": 2,
+     "upper_bound": 1.022035018112646,
+     "std_err": 0.0001309885104711455,
+     "ci95_high": 1.0222917555931694,
+     "n_outer": 64,
+     "n_inner": 0,
+     "n_w": 101,
+     "n_a": 51,
+     "n_gamma": 41,
+     "substeps_per_year": 24,
+     "use_mixed_innovations": true,
+     "use_exact_terminal_hedge": true,
+     "nonfinite_greek_count": 0,
+     "use_residual_interp": false,
+     "elapsed_sec": 60.79900749999979,
+     "seed": 41002,
+     "outer_chunk": 8,
+     "val_batch_size": 32768,
+     "oom_retries": 0,
+     "memory": {
+      "peak_allocated_mib": 585.96630859375,
+      "peak_reserved_mib": 892.0
+     },
+     "job_config": {
+      "smoke": false,
+      "checkpoint_sha256": "af0a46d3a3024d68ee5dfe446790835050134143f588e96b36f4361ce0806fda",
+      "grid": [
+       101,
+       51
+      ],
+      "n_gamma": 41,
+      "substeps": 24,
+      "n_outer": 64,
+      "seed": 41002,
+      "residual": false
+     },
+     "completed_utc": "2026-12-30T16:50:56+00:00",
+     "runtime_device": {
+      "utc_timestamp": "2026-12-30T16:45:49+00:00",
+      "python": "3.13.5",
+      "platform": "Windows-11-10.0.26300-SP0",
+      "cpu_model": "Intel(R) Core(TM) i7-9700K CPU @ 3.60GHz (Intel64 Family 6 Model 158 Stepping 13, GenuineIntel)",
+      "logical_cores": 8,
+      "omp_threads": 4,
+      "torch": "2.11.0+cu128",
+      "cuda": "12.8",
+      "forward_laplacian_torch": "0.4.1",
+      "device": "cuda",
+      "gpu_name": "NVIDIA GeForce RTX 2080",
+      "gpu_total_mem_mib": 8191.6875,
+      "git_head": "d5f1a7abc13b29e1ce8f8cbdacbdb601a8e0c545",
+      "git_dirty": true,
+      "source_sha256": "408253c0c5506853cb8876622c8d03336309c87f251ed1adf3afb5f12058888d",
+      "argv": [
+       "--stages",
+       "dual_refine",
+       "--device",
+       "cuda"
+      ]
+     }
+    },
+    "101x51_g81_s24_n64_seed41002_residual": {
+     "method_used": "ito",
+     "dim": 2,
+     "upper_bound": 1.0220687383518534,
+     "std_err": 0.0001298898468112242,
+     "ci95_high": 1.0223233224516035,
+     "n_outer": 64,
+     "n_inner": 0,
+     "n_w": 101,
+     "n_a": 51,
+     "n_gamma": 81,
+     "substeps_per_year": 24,
+     "use_mixed_innovations": true,
+     "use_exact_terminal_hedge": true,
+     "nonfinite_greek_count": 0,
+     "use_residual_interp": true,
+     "elapsed_sec": 61.03594390000035,
+     "seed": 41002,
+     "outer_chunk": 8,
+     "val_batch_size": 32768,
+     "oom_retries": 0,
+     "memory": {
+      "peak_allocated_mib": 610.11328125,
+      "peak_reserved_mib": 972.0
+     },
+     "job_config": {
+      "smoke": false,
+      "checkpoint_sha256": "af0a46d3a3024d68ee5dfe446790835050134143f588e96b36f4361ce0806fda",
+      "grid": [
+       101,
+       51
+      ],
+      "n_gamma": 81,
+      "substeps": 24,
+      "n_outer": 64,
+      "seed": 41002,
+      "residual": true
+     },
+     "completed_utc": "2026-12-30T16:51:57+00:00",
+     "runtime_device": {
+      "utc_timestamp": "2026-12-30T16:45:49+00:00",
+      "python": "3.13.5",
+      "platform": "Windows-11-10.0.26300-SP0",
+      "cpu_model": "Intel(R) Core(TM) i7-9700K CPU @ 3.60GHz (Intel64 Family 6 Model 158 Stepping 13, GenuineIntel)",
+      "logical_cores": 8,
+      "omp_threads": 4,
+      "torch": "2.11.0+cu128",
+      "cuda": "12.8",
+      "forward_laplacian_torch": "0.4.1",
+      "device": "cuda",
+      "gpu_name": "NVIDIA GeForce RTX 2080",
+      "gpu_total_mem_mib": 8191.6875,
+      "git_head": "d5f1a7abc13b29e1ce8f8cbdacbdb601a8e0c545",
+      "git_dirty": true,
+      "source_sha256": "408253c0c5506853cb8876622c8d03336309c87f251ed1adf3afb5f12058888d",
+      "argv": [
+       "--stages",
+       "dual_refine",
+       "--device",
+       "cuda"
+      ]
+     }
+    },
+    "101x51_g81_s48_n64_seed42002": {
+     "method_used": "ito",
+     "dim": 2,
+     "upper_bound": 1.022337867007701,
+     "std_err": 0.00012112944289416752,
+     "ci95_high": 1.0225752807157735,
+     "n_outer": 64,
+     "n_inner": 0,
+     "n_w": 101,
+     "n_a": 51,
+     "n_gamma": 81,
+     "substeps_per_year": 48,
+     "use_mixed_innovations": true,
+     "use_exact_terminal_hedge": true,
+     "nonfinite_greek_count": 0,
+     "use_residual_interp": false,
+     "elapsed_sec": 121.5995554000001,
+     "seed": 42002,
+     "outer_chunk": 8,
+     "val_batch_size": 32768,
+     "oom_retries": 0,
+     "memory": {
+      "peak_allocated_mib": 606.91162109375,
+      "peak_reserved_mib": 932.0
+     },
+     "job_config": {
+      "smoke": false,
+      "checkpoint_sha256": "af0a46d3a3024d68ee5dfe446790835050134143f588e96b36f4361ce0806fda",
+      "grid": [
+       101,
+       51
+      ],
+      "n_gamma": 81,
+      "substeps": 48,
+      "n_outer": 64,
+      "seed": 42002,
+      "residual": false
+     },
+     "completed_utc": "2026-12-30T16:53:59+00:00",
+     "runtime_device": {
+      "utc_timestamp": "2026-12-30T16:45:49+00:00",
+      "python": "3.13.5",
+      "platform": "Windows-11-10.0.26300-SP0",
+      "cpu_model": "Intel(R) Core(TM) i7-9700K CPU @ 3.60GHz (Intel64 Family 6 Model 158 Stepping 13, GenuineIntel)",
+      "logical_cores": 8,
+      "omp_threads": 4,
+      "torch": "2.11.0+cu128",
+      "cuda": "12.8",
+      "forward_laplacian_torch": "0.4.1",
+      "device": "cuda",
+      "gpu_name": "NVIDIA GeForce RTX 2080",
+      "gpu_total_mem_mib": 8191.6875,
+      "git_head": "d5f1a7abc13b29e1ce8f8cbdacbdb601a8e0c545",
+      "git_dirty": true,
+      "source_sha256": "408253c0c5506853cb8876622c8d03336309c87f251ed1adf3afb5f12058888d",
+      "argv": [
+       "--stages",
+       "dual_refine",
+       "--device",
+       "cuda"
+      ]
+     }
+    },
+    "161x81_g81_s24_n32_seed43002": {
+     "method_used": "ito",
+     "dim": 2,
+     "upper_bound": 1.022311551000751,
+     "std_err": 0.00013573660876343922,
+     "ci95_high": 1.0225775947539273,
+     "n_outer": 32,
+     "n_inner": 0,
+     "n_w": 161,
+     "n_a": 81,
+     "n_gamma": 81,
+     "substeps_per_year": 24,
+     "use_mixed_innovations": true,
+     "use_exact_terminal_hedge": true,
+     "nonfinite_greek_count": 0,
+     "use_residual_interp": false,
+     "elapsed_sec": 62.13615620000019,
+     "seed": 43002,
+     "outer_chunk": 4,
+     "val_batch_size": 32768,
+     "oom_retries": 0,
+     "memory": {
+      "peak_allocated_mib": 671.41650390625,
+      "peak_reserved_mib": 1164.0
+     },
+     "job_config": {
+      "smoke": false,
+      "checkpoint_sha256": "af0a46d3a3024d68ee5dfe446790835050134143f588e96b36f4361ce0806fda",
+      "grid": [
+       161,
+       81
+      ],
+      "n_gamma": 81,
+      "substeps": 24,
+      "n_outer": 32,
+      "seed": 43002,
+      "residual": false
+     },
+     "completed_utc": "2026-12-30T16:55:01+00:00",
+     "runtime_device": {
+      "utc_timestamp": "2026-12-30T16:45:49+00:00",
+      "python": "3.13.5",
+      "platform": "Windows-11-10.0.26300-SP0",
+      "cpu_model": "Intel(R) Core(TM) i7-9700K CPU @ 3.60GHz (Intel64 Family 6 Model 158 Stepping 13, GenuineIntel)",
+      "logical_cores": 8,
+      "omp_threads": 4,
+      "torch": "2.11.0+cu128",
+      "cuda": "12.8",
+      "forward_laplacian_torch": "0.4.1",
+      "device": "cuda",
+      "gpu_name": "NVIDIA GeForce RTX 2080",
+      "gpu_total_mem_mib": 8191.6875,
+      "git_head": "d5f1a7abc13b29e1ce8f8cbdacbdb601a8e0c545",
+      "git_dirty": true,
+      "source_sha256": "408253c0c5506853cb8876622c8d03336309c87f251ed1adf3afb5f12058888d",
+      "argv": [
+       "--stages",
+       "dual_refine",
+       "--device",
+       "cuda"
+      ]
+     }
+    },
+    "201x101_g81_s24_n32_seed43002": {
+     "method_used": "ito",
+     "dim": 2,
+     "upper_bound": 1.0223108093268969,
+     "std_err": 0.00013728113903301598,
+     "ci95_high": 1.0225798803594015,
+     "n_outer": 32,
+     "n_inner": 0,
+     "n_w": 201,
+     "n_a": 101,
+     "n_gamma": 81,
+     "substeps_per_year": 24,
+     "use_mixed_innovations": true,
+     "use_exact_terminal_hedge": true,
+     "nonfinite_greek_count": 0,
+     "use_residual_interp": false,
+     "elapsed_sec": 121.6315966000002,
+     "seed": 43002,
+     "outer_chunk": 2,
+     "val_batch_size": 32768,
+     "oom_retries": 0,
+     "memory": {
+      "peak_allocated_mib": 728.16357421875,
+      "peak_reserved_mib": 1262.0
+     },
+     "job_config": {
+      "smoke": false,
+      "checkpoint_sha256": "af0a46d3a3024d68ee5dfe446790835050134143f588e96b36f4361ce0806fda",
+      "grid": [
+       201,
+       101
+      ],
+      "n_gamma": 81,
+      "substeps": 24,
+      "n_outer": 32,
+      "seed": 43002,
+      "residual": false
+     },
+     "completed_utc": "2026-12-30T16:57:03+00:00",
+     "runtime_device": {
+      "utc_timestamp": "2026-12-30T16:45:49+00:00",
+      "python": "3.13.5",
+      "platform": "Windows-11-10.0.26300-SP0",
+      "cpu_model": "Intel(R) Core(TM) i7-9700K CPU @ 3.60GHz (Intel64 Family 6 Model 158 Stepping 13, GenuineIntel)",
+      "logical_cores": 8,
+      "omp_threads": 4,
+      "torch": "2.11.0+cu128",
+      "cuda": "12.8",
+      "forward_laplacian_torch": "0.4.1",
+      "device": "cuda",
+      "gpu_name": "NVIDIA GeForce RTX 2080",
+      "gpu_total_mem_mib": 8191.6875,
+      "git_head": "d5f1a7abc13b29e1ce8f8cbdacbdb601a8e0c545",
+      "git_dirty": true,
+      "source_sha256": "408253c0c5506853cb8876622c8d03336309c87f251ed1adf3afb5f12058888d",
+      "argv": [
+       "--stages",
+       "dual_refine",
+       "--device",
+       "cuda"
+      ]
+     }
+    },
+    "161x81_g81_s24_n512_seed51002": {
+     "method_used": "ito",
+     "dim": 2,
+     "upper_bound": 1.0222226044208207,
+     "std_err": 4.2634192884398116e-05,
+     "ci95_high": 1.022306167438874,
+     "n_outer": 512,
+     "n_inner": 0,
+     "n_w": 161,
+     "n_a": 81,
+     "n_gamma": 81,
+     "substeps_per_year": 24,
+     "use_mixed_innovations": true,
+     "use_exact_terminal_hedge": true,
+     "nonfinite_greek_count": 0,
+     "use_residual_interp": false,
+     "elapsed_sec": 989.5952018999997,
+     "seed": 51002,
+     "outer_chunk": 4,
+     "val_batch_size": 32768,
+     "oom_retries": 0,
+     "memory": {
+      "peak_allocated_mib": 674.31640625,
+      "peak_reserved_mib": 1166.0
+     },
+     "job_config": {
+      "smoke": false,
+      "checkpoint_sha256": "af0a46d3a3024d68ee5dfe446790835050134143f588e96b36f4361ce0806fda",
+      "grid": [
+       161,
+       81
+      ],
+      "n_gamma": 81,
+      "substeps": 24,
+      "n_outer": 512,
+      "seed": 51002,
+      "residual": false
+     },
+     "completed_utc": "2026-12-30T17:13:57+00:00",
+     "runtime_device": {
+      "utc_timestamp": "2026-12-30T16:45:49+00:00",
+      "python": "3.13.5",
+      "platform": "Windows-11-10.0.26300-SP0",
+      "cpu_model": "Intel(R) Core(TM) i7-9700K CPU @ 3.60GHz (Intel64 Family 6 Model 158 Stepping 13, GenuineIntel)",
+      "logical_cores": 8,
+      "omp_threads": 4,
+      "torch": "2.11.0+cu128",
+      "cuda": "12.8",
+      "forward_laplacian_torch": "0.4.1",
+      "device": "cuda",
+      "gpu_name": "NVIDIA GeForce RTX 2080",
+      "gpu_total_mem_mib": 8191.6875,
+      "git_head": "d5f1a7abc13b29e1ce8f8cbdacbdb601a8e0c545",
+      "git_dirty": true,
+      "source_sha256": "408253c0c5506853cb8876622c8d03336309c87f251ed1adf3afb5f12058888d",
+      "argv": [
+       "--stages",
+       "dual_refine",
+       "--device",
+       "cuda"
+      ]
+     }
+    }
+   },
+   "grid_ladder": {
+    "runs": {
+     "51x21": {
+      "tag": "51x21_g81_s24_n64_seed41002",
+      "upper_bound": 1.0226052517233926,
+      "std_err": 0.000103328927634299,
+      "n_w": 51,
+      "n_a": 21,
+      "n_gamma": 81,
+      "substeps_per_year": 24,
+      "n_outer": 64,
+      "seed": 41002,
+      "use_residual_interp": false,
+      "elapsed_sec": 14.122891800001526,
+      "outer_chunk": 16,
+      "val_batch_size": 32768,
+      "memory": {
+       "peak_allocated_mib": 309.9443359375,
+       "peak_reserved_mib": 460.0
+      }
+     },
+     "65x31": {
+      "tag": "65x31_g81_s24_n64_seed41002",
+      "upper_bound": 1.0222463546584568,
+      "std_err": 0.00011195507663511726,
+      "n_w": 65,
+      "n_a": 31,
+      "n_gamma": 81,
+      "substeps_per_year": 24,
+      "n_outer": 64,
+      "seed": 41002,
+      "use_residual_interp": false,
+      "elapsed_sec": 19.039496899998994,
+      "outer_chunk": 16,
+      "val_batch_size": 32768,
+      "memory": {
+       "peak_allocated_mib": 571.41357421875,
+       "peak_reserved_mib": 916.0
+      }
+     },
+     "101x51": {
+      "tag": "101x51_g81_s24_n64_seed41002",
+      "upper_bound": 1.0220855560079722,
+      "std_err": 0.0001286543572575171,
+      "n_w": 101,
+      "n_a": 51,
+      "n_gamma": 81,
+      "substeps_per_year": 24,
+      "n_outer": 64,
+      "seed": 41002,
+      "use_residual_interp": false,
+      "elapsed_sec": 61.063783700001295,
+      "outer_chunk": 8,
+      "val_batch_size": 32768,
+      "memory": {
+       "peak_allocated_mib": 606.55810546875,
+       "peak_reserved_mib": 932.0
+      }
+     },
+     "161x81": {
+      "tag": "161x81_g81_s24_n64_seed41002",
+      "upper_bound": 1.022054440314675,
+      "std_err": 0.0001319494156479911,
+      "n_w": 161,
+      "n_a": 81,
+      "n_gamma": 81,
+      "substeps_per_year": 24,
+      "n_outer": 64,
+      "seed": 41002,
+      "use_residual_interp": false,
+      "elapsed_sec": 123.63946539999961,
+      "outer_chunk": 4,
+      "val_batch_size": 32768,
+      "memory": {
+       "peak_allocated_mib": 671.609375,
+       "peak_reserved_mib": 1164.0
+      }
+     }
+    },
+    "paired_diffs": {
+     "65x31_minus_51x21": {
+      "mean_diff_bps": -3.588970649357204,
+      "se_diff_bps": 0.4058101079746101,
+      "n_units": 32,
+      "abs_diff_plus_1p96_se_bps": 4.384358460987439
+     },
+     "101x51_minus_65x31": {
+      "mean_diff_bps": -1.6079865048465591,
+      "se_diff_bps": 0.3097122026159059,
+      "n_units": 32,
+      "abs_diff_plus_1p96_se_bps": 2.2150224219737344
+     },
+     "161x81_minus_101x51": {
+      "mean_diff_bps": -0.31115693297337904,
+      "se_diff_bps": 0.1500316290619775,
+      "n_units": 32,
+      "abs_diff_plus_1p96_se_bps": 0.6052189259348549
+     },
+     "161x81_minus_51x21": {
+      "mean_diff_bps": -5.508114087177142,
+      "se_diff_bps": 0.6592309264085436,
+      "n_units": 32,
+      "abs_diff_plus_1p96_se_bps": 6.800206702937888
+     }
+    }
+   },
+   "action_and_interpolation": {
+    "51x21": {
+     "runs": {
+      "g81": {
+       "tag": "51x21_g81_s24_n64_seed41002",
+       "upper_bound": 1.0226052517233926,
+       "std_err": 0.000103328927634299,
+       "n_w": 51,
+       "n_a": 21,
+       "n_gamma": 81,
+       "substeps_per_year": 24,
+       "n_outer": 64,
+       "seed": 41002,
+       "use_residual_interp": false,
+       "elapsed_sec": 14.122891800001526,
+       "outer_chunk": 16,
+       "val_batch_size": 32768,
+       "memory": {
+        "peak_allocated_mib": 309.9443359375,
+        "peak_reserved_mib": 460.0
+       }
+      },
+      "g41": {
+       "tag": "51x21_g41_s24_n64_seed41002",
+       "upper_bound": 1.0225272325577286,
+       "std_err": 0.00010141166522097864,
+       "n_w": 51,
+       "n_a": 21,
+       "n_gamma": 41,
+       "substeps_per_year": 24,
+       "n_outer": 64,
+       "seed": 41002,
+       "use_residual_interp": false,
+       "elapsed_sec": 13.64893850000044,
+       "outer_chunk": 16,
+       "val_batch_size": 32768,
+       "memory": {
+        "peak_allocated_mib": 305.65673828125,
+        "peak_reserved_mib": 476.0
+       }
+      },
+      "g81_residual": {
+       "tag": "51x21_g81_s24_n64_seed41002_residual",
+       "upper_bound": 1.0221404627439625,
+       "std_err": 0.00011524356102377044,
+       "n_w": 51,
+       "n_a": 21,
+       "n_gamma": 81,
+       "substeps_per_year": 24,
+       "n_outer": 64,
+       "seed": 41002,
+       "use_residual_interp": true,
+       "elapsed_sec": 13.801640899999256,
+       "outer_chunk": 16,
+       "val_batch_size": 32768,
+       "memory": {
+        "peak_allocated_mib": 310.61474609375,
+        "peak_reserved_mib": 464.0
+       }
+      }
+     },
+     "paired_diffs": {
+      "g81_minus_g41": {
+       "mean_diff_bps": 0.7801916566397769,
+       "se_diff_bps": 0.08349752901685087,
+       "n_units": 32,
+       "abs_diff_plus_1p96_se_bps": 0.9438468135128045
+      },
+      "residual_minus_direct": {
+       "mean_diff_bps": -4.647889794299685,
+       "se_diff_bps": 0.5034959011014395,
+       "n_units": 32,
+       "abs_diff_plus_1p96_se_bps": 5.634741760458506
+      }
+     }
+    },
+    "101x51": {
+     "runs": {
+      "g81": {
+       "tag": "101x51_g81_s24_n64_seed41002",
+       "upper_bound": 1.0220855560079722,
+       "std_err": 0.0001286543572575171,
+       "n_w": 101,
+       "n_a": 51,
+       "n_gamma": 81,
+       "substeps_per_year": 24,
+       "n_outer": 64,
+       "seed": 41002,
+       "use_residual_interp": false,
+       "elapsed_sec": 61.063783700001295,
+       "outer_chunk": 8,
+       "val_batch_size": 32768,
+       "memory": {
+        "peak_allocated_mib": 606.55810546875,
+        "peak_reserved_mib": 932.0
+       }
+      },
+      "g41": {
+       "tag": "101x51_g41_s24_n64_seed41002",
+       "upper_bound": 1.022035018112646,
+       "std_err": 0.0001309885104711455,
+       "n_w": 101,
+       "n_a": 51,
+       "n_gamma": 41,
+       "substeps_per_year": 24,
+       "n_outer": 64,
+       "seed": 41002,
+       "use_residual_interp": false,
+       "elapsed_sec": 60.79900749999979,
+       "outer_chunk": 8,
+       "val_batch_size": 32768,
+       "memory": {
+        "peak_allocated_mib": 585.96630859375,
+        "peak_reserved_mib": 892.0
+       }
+      },
+      "g81_residual": {
+       "tag": "101x51_g81_s24_n64_seed41002_residual",
+       "upper_bound": 1.0220687383518534,
+       "std_err": 0.0001298898468112242,
+       "n_w": 101,
+       "n_a": 51,
+       "n_gamma": 81,
+       "substeps_per_year": 24,
+       "n_outer": 64,
+       "seed": 41002,
+       "use_residual_interp": true,
+       "elapsed_sec": 61.03594390000035,
+       "outer_chunk": 8,
+       "val_batch_size": 32768,
+       "memory": {
+        "peak_allocated_mib": 610.11328125,
+        "peak_reserved_mib": 972.0
+       }
+      }
+     },
+     "paired_diffs": {
+      "g81_minus_g41": {
+       "mean_diff_bps": 0.5053789532611166,
+       "se_diff_bps": 0.04568105440645247,
+       "n_units": 32,
+       "abs_diff_plus_1p96_se_bps": 0.5949138198977635
+      },
+      "residual_minus_direct": {
+       "mean_diff_bps": -0.16817656118790075,
+       "se_diff_bps": 0.04545141585614826,
+       "n_units": 32,
+       "abs_diff_plus_1p96_se_bps": 0.2572613362659513
+      }
+     }
+    }
+   },
+   "substep_comparison": {
+    "runs": {
+     "s24": {
+      "tag": "101x51_g81_s24_n64_seed41002",
+      "upper_bound": 1.0220855560079722,
+      "std_err": 0.0001286543572575171,
+      "n_w": 101,
+      "n_a": 51,
+      "n_gamma": 81,
+      "substeps_per_year": 24,
+      "n_outer": 64,
+      "seed": 41002,
+      "use_residual_interp": false,
+      "elapsed_sec": 61.063783700001295,
+      "outer_chunk": 8,
+      "val_batch_size": 32768,
+      "memory": {
+       "peak_allocated_mib": 606.55810546875,
+       "peak_reserved_mib": 932.0
+      }
+     },
+     "s48": {
+      "tag": "101x51_g81_s48_n64_seed42002",
+      "upper_bound": 1.022337867007701,
+      "std_err": 0.00012112944289416752,
+      "n_w": 101,
+      "n_a": 51,
+      "n_gamma": 81,
+      "substeps_per_year": 48,
+      "n_outer": 64,
+      "seed": 42002,
+      "use_residual_interp": false,
+      "elapsed_sec": 121.5995554000001,
+      "outer_chunk": 8,
+      "val_batch_size": 32768,
+      "memory": {
+       "peak_allocated_mib": 606.91162109375,
+       "peak_reserved_mib": 932.0
+      }
+     }
+    },
+    "difference": "s48 minus s24",
+    "mean_diff_bps": 2.5231099972877757,
+    "unpaired_se_diff_bps": 1.7670394895756076
+   },
+   "finest_grid_check": {
+    "runs": {
+     "161x81": {
+      "tag": "161x81_g81_s24_n32_seed43002",
+      "upper_bound": 1.022311551000751,
+      "std_err": 0.00013573660876343922,
+      "n_w": 161,
+      "n_a": 81,
+      "n_gamma": 81,
+      "substeps_per_year": 24,
+      "n_outer": 32,
+      "seed": 43002,
+      "use_residual_interp": false,
+      "elapsed_sec": 62.13615620000019,
+      "outer_chunk": 4,
+      "val_batch_size": 32768,
+      "memory": {
+       "peak_allocated_mib": 671.41650390625,
+       "peak_reserved_mib": 1164.0
+      }
+     },
+     "201x101": {
+      "tag": "201x101_g81_s24_n32_seed43002",
+      "upper_bound": 1.0223108093268969,
+      "std_err": 0.00013728113903301598,
+      "n_w": 201,
+      "n_a": 101,
+      "n_gamma": 81,
+      "substeps_per_year": 24,
+      "n_outer": 32,
+      "seed": 43002,
+      "use_residual_interp": false,
+      "elapsed_sec": 121.6315966000002,
+      "outer_chunk": 2,
+      "val_batch_size": 32768,
+      "memory": {
+       "peak_allocated_mib": 728.16357421875,
+       "peak_reserved_mib": 1262.0
+      }
+     }
+    },
+    "paired_diffs": {
+     "201x101_minus_161x81": {
+      "mean_diff_bps": -0.007416738540752532,
+      "se_diff_bps": 0.07096964234450913,
+      "n_units": 16,
+      "abs_diff_plus_1p96_se_bps": 0.1465172375359904
+     }
+    }
+   },
+   "selected_grid": [
+    161,
+    81
+   ],
+   "escalated": true,
+   "escalation_reason": "|161x81 - 101x51| + 1.96 SE = 0.605 bps, limit 0.5 bps: escalated",
+   "b_grid_check": {
+    "tolerance_bps": 0.5,
+    "default_grid": [
+     101,
+     51
+    ],
+    "default_grid_passed": false,
+    "fine_minus_default": {
+     "mean_diff_bps": -0.31115693297337904,
+     "se_diff_bps": 0.1500316290619775,
+     "n_units": 32,
+     "abs_diff_plus_1p96_se_bps": 0.6052189259348549
+    },
+    "finest_minus_fine": {
+     "mean_diff_bps": -0.007416738540752532,
+     "se_diff_bps": 0.07096964234450913,
+     "n_units": 16,
+     "abs_diff_plus_1p96_se_bps": 0.1465172375359904
+    },
+    "fine_grid_passed": true
+   },
+   "final_lower_bound": {
+    "raw_price": 1.0221104897119602,
+    "raw_std_err": 0.0004455200453431766,
+    "cv_beta": [
+     [
+      0.9254264930136038,
+      0.03283030915549952
+     ],
+     [
+      0.9260494447267881,
+      0.03239671359044383
+     ]
+    ],
+    "cv_mean": [
+     -4.119442640551493e-05,
+     -4.8346167156312725e-05
+    ],
+    "cv_std_err": [
+     0.00046517731003998164,
+     0.00026199825770351596
+    ],
+    "variance_reduction_factor": 31.2674552380185,
+    "price": 1.0221502470967085,
+    "std_err": 7.967479976301507e-05,
+    "regime_fractions": {
+     "hold": 0.3649384365120685,
+     "guaranteed": 0.5710932850893545,
+     "excess": 0.06395012763873617,
+     "surrender": 1.8150759840814133e-05
+    },
+    "n_paths": 600000,
+    "elapsed_sec": 24.150255099999413,
+    "seed": 61002,
+    "memory": {
+     "peak_allocated_mib": 681.29443359375,
+     "peak_reserved_mib": 906.0
+    },
+    "pinn_minus_oos_bps": 0.5082632453778935,
+    "wall_sec": 24.194911700000375,
+    "job_config": {
+     "smoke": false,
+     "checkpoint_sha256": "af0a46d3a3024d68ee5dfe446790835050134143f588e96b36f4361ce0806fda",
+     "n_paths": 600000,
+     "batch_size": 20000,
+     "substeps_per_year": 24,
+     "refine_steps": 6,
+     "control_variate": true,
+     "seed": 61002
+    },
+    "completed_utc": "2026-12-30T16:57:27+00:00",
+    "runtime_device": {
+     "utc_timestamp": "2026-12-30T16:45:49+00:00",
+     "python": "3.13.5",
+     "platform": "Windows-11-10.0.26300-SP0",
+     "cpu_model": "Intel(R) Core(TM) i7-9700K CPU @ 3.60GHz (Intel64 Family 6 Model 158 Stepping 13, GenuineIntel)",
+     "logical_cores": 8,
+     "omp_threads": 4,
+     "torch": "2.11.0+cu128",
+     "cuda": "12.8",
+     "forward_laplacian_torch": "0.4.1",
+     "device": "cuda",
+     "gpu_name": "NVIDIA GeForce RTX 2080",
+     "gpu_total_mem_mib": 8191.6875,
+     "git_head": "d5f1a7abc13b29e1ce8f8cbdacbdb601a8e0c545",
+     "git_dirty": true,
+     "source_sha256": "408253c0c5506853cb8876622c8d03336309c87f251ed1adf3afb5f12058888d",
+     "argv": [
+      "--stages",
+      "dual_refine",
+      "--device",
+      "cuda"
+     ]
+    }
+   },
+   "final_bracket": {
+    "lower_bound": 1.0221502470967085,
+    "lower_se": 7.967479976301507e-05,
+    "upper_bound": 1.0222226044208207,
+    "upper_se": 4.2634192884398116e-05,
+    "duality_gap_bps": 0.723573241121489,
+    "mean_gap_bps": 0.723573241121489,
+    "ci95_gap_bps": 3.1208294970097583,
+    "gap_bps": 3.1208294970097583,
+    "gap_se_bps": 0.9036452910396098,
+    "midpoint": 1.0221864257587647,
+    "point_estimate": 1.0222010734212463,
+    "point_in_interval": true,
+    "ci95_interval": [
+     1.021994084489173,
+     1.022306167438874
+    ],
+    "point_in_ci95": true,
+    "selected_grid": [
+     161,
+     81
+    ],
+    "escalation_reason": "|161x81 - 101x51| + 1.96 SE = 0.605 bps, limit 0.5 bps: escalated",
+    "nonfinite_greek_count": 0,
+    "lower_n_paths": 600000,
+    "lower_seed": 61002,
+    "variance_reduction_factor": 31.2674552380185,
+    "upper_run": {
+     "tag": "161x81_g81_s24_n512_seed51002",
+     "upper_bound": 1.0222226044208207,
+     "std_err": 4.2634192884398116e-05,
+     "n_w": 161,
+     "n_a": 81,
+     "n_gamma": 81,
+     "substeps_per_year": 24,
+     "n_outer": 512,
+     "seed": 51002,
+     "use_residual_interp": false,
+     "elapsed_sec": 989.5952018999997,
+     "outer_chunk": 4,
+     "val_batch_size": 32768,
+     "memory": {
+      "peak_allocated_mib": 674.31640625,
+      "peak_reserved_mib": 1166.0
+     }
+    },
+    "checkpoint_sha256": "af0a46d3a3024d68ee5dfe446790835050134143f588e96b36f4361ce0806fda",
+    "completed_utc": "2026-12-30T17:13:57+00:00",
+    "runtime_device": {
+     "utc_timestamp": "2026-12-30T16:45:49+00:00",
+     "python": "3.13.5",
+     "platform": "Windows-11-10.0.26300-SP0",
+     "cpu_model": "Intel(R) Core(TM) i7-9700K CPU @ 3.60GHz (Intel64 Family 6 Model 158 Stepping 13, GenuineIntel)",
+     "logical_cores": 8,
+     "omp_threads": 4,
+     "torch": "2.11.0+cu128",
+     "cuda": "12.8",
+     "forward_laplacian_torch": "0.4.1",
+     "device": "cuda",
+     "gpu_name": "NVIDIA GeForce RTX 2080",
+     "gpu_total_mem_mib": 8191.6875,
+     "git_head": "d5f1a7abc13b29e1ce8f8cbdacbdb601a8e0c545",
+     "git_dirty": true,
+     "source_sha256": "408253c0c5506853cb8876622c8d03336309c87f251ed1adf3afb5f12058888d",
+     "argv": [
+      "--stages",
+      "dual_refine",
+      "--device",
+      "cuda"
+     ]
+    }
+   }
+  },
+  "4d": {
+   "dim": 4,
+   "seed": 2026,
+   "config": {
+    "activation": "silu",
+    "n_bc": 256,
+    "w_term": 25.0,
+    "inception_fraction": 0.1,
+    "n_rad_passes": 2,
+    "refine_steps": 6,
+    "scaling": "identity",
+    "n_gamma": 41,
+    "use_rad": true,
+    "use_ntk_balance": false,
+    "geodesic": false,
+    "solver": "auto",
+    "log_every": 25,
+    "n_pde": 2048,
+    "n_term": 2048,
+    "reachable_fraction": 0.15,
+    "first_period_steps": 70,
+    "warm_period_steps": 35,
+    "arch": "shape_convex",
+    "hidden_dim": 32,
+    "num_layers": 2,
+    "w_no_arb": 0.0,
+    "net_kwargs": {
+     "n_strikes": 8,
+     "n_a_gates": 10
+    }
+   },
+   "pinn_price": 1.0264033223462297,
+   "checkpoint": "C:\\Users\\garde\\Desktop\\PinnSurance\\results\\checkpoints\\fl_pinn_4d.pt",
+   "checkpoint_sha256": "d4f024728830bb561e8164d58f64f0883fac93aa6f32c1f5adff85a8759f9b05",
+   "params_k": 4979,
+   "params_M": 1976,
+   "params_total": 46787,
+   "rows": 5120,
+   "solver_k": "cholesky",
+   "solver_M": "cholesky",
+   "steps": {
+    "1": 35,
+    "2": 35,
+    "3": 35,
+    "4": 35,
+    "5": 35,
+    "6": 35,
+    "7": 35,
+    "8": 35,
+    "9": 70,
+    "10": 70
+   },
+   "first_period_steps": 70,
+   "warm_period_steps": 35,
+   "mean_pde_rmse": 0.0006870375132320419,
+   "max_pde_rmse": 0.00125680572399996,
+   "mean_term_rmse": 0.00036266987523590874,
+   "max_term_rmse": 0.000517501817421487,
+   "train_elapsed_sec": 145.5088040999981,
+   "jacobian_fallbacks": 0,
+   "training": {
+    "source": "loaded",
+    "pinn_price": 1.0264033223462297,
+    "checkpoint": "C:\\Users\\garde\\Desktop\\PinnSurance\\results\\checkpoints\\fl_pinn_4d.pt",
+    "checkpoint_sha256": "d4f024728830bb561e8164d58f64f0883fac93aa6f32c1f5adff85a8759f9b05",
+    "params_k": 4979,
+    "params_M": 1976,
+    "params_total": 46787,
+    "rows": 5120,
+    "solver_k": "cholesky",
+    "solver_M": "cholesky",
+    "mean_pde_rmse": 0.0006870375132320419,
+    "max_pde_rmse": 0.00125680572399996,
+    "mean_term_rmse": 0.00036266987523590874,
+    "max_term_rmse": 0.000517501817421487,
+    "train_elapsed_sec": 145.5088040999981,
+    "first_period_steps": 70,
+    "warm_period_steps": 35,
+    "steps": {
+     "1": 35,
+     "2": 35,
+     "3": 35,
+     "4": 35,
+     "5": 35,
+     "6": 35,
+     "7": 35,
+     "8": 35,
+     "9": 70,
+     "10": 70
+    },
+    "jacobian": {
+     "1": "layerwise",
+     "2": "layerwise",
+     "3": "layerwise",
+     "4": "layerwise",
+     "5": "layerwise",
+     "6": "layerwise",
+     "7": "layerwise",
+     "8": "layerwise",
+     "9": "layerwise",
+     "10": "layerwise"
+    },
+    "jacobian_fallbacks": 0,
+    "periods": {
+     "1": {
+      "steps": 35,
+      "best_step": 25,
+      "pde_rmse": 0.0006786333867199086,
+      "term_rmse": 0.000436241544393321,
+      "val_loss_initial": 0.0002611593741685742,
+      "val_loss_final": 5.079527539653892e-06,
+      "elapsed_sec": 13.426177599998482,
+      "jacobian": "layerwise"
+     },
+     "2": {
+      "steps": 35,
+      "best_step": 25,
+      "pde_rmse": 0.0007977750415480239,
+      "term_rmse": 0.000517501817421487,
+      "val_loss_initial": 0.0015513226575714933,
+      "val_loss_final": 7.942472110708374e-06,
+      "elapsed_sec": 13.369376599999669,
+      "jacobian": "layerwise"
+     },
+     "3": {
+      "steps": 35,
+      "best_step": 5,
+      "pde_rmse": 0.0005395120421021794,
+      "term_rmse": 0.0003908807534554729,
+      "val_loss_initial": 0.0005757197522622524,
+      "val_loss_final": 4.120813654265425e-06,
+      "elapsed_sec": 13.243241500000295,
+      "jacobian": "layerwise"
+     },
+     "4": {
+      "steps": 35,
+      "best_step": 25,
+      "pde_rmse": 0.0005689859485917341,
+      "term_rmse": 0.0003861939367927998,
+      "val_loss_initial": 0.0006100331951473965,
+      "val_loss_final": 4.042583064597469e-06,
+      "elapsed_sec": 12.662336200002756,
+      "jacobian": "layerwise"
+     },
+     "5": {
+      "steps": 35,
+      "best_step": 25,
+      "pde_rmse": 0.0005633402482130153,
+      "term_rmse": 0.00038916102109677684,
+      "val_loss_initial": 0.0006929048091896643,
+      "val_loss_final": 4.015579905030273e-06,
+      "elapsed_sec": 11.951171799999429,
+      "jacobian": "layerwise"
+     },
+     "6": {
+      "steps": 35,
+      "best_step": 25,
+      "pde_rmse": 0.0006159447138189056,
+      "term_rmse": 0.00039142497911323274,
+      "val_loss_initial": 0.0008471835171813836,
+      "val_loss_final": 4.103970300724308e-06,
+      "elapsed_sec": 12.197144600002503,
+      "jacobian": "layerwise"
+     },
+     "7": {
+      "steps": 35,
+      "best_step": 25,
+      "pde_rmse": 0.0005574203240113642,
+      "term_rmse": 0.0003875233539907628,
+      "val_loss_initial": 0.0011156151651576219,
+      "val_loss_final": 3.938994301616865e-06,
+      "elapsed_sec": 12.269795599997451,
+      "jacobian": "layerwise"
+     },
+     "8": {
+      "steps": 35,
+      "best_step": 25,
+      "pde_rmse": 0.0006921600220768569,
+      "term_rmse": 0.00040741958002140174,
+      "val_loss_initial": 0.0018328615706971506,
+      "val_loss_final": 4.398296817562787e-06,
+      "elapsed_sec": 13.147916500005522,
+      "jacobian": "layerwise"
+     },
+     "9": {
+      "steps": 70,
+      "best_step": 45,
+      "pde_rmse": 0.00059979768123847,
+      "term_rmse": 0.00032035176607383287,
+      "val_loss_initial": 0.03951017720146043,
+      "val_loss_final": 2.7561406595017213e-06,
+      "elapsed_sec": 25.56611320000229,
+      "jacobian": "layerwise"
+     },
+     "10": {
+      "steps": 70,
+      "best_step": 70,
+      "pde_rmse": 0.00125680572399996,
+      "term_rmse": 0.0,
+      "val_loss_initial": 3.5500098706931276e-05,
+      "val_loss_final": 4.808656094725132e-07,
+      "elapsed_sec": 17.67518139999447,
+      "jacobian": "layerwise"
+     }
+    },
+    "note": "train_elapsed_sec is the stored time of the original training run, runtime_device describes this evaluation run",
+    "job_config": {
+     "smoke": false,
+     "dim": 4,
+     "seed": 2026,
+     "config": {
+      "activation": "silu",
+      "n_bc": 256,
+      "w_term": 25.0,
+      "inception_fraction": 0.1,
+      "n_rad_passes": 2,
+      "refine_steps": 6,
+      "scaling": "identity",
+      "n_gamma": 41,
+      "use_rad": true,
+      "use_ntk_balance": false,
+      "geodesic": false,
+      "solver": "auto",
+      "log_every": 25,
+      "n_pde": 2048,
+      "n_term": 2048,
+      "reachable_fraction": 0.15,
+      "first_period_steps": 70,
+      "warm_period_steps": 35,
+      "arch": "shape_convex",
+      "hidden_dim": 32,
+      "num_layers": 2,
+      "w_no_arb": 0.0,
+      "net_kwargs": {
+       "n_strikes": 8,
+       "n_a_gates": 10
+      }
+     },
+     "contract": {
+      "a0": 100.0,
+      "maturity": 10.0,
+      "n_periods": 10,
+      "guaranteed_rate": 0.1,
+      "fee_rate": 0.015,
+      "surrender_penalty": 0.1,
+      "w0": 1.0,
+      "a0_norm": 1.0
+     },
+     "market_params": {
+      "v0": 0.04,
+      "kappa_v": 2.0,
+      "theta_v": 0.04,
+      "xi": 0.3,
+      "r0": 0.03,
+      "kappa_r": 0.5,
+      "theta_r": 0.03,
+      "sigma_r": 0.015,
+      "rho_sv": -0.7,
+      "rho_sr": 0.2,
+      "rho_vr": 0.0,
+      "mortality_age_x0": null
+     },
+     "mortality_params": null,
+     "bounds": {
+      "w_min": 0.0,
+      "w_max": 4.0,
+      "a_min": 0.0,
+      "a_max": 1.0,
+      "v_min": 0.005,
+      "v_max": 0.25,
+      "r_min": -0.02,
+      "r_max": 0.12,
+      "mu_min": 0.001,
+      "mu_max": 0.06
+     },
+     "dtype": "float64",
+     "use_depleted_dp": false,
+     "loaded_checkpoint_sha256": "d4f024728830bb561e8164d58f64f0883fac93aa6f32c1f5adff85a8759f9b05"
+    },
+    "completed_utc": "2026-12-30T17:13:57+00:00",
+    "runtime_device": {
+     "utc_timestamp": "2026-12-30T16:45:49+00:00",
+     "python": "3.13.5",
+     "platform": "Windows-11-10.0.26300-SP0",
+     "cpu_model": "Intel(R) Core(TM) i7-9700K CPU @ 3.60GHz (Intel64 Family 6 Model 158 Stepping 13, GenuineIntel)",
+     "logical_cores": 8,
+     "omp_threads": 4,
+     "torch": "2.11.0+cu128",
+     "cuda": "12.8",
+     "forward_laplacian_torch": "0.4.1",
+     "device": "cuda",
+     "gpu_name": "NVIDIA GeForce RTX 2080",
+     "gpu_total_mem_mib": 8191.6875,
+     "git_head": "d5f1a7abc13b29e1ce8f8cbdacbdb601a8e0c545",
+     "git_dirty": true,
+     "source_sha256": "408253c0c5506853cb8876622c8d03336309c87f251ed1adf3afb5f12058888d",
+     "argv": [
+      "--stages",
+      "dual_refine",
+      "--device",
+      "cuda"
+     ]
+    }
+   },
+   "runtime_device": {
+    "utc_timestamp": "2026-12-30T16:45:49+00:00",
+    "python": "3.13.5",
+    "platform": "Windows-11-10.0.26300-SP0",
+    "cpu_model": "Intel(R) Core(TM) i7-9700K CPU @ 3.60GHz (Intel64 Family 6 Model 158 Stepping 13, GenuineIntel)",
+    "logical_cores": 8,
+    "omp_threads": 4,
+    "torch": "2.11.0+cu128",
+    "cuda": "12.8",
+    "forward_laplacian_torch": "0.4.1",
+    "device": "cuda",
+    "gpu_name": "NVIDIA GeForce RTX 2080",
+    "gpu_total_mem_mib": 8191.6875,
+    "git_head": "d5f1a7abc13b29e1ce8f8cbdacbdb601a8e0c545",
+    "git_dirty": true,
+    "source_sha256": "408253c0c5506853cb8876622c8d03336309c87f251ed1adf3afb5f12058888d",
+    "argv": [
+     "--stages",
+     "dual_refine",
+     "--device",
+     "cuda"
+    ]
+   },
+   "runs": {
+    "51x21_g81_s24_n64_seed41004": {
+     "method_used": "ito",
+     "dim": 4,
+     "upper_bound": 1.026939680576556,
+     "std_err": 0.0002563401571603549,
+     "ci95_high": 1.0274421072845903,
+     "n_outer": 64,
+     "n_inner": 0,
+     "n_w": 51,
+     "n_a": 21,
+     "n_gamma": 81,
+     "substeps_per_year": 24,
+     "use_mixed_innovations": true,
+     "use_exact_terminal_hedge": true,
+     "nonfinite_greek_count": 0,
+     "use_residual_interp": false,
+     "elapsed_sec": 25.490429100000256,
+     "seed": 41004,
+     "outer_chunk": 16,
+     "val_batch_size": 32768,
+     "oom_retries": 0,
+     "memory": {
+      "peak_allocated_mib": 480.90576171875,
+      "peak_reserved_mib": 702.0
+     },
+     "job_config": {
+      "smoke": false,
+      "checkpoint_sha256": "d4f024728830bb561e8164d58f64f0883fac93aa6f32c1f5adff85a8759f9b05",
+      "grid": [
+       51,
+       21
+      ],
+      "n_gamma": 81,
+      "substeps": 24,
+      "n_outer": 64,
+      "seed": 41004,
+      "residual": false
+     },
+     "completed_utc": "2026-12-30T17:14:22+00:00",
+     "runtime_device": {
+      "utc_timestamp": "2026-12-30T16:45:49+00:00",
+      "python": "3.13.5",
+      "platform": "Windows-11-10.0.26300-SP0",
+      "cpu_model": "Intel(R) Core(TM) i7-9700K CPU @ 3.60GHz (Intel64 Family 6 Model 158 Stepping 13, GenuineIntel)",
+      "logical_cores": 8,
+      "omp_threads": 4,
+      "torch": "2.11.0+cu128",
+      "cuda": "12.8",
+      "forward_laplacian_torch": "0.4.1",
+      "device": "cuda",
+      "gpu_name": "NVIDIA GeForce RTX 2080",
+      "gpu_total_mem_mib": 8191.6875,
+      "git_head": "d5f1a7abc13b29e1ce8f8cbdacbdb601a8e0c545",
+      "git_dirty": true,
+      "source_sha256": "408253c0c5506853cb8876622c8d03336309c87f251ed1adf3afb5f12058888d",
+      "argv": [
+       "--stages",
+       "dual_refine",
+       "--device",
+       "cuda"
+      ]
+     }
+    },
+    "65x31_g81_s24_n64_seed41004": {
+     "method_used": "ito",
+     "dim": 4,
+     "upper_bound": 1.0266964175770457,
+     "std_err": 0.0002592932183535009,
+     "ci95_high": 1.0272046322850186,
+     "n_outer": 64,
+     "n_inner": 0,
+     "n_w": 65,
+     "n_a": 31,
+     "n_gamma": 81,
+     "substeps_per_year": 24,
+     "use_mixed_innovations": true,
+     "use_exact_terminal_hedge": true,
+     "nonfinite_greek_count": 0,
+     "use_residual_interp": false,
+     "elapsed_sec": 38.79372939999848,
+     "seed": 41004,
+     "outer_chunk": 16,
+     "val_batch_size": 32768,
+     "oom_retries": 0,
+     "memory": {
+      "peak_allocated_mib": 894.86083984375,
+      "peak_reserved_mib": 1334.0
+     },
+     "job_config": {
+      "smoke": false,
+      "checkpoint_sha256": "d4f024728830bb561e8164d58f64f0883fac93aa6f32c1f5adff85a8759f9b05",
+      "grid": [
+       65,
+       31
+      ],
+      "n_gamma": 81,
+      "substeps": 24,
+      "n_outer": 64,
+      "seed": 41004,
+      "residual": false
+     },
+     "completed_utc": "2026-12-30T17:15:01+00:00",
+     "runtime_device": {
+      "utc_timestamp": "2026-12-30T16:45:49+00:00",
+      "python": "3.13.5",
+      "platform": "Windows-11-10.0.26300-SP0",
+      "cpu_model": "Intel(R) Core(TM) i7-9700K CPU @ 3.60GHz (Intel64 Family 6 Model 158 Stepping 13, GenuineIntel)",
+      "logical_cores": 8,
+      "omp_threads": 4,
+      "torch": "2.11.0+cu128",
+      "cuda": "12.8",
+      "forward_laplacian_torch": "0.4.1",
+      "device": "cuda",
+      "gpu_name": "NVIDIA GeForce RTX 2080",
+      "gpu_total_mem_mib": 8191.6875,
+      "git_head": "d5f1a7abc13b29e1ce8f8cbdacbdb601a8e0c545",
+      "git_dirty": true,
+      "source_sha256": "408253c0c5506853cb8876622c8d03336309c87f251ed1adf3afb5f12058888d",
+      "argv": [
+       "--stages",
+       "dual_refine",
+       "--device",
+       "cuda"
+      ]
+     }
+    },
+    "101x51_g81_s24_n64_seed41004": {
+     "method_used": "ito",
+     "dim": 4,
+     "upper_bound": 1.0266051296005134,
+     "std_err": 0.00027405417886190237,
+     "ci95_high": 1.0271422757910829,
+     "n_outer": 64,
+     "n_inner": 0,
+     "n_w": 101,
+     "n_a": 51,
+     "n_gamma": 81,
+     "substeps_per_year": 24,
+     "use_mixed_innovations": true,
+     "use_exact_terminal_hedge": true,
+     "nonfinite_greek_count": 0,
+     "use_residual_interp": false,
+     "elapsed_sec": 115.28380110000035,
+     "seed": 41004,
+     "outer_chunk": 8,
+     "val_batch_size": 32768,
+     "oom_retries": 0,
+     "memory": {
+      "peak_allocated_mib": 940.12109375,
+      "peak_reserved_mib": 1372.0
+     },
+     "job_config": {
+      "smoke": false,
+      "checkpoint_sha256": "d4f024728830bb561e8164d58f64f0883fac93aa6f32c1f5adff85a8759f9b05",
+      "grid": [
+       101,
+       51
+      ],
+      "n_gamma": 81,
+      "substeps": 24,
+      "n_outer": 64,
+      "seed": 41004,
+      "residual": false
+     },
+     "completed_utc": "2026-12-30T17:16:57+00:00",
+     "runtime_device": {
+      "utc_timestamp": "2026-12-30T16:45:49+00:00",
+      "python": "3.13.5",
+      "platform": "Windows-11-10.0.26300-SP0",
+      "cpu_model": "Intel(R) Core(TM) i7-9700K CPU @ 3.60GHz (Intel64 Family 6 Model 158 Stepping 13, GenuineIntel)",
+      "logical_cores": 8,
+      "omp_threads": 4,
+      "torch": "2.11.0+cu128",
+      "cuda": "12.8",
+      "forward_laplacian_torch": "0.4.1",
+      "device": "cuda",
+      "gpu_name": "NVIDIA GeForce RTX 2080",
+      "gpu_total_mem_mib": 8191.6875,
+      "git_head": "d5f1a7abc13b29e1ce8f8cbdacbdb601a8e0c545",
+      "git_dirty": true,
+      "source_sha256": "408253c0c5506853cb8876622c8d03336309c87f251ed1adf3afb5f12058888d",
+      "argv": [
+       "--stages",
+       "dual_refine",
+       "--device",
+       "cuda"
+      ]
+     }
+    },
+    "161x81_g81_s24_n64_seed41004": {
+     "method_used": "ito",
+     "dim": 4,
+     "upper_bound": 1.0265884486043806,
+     "std_err": 0.0002831701201676058,
+     "ci95_high": 1.0271434620399091,
+     "n_outer": 64,
+     "n_inner": 0,
+     "n_w": 161,
+     "n_a": 81,
+     "n_gamma": 81,
+     "substeps_per_year": 24,
+     "use_mixed_innovations": true,
+     "use_exact_terminal_hedge": true,
+     "nonfinite_greek_count": 0,
+     "use_residual_interp": false,
+     "elapsed_sec": 246.11038019999978,
+     "seed": 41004,
+     "outer_chunk": 4,
+     "val_batch_size": 32768,
+     "oom_retries": 0,
+     "memory": {
+      "peak_allocated_mib": 1005.87744140625,
+      "peak_reserved_mib": 1474.0
+     },
+     "job_config": {
+      "smoke": false,
+      "checkpoint_sha256": "d4f024728830bb561e8164d58f64f0883fac93aa6f32c1f5adff85a8759f9b05",
+      "grid": [
+       161,
+       81
+      ],
+      "n_gamma": 81,
+      "substeps": 24,
+      "n_outer": 64,
+      "seed": 41004,
+      "residual": false
+     },
+     "completed_utc": "2026-12-30T17:21:03+00:00",
+     "runtime_device": {
+      "utc_timestamp": "2026-12-30T16:45:49+00:00",
+      "python": "3.13.5",
+      "platform": "Windows-11-10.0.26300-SP0",
+      "cpu_model": "Intel(R) Core(TM) i7-9700K CPU @ 3.60GHz (Intel64 Family 6 Model 158 Stepping 13, GenuineIntel)",
+      "logical_cores": 8,
+      "omp_threads": 4,
+      "torch": "2.11.0+cu128",
+      "cuda": "12.8",
+      "forward_laplacian_torch": "0.4.1",
+      "device": "cuda",
+      "gpu_name": "NVIDIA GeForce RTX 2080",
+      "gpu_total_mem_mib": 8191.6875,
+      "git_head": "d5f1a7abc13b29e1ce8f8cbdacbdb601a8e0c545",
+      "git_dirty": true,
+      "source_sha256": "408253c0c5506853cb8876622c8d03336309c87f251ed1adf3afb5f12058888d",
+      "argv": [
+       "--stages",
+       "dual_refine",
+       "--device",
+       "cuda"
+      ]
+     }
+    },
+    "51x21_g41_s24_n64_seed41004": {
+     "method_used": "ito",
+     "dim": 4,
+     "upper_bound": 1.0268822722192619,
+     "std_err": 0.0002564865051171699,
+     "ci95_high": 1.0273849857692916,
+     "n_outer": 64,
+     "n_inner": 0,
+     "n_w": 51,
+     "n_a": 21,
+     "n_gamma": 41,
+     "substeps_per_year": 24,
+     "use_mixed_innovations": true,
+     "use_exact_terminal_hedge": true,
+     "nonfinite_greek_count": 0,
+     "use_residual_interp": false,
+     "elapsed_sec": 25.453806900000927,
+     "seed": 41004,
+     "outer_chunk": 16,
+     "val_batch_size": 32768,
+     "oom_retries": 0,
+     "memory": {
+      "peak_allocated_mib": 476.6181640625,
+      "peak_reserved_mib": 696.0
+     },
+     "job_config": {
+      "smoke": false,
+      "checkpoint_sha256": "d4f024728830bb561e8164d58f64f0883fac93aa6f32c1f5adff85a8759f9b05",
+      "grid": [
+       51,
+       21
+      ],
+      "n_gamma": 41,
+      "substeps": 24,
+      "n_outer": 64,
+      "seed": 41004,
+      "residual": false
+     },
+     "completed_utc": "2026-12-30T17:21:28+00:00",
+     "runtime_device": {
+      "utc_timestamp": "2026-12-30T16:45:49+00:00",
+      "python": "3.13.5",
+      "platform": "Windows-11-10.0.26300-SP0",
+      "cpu_model": "Intel(R) Core(TM) i7-9700K CPU @ 3.60GHz (Intel64 Family 6 Model 158 Stepping 13, GenuineIntel)",
+      "logical_cores": 8,
+      "omp_threads": 4,
+      "torch": "2.11.0+cu128",
+      "cuda": "12.8",
+      "forward_laplacian_torch": "0.4.1",
+      "device": "cuda",
+      "gpu_name": "NVIDIA GeForce RTX 2080",
+      "gpu_total_mem_mib": 8191.6875,
+      "git_head": "d5f1a7abc13b29e1ce8f8cbdacbdb601a8e0c545",
+      "git_dirty": true,
+      "source_sha256": "408253c0c5506853cb8876622c8d03336309c87f251ed1adf3afb5f12058888d",
+      "argv": [
+       "--stages",
+       "dual_refine",
+       "--device",
+       "cuda"
+      ]
+     }
+    },
+    "51x21_g81_s24_n64_seed41004_residual": {
+     "method_used": "ito",
+     "dim": 4,
+     "upper_bound": 1.0265999473621816,
+     "std_err": 0.00028078517414264754,
+     "ci95_high": 1.0271502863035011,
+     "n_outer": 64,
+     "n_inner": 0,
+     "n_w": 51,
+     "n_a": 21,
+     "n_gamma": 81,
+     "substeps_per_year": 24,
+     "use_mixed_innovations": true,
+     "use_exact_terminal_hedge": true,
+     "nonfinite_greek_count": 0,
+     "use_residual_interp": true,
+     "elapsed_sec": 25.520225400001436,
+     "seed": 41004,
+     "outer_chunk": 16,
+     "val_batch_size": 32768,
+     "oom_retries": 0,
+     "memory": {
+      "peak_allocated_mib": 481.576171875,
+      "peak_reserved_mib": 702.0
+     },
+     "job_config": {
+      "smoke": false,
+      "checkpoint_sha256": "d4f024728830bb561e8164d58f64f0883fac93aa6f32c1f5adff85a8759f9b05",
+      "grid": [
+       51,
+       21
+      ],
+      "n_gamma": 81,
+      "substeps": 24,
+      "n_outer": 64,
+      "seed": 41004,
+      "residual": true
+     },
+     "completed_utc": "2026-12-30T17:21:54+00:00",
+     "runtime_device": {
+      "utc_timestamp": "2026-12-30T16:45:49+00:00",
+      "python": "3.13.5",
+      "platform": "Windows-11-10.0.26300-SP0",
+      "cpu_model": "Intel(R) Core(TM) i7-9700K CPU @ 3.60GHz (Intel64 Family 6 Model 158 Stepping 13, GenuineIntel)",
+      "logical_cores": 8,
+      "omp_threads": 4,
+      "torch": "2.11.0+cu128",
+      "cuda": "12.8",
+      "forward_laplacian_torch": "0.4.1",
+      "device": "cuda",
+      "gpu_name": "NVIDIA GeForce RTX 2080",
+      "gpu_total_mem_mib": 8191.6875,
+      "git_head": "d5f1a7abc13b29e1ce8f8cbdacbdb601a8e0c545",
+      "git_dirty": true,
+      "source_sha256": "408253c0c5506853cb8876622c8d03336309c87f251ed1adf3afb5f12058888d",
+      "argv": [
+       "--stages",
+       "dual_refine",
+       "--device",
+       "cuda"
+      ]
+     }
+    },
+    "101x51_g41_s24_n64_seed41004": {
+     "method_used": "ito",
+     "dim": 4,
+     "upper_bound": 1.026556933385402,
+     "std_err": 0.00027471563476473603,
+     "ci95_high": 1.027095376029541,
+     "n_outer": 64,
+     "n_inner": 0,
+     "n_w": 101,
+     "n_a": 51,
+     "n_gamma": 41,
+     "substeps_per_year": 24,
+     "use_mixed_innovations": true,
+     "use_exact_terminal_hedge": true,
+     "nonfinite_greek_count": 0,
+     "use_residual_interp": false,
+     "elapsed_sec": 114.92047099999945,
+     "seed": 41004,
+     "outer_chunk": 8,
+     "val_batch_size": 32768,
+     "oom_retries": 0,
+     "memory": {
+      "peak_allocated_mib": 917.5869140625,
+      "peak_reserved_mib": 1378.0
+     },
+     "job_config": {
+      "smoke": false,
+      "checkpoint_sha256": "d4f024728830bb561e8164d58f64f0883fac93aa6f32c1f5adff85a8759f9b05",
+      "grid": [
+       101,
+       51
+      ],
+      "n_gamma": 41,
+      "substeps": 24,
+      "n_outer": 64,
+      "seed": 41004,
+      "residual": false
+     },
+     "completed_utc": "2026-12-30T17:23:49+00:00",
+     "runtime_device": {
+      "utc_timestamp": "2026-12-30T16:45:49+00:00",
+      "python": "3.13.5",
+      "platform": "Windows-11-10.0.26300-SP0",
+      "cpu_model": "Intel(R) Core(TM) i7-9700K CPU @ 3.60GHz (Intel64 Family 6 Model 158 Stepping 13, GenuineIntel)",
+      "logical_cores": 8,
+      "omp_threads": 4,
+      "torch": "2.11.0+cu128",
+      "cuda": "12.8",
+      "forward_laplacian_torch": "0.4.1",
+      "device": "cuda",
+      "gpu_name": "NVIDIA GeForce RTX 2080",
+      "gpu_total_mem_mib": 8191.6875,
+      "git_head": "d5f1a7abc13b29e1ce8f8cbdacbdb601a8e0c545",
+      "git_dirty": true,
+      "source_sha256": "408253c0c5506853cb8876622c8d03336309c87f251ed1adf3afb5f12058888d",
+      "argv": [
+       "--stages",
+       "dual_refine",
+       "--device",
+       "cuda"
+      ]
+     }
+    },
+    "101x51_g81_s24_n64_seed41004_residual": {
+     "method_used": "ito",
+     "dim": 4,
+     "upper_bound": 1.0265841307850971,
+     "std_err": 0.00027527382167771435,
+     "ci95_high": 1.0271236674755855,
+     "n_outer": 64,
+     "n_inner": 0,
+     "n_w": 101,
+     "n_a": 51,
+     "n_gamma": 81,
+     "substeps_per_year": 24,
+     "use_mixed_innovations": true,
+     "use_exact_terminal_hedge": true,
+     "nonfinite_greek_count": 0,
+     "use_residual_interp": true,
+     "elapsed_sec": 115.25956210000004,
+     "seed": 41004,
+     "outer_chunk": 8,
+     "val_batch_size": 32768,
+     "oom_retries": 0,
+     "memory": {
+      "peak_allocated_mib": 943.06298828125,
+      "peak_reserved_mib": 1380.0
+     },
+     "job_config": {
+      "smoke": false,
+      "checkpoint_sha256": "d4f024728830bb561e8164d58f64f0883fac93aa6f32c1f5adff85a8759f9b05",
+      "grid": [
+       101,
+       51
+      ],
+      "n_gamma": 81,
+      "substeps": 24,
+      "n_outer": 64,
+      "seed": 41004,
+      "residual": true
+     },
+     "completed_utc": "2026-12-30T17:25:44+00:00",
+     "runtime_device": {
+      "utc_timestamp": "2026-12-30T16:45:49+00:00",
+      "python": "3.13.5",
+      "platform": "Windows-11-10.0.26300-SP0",
+      "cpu_model": "Intel(R) Core(TM) i7-9700K CPU @ 3.60GHz (Intel64 Family 6 Model 158 Stepping 13, GenuineIntel)",
+      "logical_cores": 8,
+      "omp_threads": 4,
+      "torch": "2.11.0+cu128",
+      "cuda": "12.8",
+      "forward_laplacian_torch": "0.4.1",
+      "device": "cuda",
+      "gpu_name": "NVIDIA GeForce RTX 2080",
+      "gpu_total_mem_mib": 8191.6875,
+      "git_head": "d5f1a7abc13b29e1ce8f8cbdacbdb601a8e0c545",
+      "git_dirty": true,
+      "source_sha256": "408253c0c5506853cb8876622c8d03336309c87f251ed1adf3afb5f12058888d",
+      "argv": [
+       "--stages",
+       "dual_refine",
+       "--device",
+       "cuda"
+      ]
+     }
+    },
+    "101x51_g81_s48_n64_seed42004": {
+     "method_used": "ito",
+     "dim": 4,
+     "upper_bound": 1.0268809160692964,
+     "std_err": 0.00016897711679859286,
+     "ci95_high": 1.0272121112182218,
+     "n_outer": 64,
+     "n_inner": 0,
+     "n_w": 101,
+     "n_a": 51,
+     "n_gamma": 81,
+     "substeps_per_year": 48,
+     "use_mixed_innovations": true,
+     "use_exact_terminal_hedge": true,
+     "nonfinite_greek_count": 0,
+     "use_residual_interp": false,
+     "elapsed_sec": 230.0999885000001,
+     "seed": 42004,
+     "outer_chunk": 8,
+     "val_batch_size": 32768,
+     "oom_retries": 0,
+     "memory": {
+      "peak_allocated_mib": 940.943359375,
+      "peak_reserved_mib": 1374.0
+     },
+     "job_config": {
+      "smoke": false,
+      "checkpoint_sha256": "d4f024728830bb561e8164d58f64f0883fac93aa6f32c1f5adff85a8759f9b05",
+      "grid": [
+       101,
+       51
+      ],
+      "n_gamma": 81,
+      "substeps": 48,
+      "n_outer": 64,
+      "seed": 42004,
+      "residual": false
+     },
+     "completed_utc": "2026-12-30T17:29:34+00:00",
+     "runtime_device": {
+      "utc_timestamp": "2026-12-30T16:45:49+00:00",
+      "python": "3.13.5",
+      "platform": "Windows-11-10.0.26300-SP0",
+      "cpu_model": "Intel(R) Core(TM) i7-9700K CPU @ 3.60GHz (Intel64 Family 6 Model 158 Stepping 13, GenuineIntel)",
+      "logical_cores": 8,
+      "omp_threads": 4,
+      "torch": "2.11.0+cu128",
+      "cuda": "12.8",
+      "forward_laplacian_torch": "0.4.1",
+      "device": "cuda",
+      "gpu_name": "NVIDIA GeForce RTX 2080",
+      "gpu_total_mem_mib": 8191.6875,
+      "git_head": "d5f1a7abc13b29e1ce8f8cbdacbdb601a8e0c545",
+      "git_dirty": true,
+      "source_sha256": "408253c0c5506853cb8876622c8d03336309c87f251ed1adf3afb5f12058888d",
+      "argv": [
+       "--stages",
+       "dual_refine",
+       "--device",
+       "cuda"
+      ]
+     }
+    },
+    "161x81_g81_s24_n32_seed43004": {
+     "method_used": "ito",
+     "dim": 4,
+     "upper_bound": 1.0270237820048114,
+     "std_err": 0.0003536822861122931,
+     "ci95_high": 1.0277169992855915,
+     "n_outer": 32,
+     "n_inner": 0,
+     "n_w": 161,
+     "n_a": 81,
+     "n_gamma": 81,
+     "substeps_per_year": 24,
+     "use_mixed_innovations": true,
+     "use_exact_terminal_hedge": true,
+     "nonfinite_greek_count": 0,
+     "use_residual_interp": false,
+     "elapsed_sec": 123.28265780000038,
+     "seed": 43004,
+     "outer_chunk": 4,
+     "val_batch_size": 32768,
+     "oom_retries": 0,
+     "memory": {
+      "peak_allocated_mib": 1005.4453125,
+      "peak_reserved_mib": 1474.0
+     },
+     "job_config": {
+      "smoke": false,
+      "checkpoint_sha256": "d4f024728830bb561e8164d58f64f0883fac93aa6f32c1f5adff85a8759f9b05",
+      "grid": [
+       161,
+       81
+      ],
+      "n_gamma": 81,
+      "substeps": 24,
+      "n_outer": 32,
+      "seed": 43004,
+      "residual": false
+     },
+     "completed_utc": "2026-12-30T17:31:38+00:00",
+     "runtime_device": {
+      "utc_timestamp": "2026-12-30T16:45:49+00:00",
+      "python": "3.13.5",
+      "platform": "Windows-11-10.0.26300-SP0",
+      "cpu_model": "Intel(R) Core(TM) i7-9700K CPU @ 3.60GHz (Intel64 Family 6 Model 158 Stepping 13, GenuineIntel)",
+      "logical_cores": 8,
+      "omp_threads": 4,
+      "torch": "2.11.0+cu128",
+      "cuda": "12.8",
+      "forward_laplacian_torch": "0.4.1",
+      "device": "cuda",
+      "gpu_name": "NVIDIA GeForce RTX 2080",
+      "gpu_total_mem_mib": 8191.6875,
+      "git_head": "d5f1a7abc13b29e1ce8f8cbdacbdb601a8e0c545",
+      "git_dirty": true,
+      "source_sha256": "408253c0c5506853cb8876622c8d03336309c87f251ed1adf3afb5f12058888d",
+      "argv": [
+       "--stages",
+       "dual_refine",
+       "--device",
+       "cuda"
+      ]
+     }
+    },
+    "201x101_g81_s24_n32_seed43004": {
+     "method_used": "ito",
+     "dim": 4,
+     "upper_bound": 1.0270224373703956,
+     "std_err": 0.00035815353417435725,
+     "ci95_high": 1.0277244182973773,
+     "n_outer": 32,
+     "n_inner": 0,
+     "n_w": 201,
+     "n_a": 101,
+     "n_gamma": 81,
+     "substeps_per_year": 24,
+     "use_mixed_innovations": true,
+     "use_exact_terminal_hedge": true,
+     "nonfinite_greek_count": 0,
+     "use_residual_interp": false,
+     "elapsed_sec": 230.88023299999986,
+     "seed": 43004,
+     "outer_chunk": 2,
+     "val_batch_size": 32768,
+     "oom_retries": 0,
+     "memory": {
+      "peak_allocated_mib": 1059.4736328125,
+      "peak_reserved_mib": 1582.0
+     },
+     "job_config": {
+      "smoke": false,
+      "checkpoint_sha256": "d4f024728830bb561e8164d58f64f0883fac93aa6f32c1f5adff85a8759f9b05",
+      "grid": [
+       201,
+       101
+      ],
+      "n_gamma": 81,
+      "substeps": 24,
+      "n_outer": 32,
+      "seed": 43004,
+      "residual": false
+     },
+     "completed_utc": "2026-12-30T17:35:29+00:00",
+     "runtime_device": {
+      "utc_timestamp": "2026-12-30T16:45:49+00:00",
+      "python": "3.13.5",
+      "platform": "Windows-11-10.0.26300-SP0",
+      "cpu_model": "Intel(R) Core(TM) i7-9700K CPU @ 3.60GHz (Intel64 Family 6 Model 158 Stepping 13, GenuineIntel)",
+      "logical_cores": 8,
+      "omp_threads": 4,
+      "torch": "2.11.0+cu128",
+      "cuda": "12.8",
+      "forward_laplacian_torch": "0.4.1",
+      "device": "cuda",
+      "gpu_name": "NVIDIA GeForce RTX 2080",
+      "gpu_total_mem_mib": 8191.6875,
+      "git_head": "d5f1a7abc13b29e1ce8f8cbdacbdb601a8e0c545",
+      "git_dirty": true,
+      "source_sha256": "408253c0c5506853cb8876622c8d03336309c87f251ed1adf3afb5f12058888d",
+      "argv": [
+       "--stages",
+       "dual_refine",
+       "--device",
+       "cuda"
+      ]
+     }
+    },
+    "161x81_g81_s24_n512_seed51004": {
+     "method_used": "ito",
+     "dim": 4,
+     "upper_bound": 1.0269014551350288,
+     "std_err": 9.075700959779486e-05,
+     "ci95_high": 1.0270793388738406,
+     "n_outer": 512,
+     "n_inner": 0,
+     "n_w": 161,
+     "n_a": 81,
+     "n_gamma": 81,
+     "substeps_per_year": 24,
+     "use_mixed_innovations": true,
+     "use_exact_terminal_hedge": true,
+     "nonfinite_greek_count": 0,
+     "use_residual_interp": false,
+     "elapsed_sec": 1966.9790458000007,
+     "seed": 51004,
+     "outer_chunk": 4,
+     "val_batch_size": 32768,
+     "oom_retries": 0,
+     "memory": {
+      "peak_allocated_mib": 1011.74072265625,
+      "peak_reserved_mib": 1478.0
+     },
+     "job_config": {
+      "smoke": false,
+      "checkpoint_sha256": "d4f024728830bb561e8164d58f64f0883fac93aa6f32c1f5adff85a8759f9b05",
+      "grid": [
+       161,
+       81
+      ],
+      "n_gamma": 81,
+      "substeps": 24,
+      "n_outer": 512,
+      "seed": 51004,
+      "residual": false
+     },
+     "completed_utc": "2026-12-30T18:09:01+00:00",
+     "runtime_device": {
+      "utc_timestamp": "2026-12-30T16:45:49+00:00",
+      "python": "3.13.5",
+      "platform": "Windows-11-10.0.26300-SP0",
+      "cpu_model": "Intel(R) Core(TM) i7-9700K CPU @ 3.60GHz (Intel64 Family 6 Model 158 Stepping 13, GenuineIntel)",
+      "logical_cores": 8,
+      "omp_threads": 4,
+      "torch": "2.11.0+cu128",
+      "cuda": "12.8",
+      "forward_laplacian_torch": "0.4.1",
+      "device": "cuda",
+      "gpu_name": "NVIDIA GeForce RTX 2080",
+      "gpu_total_mem_mib": 8191.6875,
+      "git_head": "d5f1a7abc13b29e1ce8f8cbdacbdb601a8e0c545",
+      "git_dirty": true,
+      "source_sha256": "408253c0c5506853cb8876622c8d03336309c87f251ed1adf3afb5f12058888d",
+      "argv": [
+       "--stages",
+       "dual_refine",
+       "--device",
+       "cuda"
+      ]
+     }
+    }
+   },
+   "grid_ladder": {
+    "runs": {
+     "51x21": {
+      "tag": "51x21_g81_s24_n64_seed41004",
+      "upper_bound": 1.026939680576556,
+      "std_err": 0.0002563401571603549,
+      "n_w": 51,
+      "n_a": 21,
+      "n_gamma": 81,
+      "substeps_per_year": 24,
+      "n_outer": 64,
+      "seed": 41004,
+      "use_residual_interp": false,
+      "elapsed_sec": 25.490429100000256,
+      "outer_chunk": 16,
+      "val_batch_size": 32768,
+      "memory": {
+       "peak_allocated_mib": 480.90576171875,
+       "peak_reserved_mib": 702.0
+      }
+     },
+     "65x31": {
+      "tag": "65x31_g81_s24_n64_seed41004",
+      "upper_bound": 1.0266964175770457,
+      "std_err": 0.0002592932183535009,
+      "n_w": 65,
+      "n_a": 31,
+      "n_gamma": 81,
+      "substeps_per_year": 24,
+      "n_outer": 64,
+      "seed": 41004,
+      "use_residual_interp": false,
+      "elapsed_sec": 38.79372939999848,
+      "outer_chunk": 16,
+      "val_batch_size": 32768,
+      "memory": {
+       "peak_allocated_mib": 894.86083984375,
+       "peak_reserved_mib": 1334.0
+      }
+     },
+     "101x51": {
+      "tag": "101x51_g81_s24_n64_seed41004",
+      "upper_bound": 1.0266051296005134,
+      "std_err": 0.00027405417886190237,
+      "n_w": 101,
+      "n_a": 51,
+      "n_gamma": 81,
+      "substeps_per_year": 24,
+      "n_outer": 64,
+      "seed": 41004,
+      "use_residual_interp": false,
+      "elapsed_sec": 115.28380110000035,
+      "outer_chunk": 8,
+      "val_batch_size": 32768,
+      "memory": {
+       "peak_allocated_mib": 940.12109375,
+       "peak_reserved_mib": 1372.0
+      }
+     },
+     "161x81": {
+      "tag": "161x81_g81_s24_n64_seed41004",
+      "upper_bound": 1.0265884486043806,
+      "std_err": 0.0002831701201676058,
+      "n_w": 161,
+      "n_a": 81,
+      "n_gamma": 81,
+      "substeps_per_year": 24,
+      "n_outer": 64,
+      "seed": 41004,
+      "use_residual_interp": false,
+      "elapsed_sec": 246.11038019999978,
+      "outer_chunk": 4,
+      "val_batch_size": 32768,
+      "memory": {
+       "peak_allocated_mib": 1005.87744140625,
+       "peak_reserved_mib": 1474.0
+      }
+     }
+    },
+    "paired_diffs": {
+     "65x31_minus_51x21": {
+      "mean_diff_bps": -2.4326299951041293,
+      "se_diff_bps": 0.429270197756834,
+      "n_units": 32,
+      "abs_diff_plus_1p96_se_bps": 3.273999582707524
+     },
+     "101x51_minus_65x31": {
+      "mean_diff_bps": -0.912879765323886,
+      "se_diff_bps": 0.38827914762167687,
+      "n_units": 32,
+      "abs_diff_plus_1p96_se_bps": 1.6739068946623727
+     },
+     "161x81_minus_101x51": {
+      "mean_diff_bps": -0.16680996132653614,
+      "se_diff_bps": 0.2366288564676672,
+      "n_units": 32,
+      "abs_diff_plus_1p96_se_bps": 0.6306025200031639
+     },
+     "161x81_minus_51x21": {
+      "mean_diff_bps": -3.512319721754552,
+      "se_diff_bps": 0.7773554638444653,
+      "n_units": 32,
+      "abs_diff_plus_1p96_se_bps": 5.035936430889704
+     }
+    }
+   },
+   "action_and_interpolation": {
+    "51x21": {
+     "runs": {
+      "g81": {
+       "tag": "51x21_g81_s24_n64_seed41004",
+       "upper_bound": 1.026939680576556,
+       "std_err": 0.0002563401571603549,
+       "n_w": 51,
+       "n_a": 21,
+       "n_gamma": 81,
+       "substeps_per_year": 24,
+       "n_outer": 64,
+       "seed": 41004,
+       "use_residual_interp": false,
+       "elapsed_sec": 25.490429100000256,
+       "outer_chunk": 16,
+       "val_batch_size": 32768,
+       "memory": {
+        "peak_allocated_mib": 480.90576171875,
+        "peak_reserved_mib": 702.0
+       }
+      },
+      "g41": {
+       "tag": "51x21_g41_s24_n64_seed41004",
+       "upper_bound": 1.0268822722192619,
+       "std_err": 0.0002564865051171699,
+       "n_w": 51,
+       "n_a": 21,
+       "n_gamma": 41,
+       "substeps_per_year": 24,
+       "n_outer": 64,
+       "seed": 41004,
+       "use_residual_interp": false,
+       "elapsed_sec": 25.453806900000927,
+       "outer_chunk": 16,
+       "val_batch_size": 32768,
+       "memory": {
+        "peak_allocated_mib": 476.6181640625,
+        "peak_reserved_mib": 696.0
+       }
+      },
+      "g81_residual": {
+       "tag": "51x21_g81_s24_n64_seed41004_residual",
+       "upper_bound": 1.0265999473621816,
+       "std_err": 0.00028078517414264754,
+       "n_w": 51,
+       "n_a": 21,
+       "n_gamma": 81,
+       "substeps_per_year": 24,
+       "n_outer": 64,
+       "seed": 41004,
+       "use_residual_interp": true,
+       "elapsed_sec": 25.520225400001436,
+       "outer_chunk": 16,
+       "val_batch_size": 32768,
+       "memory": {
+        "peak_allocated_mib": 481.576171875,
+        "peak_reserved_mib": 702.0
+       }
+      }
+     },
+     "paired_diffs": {
+      "g81_minus_g41": {
+       "mean_diff_bps": 0.5740835729434179,
+       "se_diff_bps": 0.05672025738500515,
+       "n_units": 32,
+       "abs_diff_plus_1p96_se_bps": 0.685255277418028
+      },
+      "residual_minus_direct": {
+       "mean_diff_bps": -3.3973321437433603,
+       "se_diff_bps": 0.5575686041016427,
+       "n_units": 32,
+       "abs_diff_plus_1p96_se_bps": 4.49016660778258
+      }
+     }
+    },
+    "101x51": {
+     "runs": {
+      "g81": {
+       "tag": "101x51_g81_s24_n64_seed41004",
+       "upper_bound": 1.0266051296005134,
+       "std_err": 0.00027405417886190237,
+       "n_w": 101,
+       "n_a": 51,
+       "n_gamma": 81,
+       "substeps_per_year": 24,
+       "n_outer": 64,
+       "seed": 41004,
+       "use_residual_interp": false,
+       "elapsed_sec": 115.28380110000035,
+       "outer_chunk": 8,
+       "val_batch_size": 32768,
+       "memory": {
+        "peak_allocated_mib": 940.12109375,
+        "peak_reserved_mib": 1372.0
+       }
+      },
+      "g41": {
+       "tag": "101x51_g41_s24_n64_seed41004",
+       "upper_bound": 1.026556933385402,
+       "std_err": 0.00027471563476473603,
+       "n_w": 101,
+       "n_a": 51,
+       "n_gamma": 41,
+       "substeps_per_year": 24,
+       "n_outer": 64,
+       "seed": 41004,
+       "use_residual_interp": false,
+       "elapsed_sec": 114.92047099999945,
+       "outer_chunk": 8,
+       "val_batch_size": 32768,
+       "memory": {
+        "peak_allocated_mib": 917.5869140625,
+        "peak_reserved_mib": 1378.0
+       }
+      },
+      "g81_residual": {
+       "tag": "101x51_g81_s24_n64_seed41004_residual",
+       "upper_bound": 1.0265841307850971,
+       "std_err": 0.00027527382167771435,
+       "n_w": 101,
+       "n_a": 51,
+       "n_gamma": 81,
+       "substeps_per_year": 24,
+       "n_outer": 64,
+       "seed": 41004,
+       "use_residual_interp": true,
+       "elapsed_sec": 115.25956210000004,
+       "outer_chunk": 8,
+       "val_batch_size": 32768,
+       "memory": {
+        "peak_allocated_mib": 943.06298828125,
+        "peak_reserved_mib": 1380.0
+       }
+      }
+     },
+     "paired_diffs": {
+      "g81_minus_g41": {
+       "mean_diff_bps": 0.48196215111328405,
+       "se_diff_bps": 0.05200590692099974,
+       "n_units": 32,
+       "abs_diff_plus_1p96_se_bps": 0.5838937286784436
+      },
+      "residual_minus_direct": {
+       "mean_diff_bps": -0.20998815416031075,
+       "se_diff_bps": 0.04596702004021167,
+       "n_units": 32,
+       "abs_diff_plus_1p96_se_bps": 0.30008351343912565
+      }
+     }
+    }
+   },
+   "substep_comparison": {
+    "runs": {
+     "s24": {
+      "tag": "101x51_g81_s24_n64_seed41004",
+      "upper_bound": 1.0266051296005134,
+      "std_err": 0.00027405417886190237,
+      "n_w": 101,
+      "n_a": 51,
+      "n_gamma": 81,
+      "substeps_per_year": 24,
+      "n_outer": 64,
+      "seed": 41004,
+      "use_residual_interp": false,
+      "elapsed_sec": 115.28380110000035,
+      "outer_chunk": 8,
+      "val_batch_size": 32768,
+      "memory": {
+       "peak_allocated_mib": 940.12109375,
+       "peak_reserved_mib": 1372.0
+      }
+     },
+     "s48": {
+      "tag": "101x51_g81_s48_n64_seed42004",
+      "upper_bound": 1.0268809160692964,
+      "std_err": 0.00016897711679859286,
+      "n_w": 101,
+      "n_a": 51,
+      "n_gamma": 81,
+      "substeps_per_year": 48,
+      "n_outer": 64,
+      "seed": 42004,
+      "use_residual_interp": false,
+      "elapsed_sec": 230.0999885000001,
+      "outer_chunk": 8,
+      "val_batch_size": 32768,
+      "memory": {
+       "peak_allocated_mib": 940.943359375,
+       "peak_reserved_mib": 1374.0
+      }
+     }
+    },
+    "difference": "s48 minus s24",
+    "mean_diff_bps": 2.757864687830125,
+    "unpaired_se_diff_bps": 3.2196111403900454
+   },
+   "finest_grid_check": {
+    "runs": {
+     "161x81": {
+      "tag": "161x81_g81_s24_n32_seed43004",
+      "upper_bound": 1.0270237820048114,
+      "std_err": 0.0003536822861122931,
+      "n_w": 161,
+      "n_a": 81,
+      "n_gamma": 81,
+      "substeps_per_year": 24,
+      "n_outer": 32,
+      "seed": 43004,
+      "use_residual_interp": false,
+      "elapsed_sec": 123.28265780000038,
+      "outer_chunk": 4,
+      "val_batch_size": 32768,
+      "memory": {
+       "peak_allocated_mib": 1005.4453125,
+       "peak_reserved_mib": 1474.0
+      }
+     },
+     "201x101": {
+      "tag": "201x101_g81_s24_n32_seed43004",
+      "upper_bound": 1.0270224373703956,
+      "std_err": 0.00035815353417435725,
+      "n_w": 201,
+      "n_a": 101,
+      "n_gamma": 81,
+      "substeps_per_year": 24,
+      "n_outer": 32,
+      "seed": 43004,
+      "use_residual_interp": false,
+      "elapsed_sec": 230.88023299999986,
+      "outer_chunk": 2,
+      "val_batch_size": 32768,
+      "memory": {
+       "peak_allocated_mib": 1059.4736328125,
+       "peak_reserved_mib": 1582.0
+      }
+     }
+    },
+    "paired_diffs": {
+     "201x101_minus_161x81": {
+      "mean_diff_bps": -0.013446344156800571,
+      "se_diff_bps": 0.09404248849404431,
+      "n_units": 16,
+      "abs_diff_plus_1p96_se_bps": 0.19776962160512743
+     }
+    }
+   },
+   "selected_grid": [
+    161,
+    81
+   ],
+   "escalated": true,
+   "escalation_reason": "|161x81 - 101x51| + 1.96 SE = 0.631 bps, limit 0.5 bps: escalated",
+   "b_grid_check": {
+    "tolerance_bps": 0.5,
+    "default_grid": [
+     101,
+     51
+    ],
+    "default_grid_passed": false,
+    "fine_minus_default": {
+     "mean_diff_bps": -0.16680996132653614,
+     "se_diff_bps": 0.2366288564676672,
+     "n_units": 32,
+     "abs_diff_plus_1p96_se_bps": 0.6306025200031639
+    },
+    "finest_minus_fine": {
+     "mean_diff_bps": -0.013446344156800571,
+     "se_diff_bps": 0.09404248849404431,
+     "n_units": 16,
+     "abs_diff_plus_1p96_se_bps": 0.19776962160512743
+    },
+    "fine_grid_passed": true
+   },
+   "final_lower_bound": {
+    "raw_price": 1.0261324047541618,
+    "raw_std_err": 0.00036818488726339565,
+    "cv_beta": [
+     [
+      0.5077263753399096,
+      0.7348446421978564
+     ],
+     [
+      0.5085777377085444,
+      0.7351462266838641
+     ]
+    ],
+    "cv_mean": [
+     -0.0005468903353824958,
+     -0.00021991542807958428
+    ],
+    "cv_std_err": [
+     0.00042873171911907333,
+     0.00021008087620370095
+    ],
+    "variance_reduction_factor": 13.026624429491195,
+    "price": 1.0265717398196352,
+    "std_err": 0.00010201170636418674,
+    "regime_fractions": {
+     "hold": 0.4208190740740741,
+     "guaranteed": 0.5122853703703704,
+     "excess": 0.06689555555555556,
+     "surrender": 0.0
+    },
+    "n_paths": 600000,
+    "elapsed_sec": 45.34814809999989,
+    "seed": 61004,
+    "memory": {
+     "peak_allocated_mib": 783.552734375,
+     "peak_reserved_mib": 1022.0
+    },
+    "pinn_minus_oos_bps": -1.6841747340556878,
+    "wall_sec": 45.394684300001245,
+    "job_config": {
+     "smoke": false,
+     "checkpoint_sha256": "d4f024728830bb561e8164d58f64f0883fac93aa6f32c1f5adff85a8759f9b05",
+     "n_paths": 600000,
+     "batch_size": 20000,
+     "substeps_per_year": 24,
+     "refine_steps": 6,
+     "control_variate": true,
+     "seed": 61004
+    },
+    "completed_utc": "2026-12-30T17:36:14+00:00",
+    "runtime_device": {
+     "utc_timestamp": "2026-12-30T16:45:49+00:00",
+     "python": "3.13.5",
+     "platform": "Windows-11-10.0.26300-SP0",
+     "cpu_model": "Intel(R) Core(TM) i7-9700K CPU @ 3.60GHz (Intel64 Family 6 Model 158 Stepping 13, GenuineIntel)",
+     "logical_cores": 8,
+     "omp_threads": 4,
+     "torch": "2.11.0+cu128",
+     "cuda": "12.8",
+     "forward_laplacian_torch": "0.4.1",
+     "device": "cuda",
+     "gpu_name": "NVIDIA GeForce RTX 2080",
+     "gpu_total_mem_mib": 8191.6875,
+     "git_head": "d5f1a7abc13b29e1ce8f8cbdacbdb601a8e0c545",
+     "git_dirty": true,
+     "source_sha256": "408253c0c5506853cb8876622c8d03336309c87f251ed1adf3afb5f12058888d",
+     "argv": [
+      "--stages",
+      "dual_refine",
+      "--device",
+      "cuda"
+     ]
+    }
+   },
+   "final_bracket": {
+    "lower_bound": 1.0265717398196352,
+    "lower_se": 0.00010201170636418674,
+    "upper_bound": 1.0269014551350288,
+    "upper_se": 9.075700959779486e-05,
+    "duality_gap_bps": 3.297153153936083,
+    "mean_gap_bps": 3.297153153936083,
+    "ci95_gap_bps": 7.075419986792841,
+    "gap_bps": 7.075419986792841,
+    "gap_se_bps": 1.365401883200228,
+    "midpoint": 1.0267365974773321,
+    "point_estimate": 1.0264033223462297,
+    "point_in_interval": true,
+    "ci95_interval": [
+     1.0263717968751613,
+     1.0270793388738406
+    ],
+    "point_in_ci95": true,
+    "selected_grid": [
+     161,
+     81
+    ],
+    "escalation_reason": "|161x81 - 101x51| + 1.96 SE = 0.631 bps, limit 0.5 bps: escalated",
+    "nonfinite_greek_count": 0,
+    "lower_n_paths": 600000,
+    "lower_seed": 61004,
+    "variance_reduction_factor": 13.026624429491195,
+    "upper_run": {
+     "tag": "161x81_g81_s24_n512_seed51004",
+     "upper_bound": 1.0269014551350288,
+     "std_err": 9.075700959779486e-05,
+     "n_w": 161,
+     "n_a": 81,
+     "n_gamma": 81,
+     "substeps_per_year": 24,
+     "n_outer": 512,
+     "seed": 51004,
+     "use_residual_interp": false,
+     "elapsed_sec": 1966.9790458000007,
+     "outer_chunk": 4,
+     "val_batch_size": 32768,
+     "memory": {
+      "peak_allocated_mib": 1011.74072265625,
+      "peak_reserved_mib": 1478.0
+     }
+    },
+    "checkpoint_sha256": "d4f024728830bb561e8164d58f64f0883fac93aa6f32c1f5adff85a8759f9b05",
+    "completed_utc": "2026-12-30T18:09:01+00:00",
+    "runtime_device": {
+     "utc_timestamp": "2026-12-30T16:45:49+00:00",
+     "python": "3.13.5",
+     "platform": "Windows-11-10.0.26300-SP0",
+     "cpu_model": "Intel(R) Core(TM) i7-9700K CPU @ 3.60GHz (Intel64 Family 6 Model 158 Stepping 13, GenuineIntel)",
+     "logical_cores": 8,
+     "omp_threads": 4,
+     "torch": "2.11.0+cu128",
+     "cuda": "12.8",
+     "forward_laplacian_torch": "0.4.1",
+     "device": "cuda",
+     "gpu_name": "NVIDIA GeForce RTX 2080",
+     "gpu_total_mem_mib": 8191.6875,
+     "git_head": "d5f1a7abc13b29e1ce8f8cbdacbdb601a8e0c545",
+     "git_dirty": true,
+     "source_sha256": "408253c0c5506853cb8876622c8d03336309c87f251ed1adf3afb5f12058888d",
+     "argv": [
+      "--stages",
+      "dual_refine",
+      "--device",
+      "cuda"
+     ]
+    }
+   }
+  },
+  "5d": {
+   "dim": 5,
+   "seed": 2026,
+   "config": {
+    "activation": "silu",
+    "n_bc": 256,
+    "w_term": 25.0,
+    "inception_fraction": 0.1,
+    "n_rad_passes": 2,
+    "refine_steps": 6,
+    "scaling": "identity",
+    "n_gamma": 41,
+    "use_rad": true,
+    "use_ntk_balance": false,
+    "geodesic": false,
+    "solver": "auto",
+    "log_every": 25,
+    "n_pde": 2560,
+    "n_term": 2560,
+    "reachable_fraction": 0.15,
+    "first_period_steps": 80,
+    "warm_period_steps": 50,
+    "arch": "shape_convex",
+    "hidden_dim": 40,
+    "num_layers": 2,
+    "w_no_arb": 0.0,
+    "net_kwargs": {
+     "n_strikes": 8,
+     "n_a_gates": 10
+    }
+   },
+   "pinn_price": 1.0240545784846369,
+   "checkpoint": "C:\\Users\\garde\\Desktop\\PinnSurance\\results\\checkpoints\\fl_pinn_5d.pt",
+   "checkpoint_sha256": "c21c877317ded65d439a6488c6f9aa0e67e723de3d5264fd92d54d28b34a4557",
+   "params_k": 6596,
+   "params_M": 2865,
+   "params_total": 62229,
+   "rows": 6144,
+   "solver_k": "woodbury",
+   "solver_M": "cholesky",
+   "steps": {
+    "1": 50,
+    "2": 50,
+    "3": 50,
+    "4": 50,
+    "5": 50,
+    "6": 50,
+    "7": 50,
+    "8": 50,
+    "9": 80,
+    "10": 80
+   },
+   "first_period_steps": 80,
+   "warm_period_steps": 50,
+   "mean_pde_rmse": 0.0020275449358329372,
+   "max_pde_rmse": 0.0027299632989281402,
+   "mean_term_rmse": 0.0004950091402155505,
+   "max_term_rmse": 0.0008364630184569833,
+   "train_elapsed_sec": 283.11221039999964,
+   "jacobian_fallbacks": 0,
+   "training": {
+    "source": "loaded",
+    "pinn_price": 1.0240545784846369,
+    "checkpoint": "C:\\Users\\garde\\Desktop\\PinnSurance\\results\\checkpoints\\fl_pinn_5d.pt",
+    "checkpoint_sha256": "c21c877317ded65d439a6488c6f9aa0e67e723de3d5264fd92d54d28b34a4557",
+    "params_k": 6596,
+    "params_M": 2865,
+    "params_total": 62229,
+    "rows": 6144,
+    "solver_k": "woodbury",
+    "solver_M": "cholesky",
+    "mean_pde_rmse": 0.0020275449358329372,
+    "max_pde_rmse": 0.0027299632989281402,
+    "mean_term_rmse": 0.0004950091402155505,
+    "max_term_rmse": 0.0008364630184569833,
+    "train_elapsed_sec": 283.11221039999964,
+    "first_period_steps": 80,
+    "warm_period_steps": 50,
+    "steps": {
+     "1": 50,
+     "2": 50,
+     "3": 50,
+     "4": 50,
+     "5": 50,
+     "6": 50,
+     "7": 50,
+     "8": 50,
+     "9": 80,
+     "10": 80
+    },
+    "jacobian": {
+     "1": "layerwise",
+     "2": "layerwise",
+     "3": "layerwise",
+     "4": "layerwise",
+     "5": "layerwise",
+     "6": "layerwise",
+     "7": "layerwise",
+     "8": "layerwise",
+     "9": "layerwise",
+     "10": "layerwise"
+    },
+    "jacobian_fallbacks": 0,
+    "periods": {
+     "1": {
+      "steps": 50,
+      "best_step": 35,
+      "pde_rmse": 0.0018067435569785511,
+      "term_rmse": 0.0006885188236520742,
+      "val_loss_initial": 0.0007152302452084709,
+      "val_loss_final": 1.5274619496338972e-05,
+      "elapsed_sec": 28.495908799999597,
+      "jacobian": "layerwise"
+     },
+     "2": {
+      "steps": 50,
+      "best_step": 15,
+      "pde_rmse": 0.002251813907963165,
+      "term_rmse": 0.0008364630184569833,
+      "val_loss_initial": 0.002655732673946964,
+      "val_loss_final": 2.126656659743673e-05,
+      "elapsed_sec": 27.114195699999982,
+      "jacobian": "layerwise"
+     },
+     "3": {
+      "steps": 50,
+      "best_step": 10,
+      "pde_rmse": 0.0016026711836934209,
+      "term_rmse": 0.0005187390044306713,
+      "val_loss_initial": 0.00048409261530425426,
+      "val_loss_final": 8.35257868924863e-06,
+      "elapsed_sec": 25.775680299999294,
+      "jacobian": "layerwise"
+     },
+     "4": {
+      "steps": 50,
+      "best_step": 10,
+      "pde_rmse": 0.0015138938573539997,
+      "term_rmse": 0.0005408311928212022,
+      "val_loss_initial": 0.000503594039750468,
+      "val_loss_final": 8.858638789827475e-06,
+      "elapsed_sec": 26.225275600000714,
+      "jacobian": "layerwise"
+     },
+     "5": {
+      "steps": 50,
+      "best_step": 5,
+      "pde_rmse": 0.0017124255275229943,
+      "term_rmse": 0.0005214571416094224,
+      "val_loss_initial": 0.0005865044404166452,
+      "val_loss_final": 8.563779192254643e-06,
+      "elapsed_sec": 25.30345480000051,
+      "jacobian": "layerwise"
+     },
+     "6": {
+      "steps": 50,
+      "best_step": 5,
+      "pde_rmse": 0.0019235226361891669,
+      "term_rmse": 0.0005030937404093018,
+      "val_loss_initial": 0.0007094030433585799,
+      "val_loss_final": 8.186853772212415e-06,
+      "elapsed_sec": 25.870701400000144,
+      "jacobian": "layerwise"
+     },
+     "7": {
+      "steps": 50,
+      "best_step": 5,
+      "pde_rmse": 0.0020925756921691355,
+      "term_rmse": 0.0005076132367061002,
+      "val_loss_initial": 0.0009868552265848343,
+      "val_loss_final": 8.199089052430622e-06,
+      "elapsed_sec": 25.48367030000054,
+      "jacobian": "layerwise"
+     },
+     "8": {
+      "steps": 50,
+      "best_step": 10,
+      "pde_rmse": 0.0019564478700931846,
+      "term_rmse": 0.00044285945430631553,
+      "val_loss_initial": 0.0016780969867526117,
+      "val_loss_final": 7.149089016163649e-06,
+      "elapsed_sec": 26.101956299999983,
+      "jacobian": "layerwise"
+     },
+     "9": {
+      "steps": 80,
+      "best_step": 15,
+      "pde_rmse": 0.0026853918274376155,
+      "term_rmse": 0.00039051578976343306,
+      "val_loss_initial": 0.04160279957960199,
+      "val_loss_final": 7.151809351311209e-06,
+      "elapsed_sec": 41.032401800000116,
+      "jacobian": "layerwise"
+     },
+     "10": {
+      "steps": 80,
+      "best_step": 48,
+      "pde_rmse": 0.0027299632989281402,
+      "term_rmse": 0.0,
+      "val_loss_initial": 5.749031049339766e-05,
+      "val_loss_final": 3.693063826404097e-06,
+      "elapsed_sec": 31.708599999999933,
+      "jacobian": "layerwise"
+     }
+    },
+    "note": "train_elapsed_sec is the stored time of the original training run, runtime_device describes this evaluation run",
+    "job_config": {
+     "smoke": false,
+     "dim": 5,
+     "seed": 2026,
+     "config": {
+      "activation": "silu",
+      "n_bc": 256,
+      "w_term": 25.0,
+      "inception_fraction": 0.1,
+      "n_rad_passes": 2,
+      "refine_steps": 6,
+      "scaling": "identity",
+      "n_gamma": 41,
+      "use_rad": true,
+      "use_ntk_balance": false,
+      "geodesic": false,
+      "solver": "auto",
+      "log_every": 25,
+      "n_pde": 2560,
+      "n_term": 2560,
+      "reachable_fraction": 0.15,
+      "first_period_steps": 80,
+      "warm_period_steps": 50,
+      "arch": "shape_convex",
+      "hidden_dim": 40,
+      "num_layers": 2,
+      "w_no_arb": 0.0,
+      "net_kwargs": {
+       "n_strikes": 8,
+       "n_a_gates": 10
+      }
+     },
+     "contract": {
+      "a0": 100.0,
+      "maturity": 10.0,
+      "n_periods": 10,
+      "guaranteed_rate": 0.1,
+      "fee_rate": 0.015,
+      "surrender_penalty": 0.1,
+      "w0": 1.0,
+      "a0_norm": 1.0
+     },
+     "market_params": {
+      "v0": 0.04,
+      "kappa_v": 2.0,
+      "theta_v": 0.04,
+      "xi": 0.3,
+      "r0": 0.03,
+      "kappa_r": 0.5,
+      "theta_r": 0.03,
+      "sigma_r": 0.015,
+      "rho_sv": -0.7,
+      "rho_sr": 0.2,
+      "rho_vr": 0.0,
+      "mortality_age_x0": null
+     },
+     "mortality_params": {
+      "age_x0": 65.0,
+      "mu0": 0.008,
+      "mu_bar0": 0.008,
+      "gompertz_b": 0.085,
+      "kappa_mu": 0.5,
+      "sigma_mu": 0.02
+     },
+     "bounds": {
+      "w_min": 0.0,
+      "w_max": 4.0,
+      "a_min": 0.0,
+      "a_max": 1.0,
+      "v_min": 0.005,
+      "v_max": 0.25,
+      "r_min": -0.02,
+      "r_max": 0.12,
+      "mu_min": 0.001,
+      "mu_max": 0.06
+     },
+     "dtype": "float64",
+     "use_depleted_dp": false,
+     "loaded_checkpoint_sha256": "c21c877317ded65d439a6488c6f9aa0e67e723de3d5264fd92d54d28b34a4557"
+    },
+    "completed_utc": "2026-12-30T18:09:01+00:00",
+    "runtime_device": {
+     "utc_timestamp": "2026-12-30T16:45:49+00:00",
+     "python": "3.13.5",
+     "platform": "Windows-11-10.0.26300-SP0",
+     "cpu_model": "Intel(R) Core(TM) i7-9700K CPU @ 3.60GHz (Intel64 Family 6 Model 158 Stepping 13, GenuineIntel)",
+     "logical_cores": 8,
+     "omp_threads": 4,
+     "torch": "2.11.0+cu128",
+     "cuda": "12.8",
+     "forward_laplacian_torch": "0.4.1",
+     "device": "cuda",
+     "gpu_name": "NVIDIA GeForce RTX 2080",
+     "gpu_total_mem_mib": 8191.6875,
+     "git_head": "d5f1a7abc13b29e1ce8f8cbdacbdb601a8e0c545",
+     "git_dirty": true,
+     "source_sha256": "408253c0c5506853cb8876622c8d03336309c87f251ed1adf3afb5f12058888d",
+     "argv": [
+      "--stages",
+      "dual_refine",
+      "--device",
+      "cuda"
+     ]
+    }
+   },
+   "runtime_device": {
+    "utc_timestamp": "2026-12-30T16:45:49+00:00",
+    "python": "3.13.5",
+    "platform": "Windows-11-10.0.26300-SP0",
+    "cpu_model": "Intel(R) Core(TM) i7-9700K CPU @ 3.60GHz (Intel64 Family 6 Model 158 Stepping 13, GenuineIntel)",
+    "logical_cores": 8,
+    "omp_threads": 4,
+    "torch": "2.11.0+cu128",
+    "cuda": "12.8",
+    "forward_laplacian_torch": "0.4.1",
+    "device": "cuda",
+    "gpu_name": "NVIDIA GeForce RTX 2080",
+    "gpu_total_mem_mib": 8191.6875,
+    "git_head": "d5f1a7abc13b29e1ce8f8cbdacbdb601a8e0c545",
+    "git_dirty": true,
+    "source_sha256": "408253c0c5506853cb8876622c8d03336309c87f251ed1adf3afb5f12058888d",
+    "argv": [
+     "--stages",
+     "dual_refine",
+     "--device",
+     "cuda"
+    ]
+   },
+   "runs": {
+    "51x21_g81_s24_n64_seed41005": {
+     "method_used": "ito",
+     "dim": 5,
+     "upper_bound": 1.0243322212004533,
+     "std_err": 0.00031507745123516905,
+     "ci95_high": 1.0249497730048742,
+     "n_outer": 64,
+     "n_inner": 0,
+     "n_w": 51,
+     "n_a": 21,
+     "n_gamma": 81,
+     "substeps_per_year": 24,
+     "use_mixed_innovations": true,
+     "use_exact_terminal_hedge": true,
+     "nonfinite_greek_count": 0,
+     "use_residual_interp": false,
+     "elapsed_sec": 36.60545810000076,
+     "seed": 41005,
+     "outer_chunk": 16,
+     "val_batch_size": 32768,
+     "oom_retries": 0,
+     "memory": {
+      "peak_allocated_mib": 554.54345703125,
+      "peak_reserved_mib": 796.0
+     },
+     "job_config": {
+      "smoke": false,
+      "checkpoint_sha256": "c21c877317ded65d439a6488c6f9aa0e67e723de3d5264fd92d54d28b34a4557",
+      "grid": [
+       51,
+       21
+      ],
+      "n_gamma": 81,
+      "substeps": 24,
+      "n_outer": 64,
+      "seed": 41005,
+      "residual": false
+     },
+     "completed_utc": "2026-12-30T18:09:38+00:00",
+     "runtime_device": {
+      "utc_timestamp": "2026-12-30T16:45:49+00:00",
+      "python": "3.13.5",
+      "platform": "Windows-11-10.0.26300-SP0",
+      "cpu_model": "Intel(R) Core(TM) i7-9700K CPU @ 3.60GHz (Intel64 Family 6 Model 158 Stepping 13, GenuineIntel)",
+      "logical_cores": 8,
+      "omp_threads": 4,
+      "torch": "2.11.0+cu128",
+      "cuda": "12.8",
+      "forward_laplacian_torch": "0.4.1",
+      "device": "cuda",
+      "gpu_name": "NVIDIA GeForce RTX 2080",
+      "gpu_total_mem_mib": 8191.6875,
+      "git_head": "d5f1a7abc13b29e1ce8f8cbdacbdb601a8e0c545",
+      "git_dirty": true,
+      "source_sha256": "408253c0c5506853cb8876622c8d03336309c87f251ed1adf3afb5f12058888d",
+      "argv": [
+       "--stages",
+       "dual_refine",
+       "--device",
+       "cuda"
+      ]
+     }
+    },
+    "65x31_g81_s24_n64_seed41005": {
+     "method_used": "ito",
+     "dim": 5,
+     "upper_bound": 1.0241555243494378,
+     "std_err": 0.00031722608270149186,
+     "ci95_high": 1.0247772874715326,
+     "n_outer": 64,
+     "n_inner": 0,
+     "n_w": 65,
+     "n_a": 31,
+     "n_gamma": 81,
+     "substeps_per_year": 24,
+     "use_mixed_innovations": true,
+     "use_exact_terminal_hedge": true,
+     "nonfinite_greek_count": 0,
+     "use_residual_interp": false,
+     "elapsed_sec": 53.17861979999907,
+     "seed": 41005,
+     "outer_chunk": 16,
+     "val_batch_size": 32768,
+     "oom_retries": 0,
+     "memory": {
+      "peak_allocated_mib": 1035.7802734375,
+      "peak_reserved_mib": 1466.0
+     },
+     "job_config": {
+      "smoke": false,
+      "checkpoint_sha256": "c21c877317ded65d439a6488c6f9aa0e67e723de3d5264fd92d54d28b34a4557",
+      "grid": [
+       65,
+       31
+      ],
+      "n_gamma": 81,
+      "substeps": 24,
+      "n_outer": 64,
+      "seed": 41005,
+      "residual": false
+     },
+     "completed_utc": "2026-12-30T18:10:31+00:00",
+     "runtime_device": {
+      "utc_timestamp": "2026-12-30T16:45:49+00:00",
+      "python": "3.13.5",
+      "platform": "Windows-11-10.0.26300-SP0",
+      "cpu_model": "Intel(R) Core(TM) i7-9700K CPU @ 3.60GHz (Intel64 Family 6 Model 158 Stepping 13, GenuineIntel)",
+      "logical_cores": 8,
+      "omp_threads": 4,
+      "torch": "2.11.0+cu128",
+      "cuda": "12.8",
+      "forward_laplacian_torch": "0.4.1",
+      "device": "cuda",
+      "gpu_name": "NVIDIA GeForce RTX 2080",
+      "gpu_total_mem_mib": 8191.6875,
+      "git_head": "d5f1a7abc13b29e1ce8f8cbdacbdb601a8e0c545",
+      "git_dirty": true,
+      "source_sha256": "408253c0c5506853cb8876622c8d03336309c87f251ed1adf3afb5f12058888d",
+      "argv": [
+       "--stages",
+       "dual_refine",
+       "--device",
+       "cuda"
+      ]
+     }
+    },
+    "101x51_g81_s24_n64_seed41005": {
+     "method_used": "ito",
+     "dim": 5,
+     "upper_bound": 1.0241081495409423,
+     "std_err": 0.00033163789203097027,
+     "ci95_high": 1.024758159809323,
+     "n_outer": 64,
+     "n_inner": 0,
+     "n_w": 101,
+     "n_a": 51,
+     "n_gamma": 81,
+     "substeps_per_year": 24,
+     "use_mixed_innovations": true,
+     "use_exact_terminal_hedge": true,
+     "nonfinite_greek_count": 0,
+     "use_residual_interp": false,
+     "elapsed_sec": 161.5305559999997,
+     "seed": 41005,
+     "outer_chunk": 8,
+     "val_batch_size": 32768,
+     "oom_retries": 0,
+     "memory": {
+      "peak_allocated_mib": 1078.7353515625,
+      "peak_reserved_mib": 1584.0
+     },
+     "job_config": {
+      "smoke": false,
+      "checkpoint_sha256": "c21c877317ded65d439a6488c6f9aa0e67e723de3d5264fd92d54d28b34a4557",
+      "grid": [
+       101,
+       51
+      ],
+      "n_gamma": 81,
+      "substeps": 24,
+      "n_outer": 64,
+      "seed": 41005,
+      "residual": false
+     },
+     "completed_utc": "2026-12-30T18:13:13+00:00",
+     "runtime_device": {
+      "utc_timestamp": "2026-12-30T16:45:49+00:00",
+      "python": "3.13.5",
+      "platform": "Windows-11-10.0.26300-SP0",
+      "cpu_model": "Intel(R) Core(TM) i7-9700K CPU @ 3.60GHz (Intel64 Family 6 Model 158 Stepping 13, GenuineIntel)",
+      "logical_cores": 8,
+      "omp_threads": 4,
+      "torch": "2.11.0+cu128",
+      "cuda": "12.8",
+      "forward_laplacian_torch": "0.4.1",
+      "device": "cuda",
+      "gpu_name": "NVIDIA GeForce RTX 2080",
+      "gpu_total_mem_mib": 8191.6875,
+      "git_head": "d5f1a7abc13b29e1ce8f8cbdacbdb601a8e0c545",
+      "git_dirty": true,
+      "source_sha256": "408253c0c5506853cb8876622c8d03336309c87f251ed1adf3afb5f12058888d",
+      "argv": [
+       "--stages",
+       "dual_refine",
+       "--device",
+       "cuda"
+      ]
+     }
+    },
+    "161x81_g81_s24_n64_seed41005": {
+     "method_used": "ito",
+     "dim": 5,
+     "upper_bound": 1.0241151536031143,
+     "std_err": 0.00033221903335027553,
+     "ci95_high": 1.0247663029084808,
+     "n_outer": 64,
+     "n_inner": 0,
+     "n_w": 161,
+     "n_a": 81,
+     "n_gamma": 81,
+     "substeps_per_year": 24,
+     "use_mixed_innovations": true,
+     "use_exact_terminal_hedge": true,
+     "nonfinite_greek_count": 0,
+     "use_residual_interp": false,
+     "elapsed_sec": 352.96650379999846,
+     "seed": 41005,
+     "outer_chunk": 4,
+     "val_batch_size": 32768,
+     "oom_retries": 0,
+     "memory": {
+      "peak_allocated_mib": 1143.84716796875,
+      "peak_reserved_mib": 1618.0
+     },
+     "job_config": {
+      "smoke": false,
+      "checkpoint_sha256": "c21c877317ded65d439a6488c6f9aa0e67e723de3d5264fd92d54d28b34a4557",
+      "grid": [
+       161,
+       81
+      ],
+      "n_gamma": 81,
+      "substeps": 24,
+      "n_outer": 64,
+      "seed": 41005,
+      "residual": false
+     },
+     "completed_utc": "2026-12-30T18:19:06+00:00",
+     "runtime_device": {
+      "utc_timestamp": "2026-12-30T16:45:49+00:00",
+      "python": "3.13.5",
+      "platform": "Windows-11-10.0.26300-SP0",
+      "cpu_model": "Intel(R) Core(TM) i7-9700K CPU @ 3.60GHz (Intel64 Family 6 Model 158 Stepping 13, GenuineIntel)",
+      "logical_cores": 8,
+      "omp_threads": 4,
+      "torch": "2.11.0+cu128",
+      "cuda": "12.8",
+      "forward_laplacian_torch": "0.4.1",
+      "device": "cuda",
+      "gpu_name": "NVIDIA GeForce RTX 2080",
+      "gpu_total_mem_mib": 8191.6875,
+      "git_head": "d5f1a7abc13b29e1ce8f8cbdacbdb601a8e0c545",
+      "git_dirty": true,
+      "source_sha256": "408253c0c5506853cb8876622c8d03336309c87f251ed1adf3afb5f12058888d",
+      "argv": [
+       "--stages",
+       "dual_refine",
+       "--device",
+       "cuda"
+      ]
+     }
+    },
+    "51x21_g41_s24_n64_seed41005": {
+     "method_used": "ito",
+     "dim": 5,
+     "upper_bound": 1.0242669902454005,
+     "std_err": 0.00031503636936843643,
+     "ci95_high": 1.0248844615293626,
+     "n_outer": 64,
+     "n_inner": 0,
+     "n_w": 51,
+     "n_a": 21,
+     "n_gamma": 41,
+     "substeps_per_year": 24,
+     "use_mixed_innovations": true,
+     "use_exact_terminal_hedge": true,
+     "nonfinite_greek_count": 0,
+     "use_residual_interp": false,
+     "elapsed_sec": 38.256385699998646,
+     "seed": 41005,
+     "outer_chunk": 16,
+     "val_batch_size": 32768,
+     "oom_retries": 0,
+     "memory": {
+      "peak_allocated_mib": 550.255859375,
+      "peak_reserved_mib": 792.0
+     },
+     "job_config": {
+      "smoke": false,
+      "checkpoint_sha256": "c21c877317ded65d439a6488c6f9aa0e67e723de3d5264fd92d54d28b34a4557",
+      "grid": [
+       51,
+       21
+      ],
+      "n_gamma": 41,
+      "substeps": 24,
+      "n_outer": 64,
+      "seed": 41005,
+      "residual": false
+     },
+     "completed_utc": "2026-12-30T18:19:44+00:00",
+     "runtime_device": {
+      "utc_timestamp": "2026-12-30T16:45:49+00:00",
+      "python": "3.13.5",
+      "platform": "Windows-11-10.0.26300-SP0",
+      "cpu_model": "Intel(R) Core(TM) i7-9700K CPU @ 3.60GHz (Intel64 Family 6 Model 158 Stepping 13, GenuineIntel)",
+      "logical_cores": 8,
+      "omp_threads": 4,
+      "torch": "2.11.0+cu128",
+      "cuda": "12.8",
+      "forward_laplacian_torch": "0.4.1",
+      "device": "cuda",
+      "gpu_name": "NVIDIA GeForce RTX 2080",
+      "gpu_total_mem_mib": 8191.6875,
+      "git_head": "d5f1a7abc13b29e1ce8f8cbdacbdb601a8e0c545",
+      "git_dirty": true,
+      "source_sha256": "408253c0c5506853cb8876622c8d03336309c87f251ed1adf3afb5f12058888d",
+      "argv": [
+       "--stages",
+       "dual_refine",
+       "--device",
+       "cuda"
+      ]
+     }
+    },
+    "51x21_g81_s24_n64_seed41005_residual": {
+     "method_used": "ito",
+     "dim": 5,
+     "upper_bound": 1.024095087265082,
+     "std_err": 0.00031859517490178844,
+     "ci95_high": 1.0247195338078896,
+     "n_outer": 64,
+     "n_inner": 0,
+     "n_w": 51,
+     "n_a": 21,
+     "n_gamma": 81,
+     "substeps_per_year": 24,
+     "use_mixed_innovations": true,
+     "use_exact_terminal_hedge": true,
+     "nonfinite_greek_count": 0,
+     "use_residual_interp": true,
+     "elapsed_sec": 38.177022099998794,
+     "seed": 41005,
+     "outer_chunk": 16,
+     "val_batch_size": 32768,
+     "oom_retries": 0,
+     "memory": {
+      "peak_allocated_mib": 555.2138671875,
+      "peak_reserved_mib": 802.0
+     },
+     "job_config": {
+      "smoke": false,
+      "checkpoint_sha256": "c21c877317ded65d439a6488c6f9aa0e67e723de3d5264fd92d54d28b34a4557",
+      "grid": [
+       51,
+       21
+      ],
+      "n_gamma": 81,
+      "substeps": 24,
+      "n_outer": 64,
+      "seed": 41005,
+      "residual": true
+     },
+     "completed_utc": "2026-12-30T18:20:22+00:00",
+     "runtime_device": {
+      "utc_timestamp": "2026-12-30T16:45:49+00:00",
+      "python": "3.13.5",
+      "platform": "Windows-11-10.0.26300-SP0",
+      "cpu_model": "Intel(R) Core(TM) i7-9700K CPU @ 3.60GHz (Intel64 Family 6 Model 158 Stepping 13, GenuineIntel)",
+      "logical_cores": 8,
+      "omp_threads": 4,
+      "torch": "2.11.0+cu128",
+      "cuda": "12.8",
+      "forward_laplacian_torch": "0.4.1",
+      "device": "cuda",
+      "gpu_name": "NVIDIA GeForce RTX 2080",
+      "gpu_total_mem_mib": 8191.6875,
+      "git_head": "d5f1a7abc13b29e1ce8f8cbdacbdb601a8e0c545",
+      "git_dirty": true,
+      "source_sha256": "408253c0c5506853cb8876622c8d03336309c87f251ed1adf3afb5f12058888d",
+      "argv": [
+       "--stages",
+       "dual_refine",
+       "--device",
+       "cuda"
+      ]
+     }
+    },
+    "101x51_g41_s24_n64_seed41005": {
+     "method_used": "ito",
+     "dim": 5,
+     "upper_bound": 1.0240706723795463,
+     "std_err": 0.00033186285617016595,
+     "ci95_high": 1.02472112357764,
+     "n_outer": 64,
+     "n_inner": 0,
+     "n_w": 101,
+     "n_a": 51,
+     "n_gamma": 41,
+     "substeps_per_year": 24,
+     "use_mixed_innovations": true,
+     "use_exact_terminal_hedge": true,
+     "nonfinite_greek_count": 0,
+     "use_residual_interp": false,
+     "elapsed_sec": 165.77246949999972,
+     "seed": 41005,
+     "outer_chunk": 8,
+     "val_batch_size": 32768,
+     "oom_retries": 0,
+     "memory": {
+      "peak_allocated_mib": 1056.232421875,
+      "peak_reserved_mib": 1574.0
+     },
+     "job_config": {
+      "smoke": false,
+      "checkpoint_sha256": "c21c877317ded65d439a6488c6f9aa0e67e723de3d5264fd92d54d28b34a4557",
+      "grid": [
+       101,
+       51
+      ],
+      "n_gamma": 41,
+      "substeps": 24,
+      "n_outer": 64,
+      "seed": 41005,
+      "residual": false
+     },
+     "completed_utc": "2026-12-30T18:23:08+00:00",
+     "runtime_device": {
+      "utc_timestamp": "2026-12-30T16:45:49+00:00",
+      "python": "3.13.5",
+      "platform": "Windows-11-10.0.26300-SP0",
+      "cpu_model": "Intel(R) Core(TM) i7-9700K CPU @ 3.60GHz (Intel64 Family 6 Model 158 Stepping 13, GenuineIntel)",
+      "logical_cores": 8,
+      "omp_threads": 4,
+      "torch": "2.11.0+cu128",
+      "cuda": "12.8",
+      "forward_laplacian_torch": "0.4.1",
+      "device": "cuda",
+      "gpu_name": "NVIDIA GeForce RTX 2080",
+      "gpu_total_mem_mib": 8191.6875,
+      "git_head": "d5f1a7abc13b29e1ce8f8cbdacbdb601a8e0c545",
+      "git_dirty": true,
+      "source_sha256": "408253c0c5506853cb8876622c8d03336309c87f251ed1adf3afb5f12058888d",
+      "argv": [
+       "--stages",
+       "dual_refine",
+       "--device",
+       "cuda"
+      ]
+     }
+    },
+    "101x51_g81_s24_n64_seed41005_residual": {
+     "method_used": "ito",
+     "dim": 5,
+     "upper_bound": 1.024106965737131,
+     "std_err": 0.0003317523297174008,
+     "ci95_high": 1.024757200303377,
+     "n_outer": 64,
+     "n_inner": 0,
+     "n_w": 101,
+     "n_a": 51,
+     "n_gamma": 81,
+     "substeps_per_year": 24,
+     "use_mixed_innovations": true,
+     "use_exact_terminal_hedge": true,
+     "nonfinite_greek_count": 0,
+     "use_residual_interp": true,
+     "elapsed_sec": 165.59134110000014,
+     "seed": 41005,
+     "outer_chunk": 8,
+     "val_batch_size": 32768,
+     "oom_retries": 0,
+     "memory": {
+      "peak_allocated_mib": 1082.70849609375,
+      "peak_reserved_mib": 1578.0
+     },
+     "job_config": {
+      "smoke": false,
+      "checkpoint_sha256": "c21c877317ded65d439a6488c6f9aa0e67e723de3d5264fd92d54d28b34a4557",
+      "grid": [
+       101,
+       51
+      ],
+      "n_gamma": 81,
+      "substeps": 24,
+      "n_outer": 64,
+      "seed": 41005,
+      "residual": true
+     },
+     "completed_utc": "2026-12-30T18:25:54+00:00",
+     "runtime_device": {
+      "utc_timestamp": "2026-12-30T16:45:49+00:00",
+      "python": "3.13.5",
+      "platform": "Windows-11-10.0.26300-SP0",
+      "cpu_model": "Intel(R) Core(TM) i7-9700K CPU @ 3.60GHz (Intel64 Family 6 Model 158 Stepping 13, GenuineIntel)",
+      "logical_cores": 8,
+      "omp_threads": 4,
+      "torch": "2.11.0+cu128",
+      "cuda": "12.8",
+      "forward_laplacian_torch": "0.4.1",
+      "device": "cuda",
+      "gpu_name": "NVIDIA GeForce RTX 2080",
+      "gpu_total_mem_mib": 8191.6875,
+      "git_head": "d5f1a7abc13b29e1ce8f8cbdacbdb601a8e0c545",
+      "git_dirty": true,
+      "source_sha256": "408253c0c5506853cb8876622c8d03336309c87f251ed1adf3afb5f12058888d",
+      "argv": [
+       "--stages",
+       "dual_refine",
+       "--device",
+       "cuda"
+      ]
+     }
+    },
+    "101x51_g81_s48_n64_seed42005": {
+     "method_used": "ito",
+     "dim": 5,
+     "upper_bound": 1.0243745446324182,
+     "std_err": 0.000235312982824307,
+     "ci95_high": 1.0248357580787537,
+     "n_outer": 64,
+     "n_inner": 0,
+     "n_w": 101,
+     "n_a": 51,
+     "n_gamma": 81,
+     "substeps_per_year": 48,
+     "use_mixed_innovations": true,
+     "use_exact_terminal_hedge": true,
+     "nonfinite_greek_count": 0,
+     "use_residual_interp": false,
+     "elapsed_sec": 325.3706177999993,
+     "seed": 42005,
+     "outer_chunk": 8,
+     "val_batch_size": 32768,
+     "oom_retries": 0,
+     "memory": {
+      "peak_allocated_mib": 1079.7919921875,
+      "peak_reserved_mib": 1584.0
+     },
+     "job_config": {
+      "smoke": false,
+      "checkpoint_sha256": "c21c877317ded65d439a6488c6f9aa0e67e723de3d5264fd92d54d28b34a4557",
+      "grid": [
+       101,
+       51
+      ],
+      "n_gamma": 81,
+      "substeps": 48,
+      "n_outer": 64,
+      "seed": 42005,
+      "residual": false
+     },
+     "completed_utc": "2026-12-30T18:31:19+00:00",
+     "runtime_device": {
+      "utc_timestamp": "2026-12-30T16:45:49+00:00",
+      "python": "3.13.5",
+      "platform": "Windows-11-10.0.26300-SP0",
+      "cpu_model": "Intel(R) Core(TM) i7-9700K CPU @ 3.60GHz (Intel64 Family 6 Model 158 Stepping 13, GenuineIntel)",
+      "logical_cores": 8,
+      "omp_threads": 4,
+      "torch": "2.11.0+cu128",
+      "cuda": "12.8",
+      "forward_laplacian_torch": "0.4.1",
+      "device": "cuda",
+      "gpu_name": "NVIDIA GeForce RTX 2080",
+      "gpu_total_mem_mib": 8191.6875,
+      "git_head": "d5f1a7abc13b29e1ce8f8cbdacbdb601a8e0c545",
+      "git_dirty": true,
+      "source_sha256": "408253c0c5506853cb8876622c8d03336309c87f251ed1adf3afb5f12058888d",
+      "argv": [
+       "--stages",
+       "dual_refine",
+       "--device",
+       "cuda"
+      ]
+     }
+    },
+    "161x81_g81_s24_n32_seed43005": {
+     "method_used": "ito",
+     "dim": 5,
+     "upper_bound": 1.0239905719834193,
+     "std_err": 0.0004413360829403054,
+     "ci95_high": 1.0248555907059822,
+     "n_outer": 32,
+     "n_inner": 0,
+     "n_w": 161,
+     "n_a": 81,
+     "n_gamma": 81,
+     "substeps_per_year": 24,
+     "use_mixed_innovations": true,
+     "use_exact_terminal_hedge": true,
+     "nonfinite_greek_count": 0,
+     "use_residual_interp": false,
+     "elapsed_sec": 175.99050499999976,
+     "seed": 43005,
+     "outer_chunk": 4,
+     "val_batch_size": 32768,
+     "oom_retries": 0,
+     "memory": {
+      "peak_allocated_mib": 1143.29541015625,
+      "peak_reserved_mib": 1618.0
+     },
+     "job_config": {
+      "smoke": false,
+      "checkpoint_sha256": "c21c877317ded65d439a6488c6f9aa0e67e723de3d5264fd92d54d28b34a4557",
+      "grid": [
+       161,
+       81
+      ],
+      "n_gamma": 81,
+      "substeps": 24,
+      "n_outer": 32,
+      "seed": 43005,
+      "residual": false
+     },
+     "completed_utc": "2026-12-30T18:34:15+00:00",
+     "runtime_device": {
+      "utc_timestamp": "2026-12-30T16:45:49+00:00",
+      "python": "3.13.5",
+      "platform": "Windows-11-10.0.26300-SP0",
+      "cpu_model": "Intel(R) Core(TM) i7-9700K CPU @ 3.60GHz (Intel64 Family 6 Model 158 Stepping 13, GenuineIntel)",
+      "logical_cores": 8,
+      "omp_threads": 4,
+      "torch": "2.11.0+cu128",
+      "cuda": "12.8",
+      "forward_laplacian_torch": "0.4.1",
+      "device": "cuda",
+      "gpu_name": "NVIDIA GeForce RTX 2080",
+      "gpu_total_mem_mib": 8191.6875,
+      "git_head": "d5f1a7abc13b29e1ce8f8cbdacbdb601a8e0c545",
+      "git_dirty": true,
+      "source_sha256": "408253c0c5506853cb8876622c8d03336309c87f251ed1adf3afb5f12058888d",
+      "argv": [
+       "--stages",
+       "dual_refine",
+       "--device",
+       "cuda"
+      ]
+     }
+    },
+    "201x101_g81_s24_n32_seed43005": {
+     "method_used": "ito",
+     "dim": 5,
+     "upper_bound": 1.023996059261354,
+     "std_err": 0.0004420957864719197,
+     "ci95_high": 1.0248625670028388,
+     "n_outer": 32,
+     "n_inner": 0,
+     "n_w": 201,
+     "n_a": 101,
+     "n_gamma": 81,
+     "substeps_per_year": 24,
+     "use_mixed_innovations": true,
+     "use_exact_terminal_hedge": true,
+     "nonfinite_greek_count": 0,
+     "use_residual_interp": false,
+     "elapsed_sec": 323.3379136000003,
+     "seed": 43005,
+     "outer_chunk": 2,
+     "val_batch_size": 32768,
+     "oom_retries": 0,
+     "memory": {
+      "peak_allocated_mib": 1198.52783203125,
+      "peak_reserved_mib": 1826.0
+     },
+     "job_config": {
+      "smoke": false,
+      "checkpoint_sha256": "c21c877317ded65d439a6488c6f9aa0e67e723de3d5264fd92d54d28b34a4557",
+      "grid": [
+       201,
+       101
+      ],
+      "n_gamma": 81,
+      "substeps": 24,
+      "n_outer": 32,
+      "seed": 43005,
+      "residual": false
+     },
+     "completed_utc": "2026-12-30T18:39:39+00:00",
+     "runtime_device": {
+      "utc_timestamp": "2026-12-30T16:45:49+00:00",
+      "python": "3.13.5",
+      "platform": "Windows-11-10.0.26300-SP0",
+      "cpu_model": "Intel(R) Core(TM) i7-9700K CPU @ 3.60GHz (Intel64 Family 6 Model 158 Stepping 13, GenuineIntel)",
+      "logical_cores": 8,
+      "omp_threads": 4,
+      "torch": "2.11.0+cu128",
+      "cuda": "12.8",
+      "forward_laplacian_torch": "0.4.1",
+      "device": "cuda",
+      "gpu_name": "NVIDIA GeForce RTX 2080",
+      "gpu_total_mem_mib": 8191.6875,
+      "git_head": "d5f1a7abc13b29e1ce8f8cbdacbdb601a8e0c545",
+      "git_dirty": true,
+      "source_sha256": "408253c0c5506853cb8876622c8d03336309c87f251ed1adf3afb5f12058888d",
+      "argv": [
+       "--stages",
+       "dual_refine",
+       "--device",
+       "cuda"
+      ]
+     }
+    },
+    "101x51_g81_s24_n512_seed51005": {
+     "method_used": "ito",
+     "dim": 5,
+     "upper_bound": 1.0244749371264694,
+     "std_err": 9.093684293269879e-05,
+     "ci95_high": 1.0246531733386175,
+     "n_outer": 512,
+     "n_inner": 0,
+     "n_w": 101,
+     "n_a": 51,
+     "n_gamma": 81,
+     "substeps_per_year": 24,
+     "use_mixed_innovations": true,
+     "use_exact_terminal_hedge": true,
+     "nonfinite_greek_count": 0,
+     "use_residual_interp": false,
+     "elapsed_sec": 1303.5353761999995,
+     "seed": 51005,
+     "outer_chunk": 8,
+     "val_batch_size": 32768,
+     "oom_retries": 0,
+     "memory": {
+      "peak_allocated_mib": 1087.48486328125,
+      "peak_reserved_mib": 1588.0
+     },
+     "job_config": {
+      "smoke": false,
+      "checkpoint_sha256": "c21c877317ded65d439a6488c6f9aa0e67e723de3d5264fd92d54d28b34a4557",
+      "grid": [
+       101,
+       51
+      ],
+      "n_gamma": 81,
+      "substeps": 24,
+      "n_outer": 512,
+      "seed": 51005,
+      "residual": false
+     },
+     "completed_utc": "2026-12-30T19:02:19+00:00",
+     "runtime_device": {
+      "utc_timestamp": "2026-12-30T16:45:49+00:00",
+      "python": "3.13.5",
+      "platform": "Windows-11-10.0.26300-SP0",
+      "cpu_model": "Intel(R) Core(TM) i7-9700K CPU @ 3.60GHz (Intel64 Family 6 Model 158 Stepping 13, GenuineIntel)",
+      "logical_cores": 8,
+      "omp_threads": 4,
+      "torch": "2.11.0+cu128",
+      "cuda": "12.8",
+      "forward_laplacian_torch": "0.4.1",
+      "device": "cuda",
+      "gpu_name": "NVIDIA GeForce RTX 2080",
+      "gpu_total_mem_mib": 8191.6875,
+      "git_head": "d5f1a7abc13b29e1ce8f8cbdacbdb601a8e0c545",
+      "git_dirty": true,
+      "source_sha256": "408253c0c5506853cb8876622c8d03336309c87f251ed1adf3afb5f12058888d",
+      "argv": [
+       "--stages",
+       "dual_refine",
+       "--device",
+       "cuda"
+      ]
+     }
+    }
+   },
+   "grid_ladder": {
+    "runs": {
+     "51x21": {
+      "tag": "51x21_g81_s24_n64_seed41005",
+      "upper_bound": 1.0243322212004533,
+      "std_err": 0.00031507745123516905,
+      "n_w": 51,
+      "n_a": 21,
+      "n_gamma": 81,
+      "substeps_per_year": 24,
+      "n_outer": 64,
+      "seed": 41005,
+      "use_residual_interp": false,
+      "elapsed_sec": 36.60545810000076,
+      "outer_chunk": 16,
+      "val_batch_size": 32768,
+      "memory": {
+       "peak_allocated_mib": 554.54345703125,
+       "peak_reserved_mib": 796.0
+      }
+     },
+     "65x31": {
+      "tag": "65x31_g81_s24_n64_seed41005",
+      "upper_bound": 1.0241555243494378,
+      "std_err": 0.00031722608270149186,
+      "n_w": 65,
+      "n_a": 31,
+      "n_gamma": 81,
+      "substeps_per_year": 24,
+      "n_outer": 64,
+      "seed": 41005,
+      "use_residual_interp": false,
+      "elapsed_sec": 53.17861979999907,
+      "outer_chunk": 16,
+      "val_batch_size": 32768,
+      "memory": {
+       "peak_allocated_mib": 1035.7802734375,
+       "peak_reserved_mib": 1466.0
+      }
+     },
+     "101x51": {
+      "tag": "101x51_g81_s24_n64_seed41005",
+      "upper_bound": 1.0241081495409423,
+      "std_err": 0.00033163789203097027,
+      "n_w": 101,
+      "n_a": 51,
+      "n_gamma": 81,
+      "substeps_per_year": 24,
+      "n_outer": 64,
+      "seed": 41005,
+      "use_residual_interp": false,
+      "elapsed_sec": 161.5305559999997,
+      "outer_chunk": 8,
+      "val_batch_size": 32768,
+      "memory": {
+       "peak_allocated_mib": 1078.7353515625,
+       "peak_reserved_mib": 1584.0
+      }
+     },
+     "161x81": {
+      "tag": "161x81_g81_s24_n64_seed41005",
+      "upper_bound": 1.0241151536031143,
+      "std_err": 0.00033221903335027553,
+      "n_w": 161,
+      "n_a": 81,
+      "n_gamma": 81,
+      "substeps_per_year": 24,
+      "n_outer": 64,
+      "seed": 41005,
+      "use_residual_interp": false,
+      "elapsed_sec": 352.96650379999846,
+      "outer_chunk": 4,
+      "val_batch_size": 32768,
+      "memory": {
+       "peak_allocated_mib": 1143.84716796875,
+       "peak_reserved_mib": 1618.0
+      }
+     }
+    },
+    "paired_diffs": {
+     "65x31_minus_51x21": {
+      "mean_diff_bps": -1.7669685101569246,
+      "se_diff_bps": 0.33993099355518874,
+      "n_units": 32,
+      "abs_diff_plus_1p96_se_bps": 2.4332332575250946
+     },
+     "101x51_minus_65x31": {
+      "mean_diff_bps": -0.4737480849549905,
+      "se_diff_bps": 0.447749509750878,
+      "n_units": 32,
+      "abs_diff_plus_1p96_se_bps": 1.3513371240667114
+     },
+     "161x81_minus_101x51": {
+      "mean_diff_bps": 0.0700406217207794,
+      "se_diff_bps": 0.10732875865900252,
+      "n_units": 32,
+      "abs_diff_plus_1p96_se_bps": 0.28040498869242436
+     },
+     "161x81_minus_51x21": {
+      "mean_diff_bps": -2.1706759733911354,
+      "se_diff_bps": 0.686157345548546,
+      "n_units": 32,
+      "abs_diff_plus_1p96_se_bps": 3.5155443706662854
+     }
+    }
+   },
+   "action_and_interpolation": {
+    "51x21": {
+     "runs": {
+      "g81": {
+       "tag": "51x21_g81_s24_n64_seed41005",
+       "upper_bound": 1.0243322212004533,
+       "std_err": 0.00031507745123516905,
+       "n_w": 51,
+       "n_a": 21,
+       "n_gamma": 81,
+       "substeps_per_year": 24,
+       "n_outer": 64,
+       "seed": 41005,
+       "use_residual_interp": false,
+       "elapsed_sec": 36.60545810000076,
+       "outer_chunk": 16,
+       "val_batch_size": 32768,
+       "memory": {
+        "peak_allocated_mib": 554.54345703125,
+        "peak_reserved_mib": 796.0
+       }
+      },
+      "g41": {
+       "tag": "51x21_g41_s24_n64_seed41005",
+       "upper_bound": 1.0242669902454005,
+       "std_err": 0.00031503636936843643,
+       "n_w": 51,
+       "n_a": 21,
+       "n_gamma": 41,
+       "substeps_per_year": 24,
+       "n_outer": 64,
+       "seed": 41005,
+       "use_residual_interp": false,
+       "elapsed_sec": 38.256385699998646,
+       "outer_chunk": 16,
+       "val_batch_size": 32768,
+       "memory": {
+        "peak_allocated_mib": 550.255859375,
+        "peak_reserved_mib": 792.0
+       }
+      },
+      "g81_residual": {
+       "tag": "51x21_g81_s24_n64_seed41005_residual",
+       "upper_bound": 1.024095087265082,
+       "std_err": 0.00031859517490178844,
+       "n_w": 51,
+       "n_a": 21,
+       "n_gamma": 81,
+       "substeps_per_year": 24,
+       "n_outer": 64,
+       "seed": 41005,
+       "use_residual_interp": true,
+       "elapsed_sec": 38.177022099998794,
+       "outer_chunk": 16,
+       "val_batch_size": 32768,
+       "memory": {
+        "peak_allocated_mib": 555.2138671875,
+        "peak_reserved_mib": 802.0
+       }
+      }
+     },
+     "paired_diffs": {
+      "g81_minus_g41": {
+       "mean_diff_bps": 0.6523095505311244,
+       "se_diff_bps": 0.05759108061021053,
+       "n_units": 32,
+       "abs_diff_plus_1p96_se_bps": 0.765188068527137
+      },
+      "residual_minus_direct": {
+       "mean_diff_bps": -2.371339353714613,
+       "se_diff_bps": 0.36162912587318596,
+       "n_units": 32,
+       "abs_diff_plus_1p96_se_bps": 3.0801324404260573
+      }
+     }
+    },
+    "101x51": {
+     "runs": {
+      "g81": {
+       "tag": "101x51_g81_s24_n64_seed41005",
+       "upper_bound": 1.0241081495409423,
+       "std_err": 0.00033163789203097027,
+       "n_w": 101,
+       "n_a": 51,
+       "n_gamma": 81,
+       "substeps_per_year": 24,
+       "n_outer": 64,
+       "seed": 41005,
+       "use_residual_interp": false,
+       "elapsed_sec": 161.5305559999997,
+       "outer_chunk": 8,
+       "val_batch_size": 32768,
+       "memory": {
+        "peak_allocated_mib": 1078.7353515625,
+        "peak_reserved_mib": 1584.0
+       }
+      },
+      "g41": {
+       "tag": "101x51_g41_s24_n64_seed41005",
+       "upper_bound": 1.0240706723795463,
+       "std_err": 0.00033186285617016595,
+       "n_w": 101,
+       "n_a": 51,
+       "n_gamma": 41,
+       "substeps_per_year": 24,
+       "n_outer": 64,
+       "seed": 41005,
+       "use_residual_interp": false,
+       "elapsed_sec": 165.77246949999972,
+       "outer_chunk": 8,
+       "val_batch_size": 32768,
+       "memory": {
+        "peak_allocated_mib": 1056.232421875,
+        "peak_reserved_mib": 1574.0
+       }
+      },
+      "g81_residual": {
+       "tag": "101x51_g81_s24_n64_seed41005_residual",
+       "upper_bound": 1.024106965737131,
+       "std_err": 0.0003317523297174008,
+       "n_w": 101,
+       "n_a": 51,
+       "n_gamma": 81,
+       "substeps_per_year": 24,
+       "n_outer": 64,
+       "seed": 41005,
+       "use_residual_interp": true,
+       "elapsed_sec": 165.59134110000014,
+       "outer_chunk": 8,
+       "val_batch_size": 32768,
+       "memory": {
+        "peak_allocated_mib": 1082.70849609375,
+        "peak_reserved_mib": 1578.0
+       }
+      }
+     },
+     "paired_diffs": {
+      "g81_minus_g41": {
+       "mean_diff_bps": 0.3747716139593238,
+       "se_diff_bps": 0.041873928728040986,
+       "n_units": 32,
+       "abs_diff_plus_1p96_se_bps": 0.45684451426628414
+      },
+      "residual_minus_direct": {
+       "mean_diff_bps": -0.011838038114428406,
+       "se_diff_bps": 0.03221943108243127,
+       "n_units": 32,
+       "abs_diff_plus_1p96_se_bps": 0.0749881230359937
+      }
+     }
+    }
+   },
+   "substep_comparison": {
+    "runs": {
+     "s24": {
+      "tag": "101x51_g81_s24_n64_seed41005",
+      "upper_bound": 1.0241081495409423,
+      "std_err": 0.00033163789203097027,
+      "n_w": 101,
+      "n_a": 51,
+      "n_gamma": 81,
+      "substeps_per_year": 24,
+      "n_outer": 64,
+      "seed": 41005,
+      "use_residual_interp": false,
+      "elapsed_sec": 161.5305559999997,
+      "outer_chunk": 8,
+      "val_batch_size": 32768,
+      "memory": {
+       "peak_allocated_mib": 1078.7353515625,
+       "peak_reserved_mib": 1584.0
+      }
+     },
+     "s48": {
+      "tag": "101x51_g81_s48_n64_seed42005",
+      "upper_bound": 1.0243745446324182,
+      "std_err": 0.000235312982824307,
+      "n_w": 101,
+      "n_a": 51,
+      "n_gamma": 81,
+      "substeps_per_year": 48,
+      "n_outer": 64,
+      "seed": 42005,
+      "use_residual_interp": false,
+      "elapsed_sec": 325.3706177999993,
+      "outer_chunk": 8,
+      "val_batch_size": 32768,
+      "memory": {
+       "peak_allocated_mib": 1079.7919921875,
+       "peak_reserved_mib": 1584.0
+      }
+     }
+    },
+    "difference": "s48 minus s24",
+    "mean_diff_bps": 2.6639509147585727,
+    "unpaired_se_diff_bps": 4.066397561926503
+   },
+   "finest_grid_check": {
+    "runs": {
+     "161x81": {
+      "tag": "161x81_g81_s24_n32_seed43005",
+      "upper_bound": 1.0239905719834193,
+      "std_err": 0.0004413360829403054,
+      "n_w": 161,
+      "n_a": 81,
+      "n_gamma": 81,
+      "substeps_per_year": 24,
+      "n_outer": 32,
+      "seed": 43005,
+      "use_residual_interp": false,
+      "elapsed_sec": 175.99050499999976,
+      "outer_chunk": 4,
+      "val_batch_size": 32768,
+      "memory": {
+       "peak_allocated_mib": 1143.29541015625,
+       "peak_reserved_mib": 1618.0
+      }
+     },
+     "201x101": {
+      "tag": "201x101_g81_s24_n32_seed43005",
+      "upper_bound": 1.023996059261354,
+      "std_err": 0.0004420957864719197,
+      "n_w": 201,
+      "n_a": 101,
+      "n_gamma": 81,
+      "substeps_per_year": 24,
+      "n_outer": 32,
+      "seed": 43005,
+      "use_residual_interp": false,
+      "elapsed_sec": 323.3379136000003,
+      "outer_chunk": 2,
+      "val_batch_size": 32768,
+      "memory": {
+       "peak_allocated_mib": 1198.52783203125,
+       "peak_reserved_mib": 1826.0
+      }
+     }
+    },
+    "paired_diffs": {
+     "201x101_minus_161x81": {
+      "mean_diff_bps": 0.05487277934777823,
+      "se_diff_bps": 0.07299753408614207,
+      "n_units": 16,
+      "abs_diff_plus_1p96_se_bps": 0.19794794615661668
+     }
+    }
+   },
+   "selected_grid": [
+    101,
+    51
+   ],
+   "escalated": false,
+   "escalation_reason": "|161x81 - 101x51| + 1.96 SE = 0.280 bps, limit 0.5 bps: criterion passed",
+   "b_grid_check": {
+    "tolerance_bps": 0.5,
+    "default_grid": [
+     101,
+     51
+    ],
+    "default_grid_passed": true,
+    "fine_minus_default": {
+     "mean_diff_bps": 0.0700406217207794,
+     "se_diff_bps": 0.10732875865900252,
+     "n_units": 32,
+     "abs_diff_plus_1p96_se_bps": 0.28040498869242436
+    },
+    "finest_minus_fine": {
+     "mean_diff_bps": 0.05487277934777823,
+     "se_diff_bps": 0.07299753408614207,
+     "n_units": 16,
+     "abs_diff_plus_1p96_se_bps": 0.19794794615661668
+    },
+    "fine_grid_passed": true
+   },
+   "final_lower_bound": {
+    "raw_price": 1.0243112864768504,
+    "raw_std_err": 0.00034296355248575935,
+    "cv_beta": [
+     [
+      0.5093192548819055,
+      0.7218613595328848
+     ],
+     [
+      0.5077755842072341,
+      0.7253339768282225
+     ]
+    ],
+    "cv_mean": [
+     0.00040661869541992583,
+     0.00032915849154160914
+    ],
+    "cv_std_err": [
+     0.00040337768555632716,
+     0.0001958237510296536
+    ],
+    "variance_reduction_factor": 12.746751918010904,
+    "price": 1.023866206497036,
+    "std_err": 9.606124307229081e-05,
+    "regime_fractions": {
+     "hold": 0.43034796296296296,
+     "guaranteed": 0.5073542592592593,
+     "excess": 0.06229777777777778,
+     "surrender": 0.0
+    },
+    "n_paths": 600000,
+    "elapsed_sec": 56.225014499999816,
+    "seed": 61005,
+    "memory": {
+     "peak_allocated_mib": 794.1279296875,
+     "peak_reserved_mib": 868.0
+    },
+    "pinn_minus_oos_bps": 1.8837198760079943,
+    "wall_sec": 56.27894560000095,
+    "job_config": {
+     "smoke": false,
+     "checkpoint_sha256": "c21c877317ded65d439a6488c6f9aa0e67e723de3d5264fd92d54d28b34a4557",
+     "n_paths": 600000,
+     "batch_size": 20000,
+     "substeps_per_year": 24,
+     "refine_steps": 6,
+     "control_variate": true,
+     "seed": 61005
+    },
+    "completed_utc": "2026-12-30T18:40:35+00:00",
+    "runtime_device": {
+     "utc_timestamp": "2026-12-30T16:45:49+00:00",
+     "python": "3.13.5",
+     "platform": "Windows-11-10.0.26300-SP0",
+     "cpu_model": "Intel(R) Core(TM) i7-9700K CPU @ 3.60GHz (Intel64 Family 6 Model 158 Stepping 13, GenuineIntel)",
+     "logical_cores": 8,
+     "omp_threads": 4,
+     "torch": "2.11.0+cu128",
+     "cuda": "12.8",
+     "forward_laplacian_torch": "0.4.1",
+     "device": "cuda",
+     "gpu_name": "NVIDIA GeForce RTX 2080",
+     "gpu_total_mem_mib": 8191.6875,
+     "git_head": "d5f1a7abc13b29e1ce8f8cbdacbdb601a8e0c545",
+     "git_dirty": true,
+     "source_sha256": "408253c0c5506853cb8876622c8d03336309c87f251ed1adf3afb5f12058888d",
+     "argv": [
+      "--stages",
+      "dual_refine",
+      "--device",
+      "cuda"
+     ]
+    }
+   },
+   "final_bracket": {
+    "lower_bound": 1.023866206497036,
+    "lower_se": 9.606124307229081e-05,
+    "upper_bound": 1.0244749371264694,
+    "upper_se": 9.093684293269879e-05,
+    "duality_gap_bps": 6.0873062943334055,
+    "mean_gap_bps": 6.0873062943334055,
+    "ci95_gap_bps": 9.752468780030998,
+    "gap_bps": 9.752468780030998,
+    "gap_se_bps": 1.3227725361210094,
+    "midpoint": 1.0241705718117529,
+    "point_estimate": 1.0240545784846369,
+    "point_in_interval": true,
+    "ci95_interval": [
+     1.0236779264606144,
+     1.0246531733386175
+    ],
+    "point_in_ci95": true,
+    "selected_grid": [
+     101,
+     51
+    ],
+    "escalation_reason": "|161x81 - 101x51| + 1.96 SE = 0.280 bps, limit 0.5 bps: criterion passed",
+    "nonfinite_greek_count": 0,
+    "lower_n_paths": 600000,
+    "lower_seed": 61005,
+    "variance_reduction_factor": 12.746751918010904,
+    "upper_run": {
+     "tag": "101x51_g81_s24_n512_seed51005",
+     "upper_bound": 1.0244749371264694,
+     "std_err": 9.093684293269879e-05,
+     "n_w": 101,
+     "n_a": 51,
+     "n_gamma": 81,
+     "substeps_per_year": 24,
+     "n_outer": 512,
+     "seed": 51005,
+     "use_residual_interp": false,
+     "elapsed_sec": 1303.5353761999995,
+     "outer_chunk": 8,
+     "val_batch_size": 32768,
+     "memory": {
+      "peak_allocated_mib": 1087.48486328125,
+      "peak_reserved_mib": 1588.0
+     }
+    },
+    "checkpoint_sha256": "c21c877317ded65d439a6488c6f9aa0e67e723de3d5264fd92d54d28b34a4557",
+    "completed_utc": "2026-12-30T19:02:19+00:00",
+    "runtime_device": {
+     "utc_timestamp": "2026-12-30T16:45:49+00:00",
+     "python": "3.13.5",
+     "platform": "Windows-11-10.0.26300-SP0",
+     "cpu_model": "Intel(R) Core(TM) i7-9700K CPU @ 3.60GHz (Intel64 Family 6 Model 158 Stepping 13, GenuineIntel)",
+     "logical_cores": 8,
+     "omp_threads": 4,
+     "torch": "2.11.0+cu128",
+     "cuda": "12.8",
+     "forward_laplacian_torch": "0.4.1",
+     "device": "cuda",
+     "gpu_name": "NVIDIA GeForce RTX 2080",
+     "gpu_total_mem_mib": 8191.6875,
+     "git_head": "d5f1a7abc13b29e1ce8f8cbdacbdb601a8e0c545",
+     "git_dirty": true,
+     "source_sha256": "408253c0c5506853cb8876622c8d03336309c87f251ed1adf3afb5f12058888d",
+     "argv": [
+      "--stages",
+      "dual_refine",
+      "--device",
+      "cuda"
+     ]
+    }
+   }
+  }
+ },
+ "json_nonfinite_conversions": {
+  "count": 0,
+  "paths": []
+ }
+}

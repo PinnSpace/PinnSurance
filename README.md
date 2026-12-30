@@ -7,7 +7,7 @@ PinnSurance solves the discrete-withdrawal Hamilton–Jacobi–Bellman / Quasi-V
 | Read more | Content |
 |---|---|
 | [docs/pinnsurance_report.pdf](docs/pinnsurance_report.pdf) ([docs/pinnsurance_report.tex](docs/pinnsurance_report.tex)) | Technical report |
-| [docs/shape_preserving_fl_qvi_paper.pdf](docs/shape_preserving_fl_qvi_paper.pdf) ([docs/shape_preserving_fl_qvi_paper.tex](docs/shape_preserving_fl_qvi_paper.tex)) | Standalone 8-page methods paper on `FLShapePeriodNet` (pure math/algorithmic scope) |
+| [docs/shape_preserving_fl_qvi_paper.pdf](docs/shape_preserving_fl_qvi_paper.pdf) ([docs/shape_preserving_fl_qvi_paper.tex](docs/shape_preserving_fl_qvi_paper.tex)) | Standalone journal-ready methods paper on `FLShapePeriodNet` (with Appendix, controlled ablation, refined brackets, 5 seeds & 2 regimes) |
 | [docs/methodology.md](docs/methodology.md) | Numerical methods and full results |
 | [docs/theory_derivations.md](docs/theory_derivations.md) | 15 theorems with proofs, including what the dual brackets do *not* prove |
 | [docs/v3_audit_report.md](docs/v3_audit_report.md) | Historical v3 audit, unchanged |
@@ -22,9 +22,9 @@ PinnSurance solves the discrete-withdrawal Hamilton–Jacobi–Bellman / Quasi-V
 | Result | Before | Current | Caveat |
 |---|---:|---:|---|
 | Plain SR 26-2 shape gate (`4,096` pts × `118` slices) | 0/9 pass (107–118/118 fail) | **9/9 PASS (0/118 fail, 0 violations)** | `FLShapePeriodNet` implies $V_{wa} \le 0$ (see [kill-test](#4-submodularity-kill-test-on-fine-grid-2d-fd)) |
-| Plain seeds inside standard 95% bracket | 6/9 (seed `2028` misses all 3) | **9/9 inside** (`+0.0 bps` outside) | Sampling-only brackets; 3 seeds per dim |
-| Sampling-only 95% bracket width, 2D / 4D / 5D (bps) | 28.1 / 86.2 / 109.1 (v2), 17.2 / 17.1 / 20.2 (`rwf_mlp`) | **9.0 / 12.4 / 11.2** | High-budget `rwf_mlp` ref: 14.93 / 14.21 / 20.02 |
-| 2D surface error vs FD, median / max (bps) | 3.29 / 44.08 (Adam v1), 5.795 / 36.147 (`rwf_mlp`) | **0.728 / 27.113** | 3-seed median **0.80 ± 0.08**; inception 0.23 ± 0.20 bps |
+| Plain seeds inside standard 95% bracket | 6/9 (seed `2028` misses all 3) | **9/9 inside** (`+0.0 bps` outside) | Sampling-only brackets. With 5 seeds per dim: 15/15 inside standard, 14/15 inside [refined](#6-revision-studies-ablation-refined-brackets-seeds-and-regimes) |
+| Sampling-only 95% bracket width, 2D / 4D / 5D (bps) | 28.1 / 86.2 / 109.1 (v2), 17.2 / 17.1 / 20.2 (`rwf_mlp`) | **8.7 / 12.4 / 11.2** | High-budget `rwf_mlp` ref: 14.93 / 14.21 / 20.02. [Refined `shape_convex`](#6-revision-studies-ablation-refined-brackets-seeds-and-regimes): 3.12 / 7.08 / 9.75 |
+| 2D surface error vs FD, median / max (bps) | 3.29 / 44.08 (Adam v1), 5.795 / 36.147 (`rwf_mlp`) | **0.681 / 15.683** | 3-seed median **0.70 ± 0.16**; inception 0.54 ± 0.43 bps |
 | 4D ratchet PINN price − own-policy value (bps) | +84.7 ± 45.2 | **+30.7 ± 11.8** | Inside the bracket on 3/3 seeds, still biased high |
 | 4D ratchet own policy − 2D-FD policy (bps) | -29.7 | **+12.7** | Beats the FD policy on 3/3 seeds |
 | PINO RMSE on 60 unseen contracts (bps) | 40.9 (v2), 36.3 (v3) | **32.8** | Not significant after correction for multiple comparisons |
@@ -34,7 +34,8 @@ PinnSurance solves the discrete-withdrawal Hamilton–Jacobi–Bellman / Quasi-V
 ### What Does Not Work Yet
 
 - **Strict submodularity ($V_{wa} \le 0$) is an unproven architectural assumption of `FLShapePeriodNet`.** `FD2DSolver` shows small positive mixed differences (interior `max_rect = 0.0170 bps` on `641×201×160`, shrinking from `0.1485 bps` at `161×51×40`; worst hotspot error `-0.046 bps` interior / `+0.254 bps` at $\tau = 0$), which a no-$a$-interpolation FD control (`BaseGridFD`) and a closed-form $k = 9$ check (both `< 1e-9 bps`, in [scripts/build_shape_paper_tables.py](scripts/build_shape_paper_tables.py)) attribute to Fritsch–Carlson cubic-interpolation overshoot across $a$-kinks rather than a confirmed violation of the contract. See [kill-test](#4-submodularity-kill-test-on-fine-grid-2d-fd).
-- **`FLShapePeriodNet` covers 1D convex underlying wealth with multi-dimensional factors only** (not multi-asset baskets or capped ratchets, and 5D above-$w_{\max}$ extrapolation retains the zero-mortality baseline slope).
+- **`FLShapePeriodNet` covers 1D convex underlying wealth with multi-dimensional factors only** (not multi-asset baskets or capped ratchets).
+- **Now fixed: the 5D slope above $w_{\max}$.** The linear tail uses the network's full equity factor $E(\tau, z)$ instead of the fee baseline $B = s_k e^{-\alpha\tau}$ ([fl_shape_net.py](src/pinnsurance/models/fl_shape_net.py), [fl_qvi_pinn.py](src/pinnsurance/models/fl_qvi_pinn.py)). Since $V_w \le E$ inside the box, the value stays convex across $w_{\max}$, and the factor Greeks there include the exact term $(w - w_{\max})\, dE/dz$. The stored 5D prices did not change.
 - **The ratchet surface is still below the plain surface at some states:** 93 / 48 / 127 of 2,196 grid points, by up to `69.6 bps` (the residual-dominance `0/2,196` variant in `results_exp_ratchet_dom/` was held back after hitting `1/3` inside `CI95` at 48/24 LM steps).
 - **PINO v4 prices 15 of 60 contracts more than 2 SE below the value of its own policy** (9 after Bonferroni).
 - **The gamma leg does not survive trading costs.** With all four legs charged at a 10 bps base rate, it raises hedging RMSE from `108.0` to `153.7 bps` in 4D (`102.0` to `142.9 bps` in 5D).
@@ -54,7 +55,8 @@ PinnSurance solves the discrete-withdrawal Hamilton–Jacobi–Bellman / Quasi-V
 | **v3** | `fltorch` LM training, PINO LM polish, calibration, PDE diagnostics, IFRS 17 | [results/fltorch_metrics.json](results/fltorch_metrics.json) |
 | **v4** | Itô dual brackets, direct-LM PINO, second-order hedging, fair-fee frontier | [results/fltorch_metrics.json](results/fltorch_metrics.json) |
 | **v4, Phase 3** | 3-seed `rwf_mlp` baseline, exact depleted-account recursion for the ratchet, 60 PINO certificates, four-leg costs, corrected 1-year forward run | `results_exp_shape_v2/old_*_backup.json` |
-| **v5 (`shape_convex`)** | `FLShapePeriodNet` v2 (`arch="shape_convex"`): **`9/9` SR 26-2 PASS (`0/118`)**, **`9/9` seeds inside `CI95`**, 2D `SurfMed=0.728 bps`, $V_{wa} \le 0$ kill-test, aligned `standard` preset (0 diffs / 12 seeds) | [results/fltorch_metrics.json](results/fltorch_metrics.json), [results/v3_modules_metrics.json](results/v3_modules_metrics.json), [results/submodularity_kill_test.json](results/submodularity_kill_test.json) |
+| **v5 (`shape_convex`)** | `FLShapePeriodNet` v2 (`arch="shape_convex"`): **`9/9` SR 26-2 PASS (`0/118`)**, **`9/9` seeds inside `CI95`**, 2D `SurfMed=0.681 bps`, $V_{wa} \le 0$ kill-test, aligned `standard` preset (0 diffs / 12 seeds) | [results/fltorch_metrics.json](results/fltorch_metrics.json), [results/v3_modules_metrics.json](results/v3_modules_metrics.json), [results/submodularity_kill_test.json](results/submodularity_kill_test.json) |
+| **v5, revision** | Unified 2D/4D/5D network formula, 5D tail fix, and the [revision studies](#6-revision-studies-ablation-refined-brackets-seeds-and-regimes): same-hardware and matched-budget ablation, refined brackets, 5 seeds, 2 extra 4D regimes | [results_exp_paper/](results_exp_paper/controlled_ablation.json) |
 | **Experiments** | Dual-gap study, shape-penalty pilot, ratchet counterfactual, residual-dom ratchet, PINO v4 polish | [results_exp_gap/](results_exp_gap/gap_tightening_metrics.json), [results_exp_plain/](results_exp_plain/plain_pilot_comparison.json), [results_exp_ratchet/](results_exp_ratchet/frozen_counterfactual_300k.json) |
 
 ---
@@ -419,44 +421,45 @@ All three plain dimensions now use **`FLShapePeriodNet` (`arch="shape_convex"`)*
 |---|---|---:|---:|---:|---:|---:|
 | 2D BS | Adam QVI-PINN (v1) | 1.02115 | 1.02315 ± 0.00146 | 9.71e-04 | 1.47e-03 | 51.2 |
 | 2D BS | `rwf_mlp` FP64 LM (superseded, s2026) | 1.02207 | 1.02208 ± 0.00026 | 1.11e-03 | 2.42e-03 | 116.3 |
-| 2D BS | **`shape_convex` FP64 LM (s2026)** | **1.02216** | **1.02243 ± 0.00025** | **1.92e-16** | **1.27e-15** | **55.7** |
+| 2D BS | **`shape_convex` FP64 LM (s2026)** | **1.02220** | **1.02242 ± 0.00025** | **1.87e-16** | **1.27e-15** | **58.8** |
 | 4D Heston+HW | Adam QVI-PINN (v1) | 1.02368 | 1.02489 ± 0.00111 | 2.35e-03 | 3.20e-03 | 104.3 |
 | 4D Heston+HW | `rwf_mlp` FP64 LM (superseded, s2026) | 1.02674 | 1.02645 ± 0.00033 | 1.94e-03 | 2.85e-03 | 143.7 |
 | 4D Heston+HW | **`shape_convex` FP64 LM (s2026)** | **1.02640** | **1.02670 ± 0.00032** | **6.87e-04** | **1.26e-03** | **145.5** |
 | 5D Mortality | Adam QVI-PINN (v1) | 1.02367 | 1.02041 ± 0.00114 | 3.27e-03 | 4.65e-03 | 111.2 |
 | 5D Mortality | `rwf_mlp` FP64 LM (superseded, s2026) | 1.02458 | 1.02360 ± 0.00032 | 2.36e-03 | 3.13e-03 | 142.1 |
-| 5D Mortality | **`shape_convex` FP64 LM (s2026)** | **1.02405** | **1.02420 ± 0.00030** | **2.03e-03** | **2.73e-03** | **283.9** |
+| 5D Mortality | **`shape_convex` FP64 LM (s2026)** | **1.02405** | **1.02420 ± 0.00030** | **2.03e-03** | **2.73e-03** | **283.1** |
 
 2D error against the fine-grid FD reference (`161×51×40`):
 
 | Metric (bps) | Adam (v1) | `rwf_mlp` (s2026) | `shape_convex`, s2026 | `shape_convex`, s2027 | `shape_convex`, s2028 | `shape_convex`, 3-seed mean ± std |
 |---|---:|---:|---:|---:|---:|---:|
-| Inception error | 9.70 | 0.498 | 0.381 | 0.291 | 0.006 | **0.23 ± 0.20** |
-| Surface median | 3.29 | 5.795 | 0.728 | 0.784 | 0.891 | **0.80 ± 0.08** |
-| Surface mean | 4.98 | 7.370 | 1.827 | 3.823 | 1.273 | — |
-| Surface max | 44.08 | 36.147 | 27.113 | 38.733 | 15.353 | — |
+| Inception error | 9.70 | 0.498 | 0.779 | 0.046 | 0.798 | **0.54 ± 0.43** |
+| Surface median | 3.29 | 5.795 | 0.681 | 0.560 | 0.874 | **0.70 ± 0.16** |
+| Surface mean | 4.98 | 7.370 | 1.056 | 1.675 | 1.297 | — |
+| Surface max | 44.08 | 36.147 | 15.683 | 15.470 | 15.831 | — |
 
 Every seed, with the position of each price relative to the seed-2026 standard bracket of §2 (**`9/9` inside**):
 
 | Dimension | Seed | PINN Price | OOS LB ± SE | PINN − OOS (bps) | Mean PDE RMSE | CV Factor | Train (s) | vs standard bracket |
 |---|---:|---:|---:|---:|---:|---:|---:|---|
-| 2D BS | 2026 | 1.02216 | 1.02243 ± 0.00025 | -2.7 | 1.92e-16 | 31.97× | 55.7 | **inside** |
-| 2D BS | 2027 | 1.02209 | 1.02229 ± 0.00025 | -2.0 | 1.84e-16 | 30.40× | 55.1 | **inside** |
-| 2D BS | 2028 | 1.02212 | 1.02199 ± 0.00025 | +1.3 | 1.85e-16 | 32.37× | 53.7 | **inside** |
-| **2D BS** | **mean ± std** | **1.02213 ± 0.00003** | **1.02224 ± 0.00022** |  | **1.87e-16** |  |  |  |
+| 2D BS | 2026 | 1.02220 | 1.02242 ± 0.00025 | -2.2 | 1.87e-16 | 31.93× | 58.8 | **inside** |
+| 2D BS | 2027 | 1.02213 | 1.02229 ± 0.00025 | -1.6 | 1.88e-16 | 30.45× | 52.0 | **inside** |
+| 2D BS | 2028 | 1.02220 | 1.02205 ± 0.00025 | +1.5 | 1.88e-16 | 32.47× | 51.3 | **inside** |
+| **2D BS** | **mean ± std** | **1.02218 ± 0.00004** | **1.02225 ± 0.00019** |  | **1.88e-16** |  |  |  |
 | 4D Heston+HW | 2026 | 1.02640 | 1.02670 ± 0.00032 | -3.0 | 6.87e-04 | 12.86× | 145.5 | **inside** |
 | 4D Heston+HW | 2027 | 1.02649 | 1.02664 ± 0.00032 | -1.5 | 7.09e-04 | 12.98× | 145.8 | **inside** |
 | 4D Heston+HW | 2028 | 1.02656 | 1.02678 ± 0.00032 | -2.1 | 6.44e-04 | 13.19× | 145.7 | **inside** |
 | **4D Heston+HW** | **mean ± std** | **1.02649 ± 0.00008** | **1.02671 ± 0.00007** |  | **6.80e-04** |  |  |  |
-| 5D Mortality | 2026 | 1.02405 | 1.02420 ± 0.00030 | -1.5 | 2.03e-03 | 12.58× | 283.9 | **inside** |
-| 5D Mortality | 2027 | 1.02426 | 1.02360 ± 0.00030 | +6.6 | 1.55e-03 | 12.33× | 281.7 | **inside** |
-| 5D Mortality | 2028 | 1.02438 | 1.02356 ± 0.00030 | +8.2 | 1.82e-03 | 12.54× | 282.8 | **inside** |
+| 5D Mortality | 2026 | 1.02405 | 1.02420 ± 0.00030 | -1.5 | 2.03e-03 | 12.58× | 283.1 | **inside** |
+| 5D Mortality | 2027 | 1.02426 | 1.02360 ± 0.00030 | +6.6 | 1.55e-03 | 12.33× | 284.7 | **inside** |
+| 5D Mortality | 2028 | 1.02438 | 1.02356 ± 0.00030 | +8.2 | 1.82e-03 | 12.54× | 283.4 | **inside** |
 | **5D Mortality** | **mean ± std** | **1.02423 ± 0.00016** | **1.02379 ± 0.00036** |  | **1.80e-03** |  |  |  |
 
-- **2D accuracy & speed.** Inception error falls to `0.23 ± 0.20 bps` (vs `3.12 ± 3.00` for `rwf_mlp` and `9.70` for Adam), surface median drops `7.9×` from `5.795` to `0.728 bps` (3-seed `0.80 ± 0.08 bps`), and training time halves from `116.3 s` to `55.7 s` (`2.1×` faster).
-- **PDE residuals fall in all three dimensions vs Adam:** 2D mean RMSE **`-100.0%`** (`1.92e-16` vs `9.71e-04`, exact BS put propagation up to the `64ε` tail reserve), 4D **`-70.7%`** (max `-60.7%`), and 5D **`-38.0%`** (max `-41.3%`). 5D `40 × 2` takes `283.9 s` (`2.0×` longer than `rwf_mlp` `142.1 s`).
-- **Seed spread shrinks 10–15×:** price SD drops from `±4.5 / ±9.0 / ±17.0 bps` (`rwf_mlp`) to **`±0.3 / ±0.8 / ±1.6 bps`** (`shape_convex`), and **`9/9` seeds lie inside their standard 95% bracket**.
-- **The small standard errors come from the control variate.** On `60,000` paths it cuts the variance by `31.97×` / `12.86×` / `12.58×` in 2D / 4D / 5D. The Adam bounds do not use it.
+- **2D accuracy & speed.** The 3-seed inception error is `0.54 ± 0.43 bps` (vs `3.12 ± 3.00` for `rwf_mlp` and `9.70` for Adam), surface median drops `8.5×` from `5.795` to `0.681 bps` (3-seed `0.70 ± 0.16 bps`), and training time falls from `116.3 s` to `58.8 s` (`2.0×` faster; `1.9×` against the same-hardware rerun in §6).
+- **Effect of the unified 2D formula.** Compared with the version before the revision, the surface maximum went from `27.11 / 38.73 / 15.35` → `15.68 / 15.47 / 15.83 bps` over the three seeds. The inception error did not improve: `0.23 ± 0.20` → `0.54 ± 0.43 bps`.
+- **PDE residuals fall in all three dimensions vs Adam:** 2D mean RMSE **`-100.0%`** (`1.87e-16` vs `9.71e-04`, exact BS put propagation up to the `64ε` tail reserve), 4D **`-70.7%`** (max `-60.7%`), and 5D **`-38.0%`** (max `-41.3%`). 5D `40 × 2` takes `283.1 s` (`2.0×` longer than `rwf_mlp` `142.1 s`).
+- **Seed spread shrinks 10–11×:** price SD drops from `±4.5 / ±9.0 / ±17.0 bps` (`rwf_mlp`) to **`±0.4 / ±0.8 / ±1.6 bps`** (`shape_convex`), and **`9/9` seeds lie inside their standard 95% bracket**.
+- **The small standard errors come from the control variate.** On `60,000` paths it cuts the variance by `31.93×` / `12.86×` / `12.58×` in 2D / 4D / 5D. The Adam bounds do not use it.
 
 ### 2. Itô Dual Brackets and Discretization Sensitivity
 
@@ -466,7 +469,7 @@ Standard budget (`dual_fl`, `shape_convex` seed-2026 checkpoints, `60,000` LB pa
 
 | Dimension | OOS LB ± SE | Dual UB ± SE | LM Price | `[lb_95, ub_95]` | `mean_gap_bps` ± SE | `ci95_gap_bps` | Old `rwf_mlp` Width (bps) | v2 Nested-MC Width (bps) | Price Inside |
 |---|---:|---:|---:|---|---:|---:|---:|---:|:---:|
-| 2D BS | 1.02243 ± 0.00025 | 1.02272 ± 0.00006 | 1.02216 | `[1.02194, 1.02283]` | +2.9 ± 2.6 | **9.0** | 17.2 | 28.1 | Yes |
+| 2D BS | 1.02242 ± 0.00025 | 1.02269 ± 0.00006 | 1.02220 | `[1.02193, 1.02280]` | +2.7 ± 2.6 | **8.7** | 17.2 | 28.1 | Yes |
 | 4D Heston+HW | 1.02670 ± 0.00032 | 1.02710 ± 0.00011 | 1.02640 | `[1.02607, 1.02731]` | +3.9 ± 3.4 | **12.4** | 17.1 | 86.2 | Yes |
 | 5D Mortality | 1.02420 ± 0.00030 | 1.02444 ± 0.00015 | 1.02405 | `[1.02360, 1.02472]` | +2.4 ± 3.4 | **11.2** | 20.2 | 109.1 | Yes |
 
@@ -487,9 +490,9 @@ How much the upper bound moves when one discretization parameter is refined (`64
 | 5D Mortality | -1.72 ± 0.46 | +0.62 ± 0.07 | +0.56 ± 4.37 | 4.65 → 3.62 |
 | 4D ratchet, seed 2026 | -8.53 ± 1.79 | +0.05 ± 0.02 | -5.06 ± 14.73 | — |
 
-- **All nine `shape_convex` prices lie inside the standard brackets (`9.0 / 12.4 / 11.2 bps`, exact `8.97 / 12.45 / 11.20 bps`).**
+- **All nine `shape_convex` prices lie inside the standard brackets (`8.7 / 12.4 / 11.2 bps`, to two decimals `8.73 / 12.45 / 11.20 bps`).**
 - **The brackets are not rigorous.** Refining the state grid lowers the upper bound by a statistically clear `1.7` to `8.5 bps` in the `rwf_mlp`/ratchet discretization study, and adding actions raises it slightly. The substep effect is not resolved by this sample size.
-- **What narrowed since `rwf_mlp`:** cleaner `shape_convex` Greeks (`0` curvature spikes) slashed the dual UB SE in half (`2D: 0.00012→0.00006`, `4D: 0.00014→0.00011`, `5D: 0.00018→0.00014`).
+- **What narrowed since `rwf_mlp`:** cleaner `shape_convex` Greeks (`0` curvature spikes) slashed the dual UB SE in half (`2D: 0.00012→0.00006`, `4D: 0.00014→0.00011`, `5D: 0.00018→0.00015`).
 
 ### 3. Historical Shape-Penalty Pilot (`rwf_mlp`): a Pareto Trade-off, Not Promoted
 
@@ -516,7 +519,7 @@ Because `FLShapePeriodNet` composes nondecreasing strikes $K_i(a)$ with puts ($P
 | 641×201×160 | **0.0170** | **0.012%** | 9.97e-02 (4.99e-04) | **0.0541** | 3.50e-01 |
 
 - **Interpolation artifact in `FD2DSolver` (assumption remains unproven):** `FD2DSolver` shows small positive mixed differences near $a - w \approx G = 0.10$ at $k = 9, \tau \approx 0$ on the two finer grids (and in period 1 on the coarsest grid), with `max_v_wa` at $\tau = 0$ rising from `0.069` to `0.350` as the grid refines. However, repeating all three grids without cubic interpolation in $a$ (`BaseGridFD`) and checking the closed-form Black–Scholes continuation at $k = 9$ (both in [scripts/build_shape_paper_tables.py](scripts/build_shape_paper_tables.py)) both reduce the largest positive rectangle below `< 1e-9 bps` (`< 1e-3 bps` inception shift), identifying the positive cells as Fritsch–Carlson cubic-interpolation overshoot across $a$-kinks rather than a confirmed contract violation. Submodularity ($V_{wa} \le 0$) itself remains unproven.
-- **The value discrepancy is tiny:** the maximum positive rectangle excess drops `8.7×` from `0.1485` to `0.0170 bps` (interior $\tau > 0$) and `0.1719` to `0.0541 bps` (incl. $\tau = 0$). Evaluated against `641×201×160`, the promoted 2D `FLShapePeriodNet` errs by **`+0.220 bps`** at $t = 0$, **`0.721 bps`** median over `51×31`, **`-0.046 bps`** at the worst interior positive-$V_{wa}$ hotspot, and **`+0.254 bps`** at the worst $\tau = 0$ hotspot.
+- **The value discrepancy is tiny:** the maximum positive rectangle excess drops `8.7×` from `0.1485` to `0.0170 bps` (interior $\tau > 0$) and `0.1719` to `0.0541 bps` (incl. $\tau = 0$). Evaluated against `641×201×160`, the promoted 2D `FLShapePeriodNet` errs by **`+0.617 bps`** at $t = 0$, **`0.654 bps`** median (mean `1.031`, max `15.681`) over `51×31`, **`-0.046 bps`** at the worst interior positive-$V_{wa}$ hotspot, and **`+0.254 bps`** at the worst $\tau = 0$ hotspot.
 
 ### 4. 4D High-Water-Mark Ratchet GMWB: Fixed Policy, Smaller Bias (3 Seeds)
 
@@ -634,11 +637,43 @@ Same `10,000`-policy × `1,000`-scenario stress as Stage 3. v4 trains in FP64 an
 
 v4 is `6.0×` faster than v2 and gives almost the same SCR. With `1,000` scenarios the sampling error is large. [Extended Modules §5](#5-solvency-ii-qmc-importance-sampling-forward-run-and-fp32-parity) shows how importance sampling reduces it.
 
+### 6. Revision Studies: Ablation, Refined Brackets, Seeds and Regimes
+
+These runs answer a five-point review of the methods paper. All were made with [scripts/run_paper_revision_experiments.py](scripts/run_paper_revision_experiments.py) on one machine (RTX 2080, i7-9700K). The full tables are in [docs/methodology.md](docs/methodology.md#128-revision-studies-results_exp_paper).
+
+**Same hardware and matched budget** ([controlled_ablation.json](results_exp_paper/controlled_ablation.json), seed 2026). `hardware_rwf` repeats the old penalized `rwf_mlp` setup. The matched 4D pair shares rows, steps, solver and almost the same parameter count, with no shape penalty:
+
+| Run | Params ($k<M$) | Rows | `w_no_arb` | Price | OOS LB ± SE | PINN − OOS (bps) | Mean PDE RMSE | Slices failing 99% / strict (of 118) | Train (s) |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| 2D BS, `hardware_rwf` | 5,090 | 9,728 | 0.05 | 1.02261 | 1.02159 ± 0.00024 | +10.2 | 1.32e-03 | 101 / 108 | 109.4 |
+| 4D Heston+HW, `hardware_rwf` | 5,186 | 9,728 | 0.05 | 1.02811 | 1.02592 ± 0.00034 | +21.9 | 2.65e-03 | 110 / 118 | 145.9 |
+| 5D Mortality, `hardware_rwf` | 5,234 | 9,728 | 0.05 | 1.02469 | 1.02274 ± 0.00033 | +19.6 | 2.58e-03 | 114 / 118 | 149.9 |
+| 4D matched, `rwf_47x3_nopen` | 4,984 | 5,120 | 0 | 1.02639 | 1.02612 ± 0.00032 | +2.7 | 2.62e-03 | 118 / 118 | 68.9 |
+| 4D matched, `shape_s8_a10` | 4,979 | 5,120 | 0 | 1.02640 | 1.02670 ± 0.00032 | -3.0 | 6.87e-04 | 0 / 0 | 144.0 |
+
+- **At matched budget** the shape network has `3.8×` lower PDE residual, a `5.9 bps` higher policy value and no shape violations, but trains `2.1×` slower (`144.0` against `68.9 s`).
+- **Against the same-hardware `rwf_mlp` reruns** it is `1.9×` faster in 2D, equal in 4D and `1.9×` slower in 5D. The reruns use the archived configuration and seed but do not reproduce the archived prices exactly (2D: `1.02261` against `1.02207`).
+- **Basis sweep (4D):** all five variants pass 0/118. Four strikes are too few (PDE RMSE `1.49e-03`), while going from 8 to 12 strikes or from 6 to 14 knots changes little.
+
+**Refined brackets on `FLShapePeriodNet` itself** ([shape_dual_refinement.json](results_exp_paper/shape_dual_refinement.json)), with the two extra regimes at a smaller budget ([robustness_regimes4d.json](results_exp_paper/robustness_regimes4d.json)):
+
+| Case | Dual grid | LB / outer UB paths | OOS LB ± SE | Dual UB ± SE | `[lb_95, ub_95]` | `mean_gap_bps` ± SE | `ci95_gap_bps` | Seeds inside |
+|---|---:|---:|---:|---:|---|---:|---:|:---:|
+| 2D BS | 161×81 | 600,000 / 512 | 1.022150 ± 0.000080 | 1.022223 ± 0.000043 | `[1.02199, 1.02231]` | +0.72 ± 0.90 | **3.12** | 5/5 |
+| 4D Heston+HW | 161×81 | 600,000 / 512 | 1.026572 ± 0.000102 | 1.026901 ± 0.000091 | `[1.02637, 1.02708]` | +3.30 ± 1.37 | **7.08** | 4/5 |
+| 5D Mortality | 101×51 | 600,000 / 512 | 1.023866 ± 0.000096 | 1.024475 ± 0.000091 | `[1.02368, 1.02465]` | +6.09 ± 1.32 | **9.75** | 5/5 |
+| 4D regime A | 101×51 | 60,000 / 256 | 1.066609 ± 0.000410 | 1.067017 ± 0.000140 | `[1.06581, 1.06729]` | +4.08 ± 4.33 | **14.85** | 3/3 |
+| 4D regime B | 101×51 | 60,000 / 256 | 1.020153 ± 0.000253 | 1.019988 ± 0.000108 | `[1.01966, 1.02020]` | -1.65 ± 2.75 | **5.43** | 3/3 |
+
+- **The state grid has converged:** going from 161×81 to 201×101 moves the upper bound by only `0.01–0.05 bps`, within noise. The time-step effect (`+2.5` to `+2.8 bps`) is not resolved. These are still sampling-only brackets.
+- **Five seeds, 2026–2030** ([robustness_seeds5.json](results_exp_paper/robustness_seeds5.json)): `15/15` pass the shape audit, `15/15` lie inside the standard brackets and `14/15` inside the refined ones. 4D seed 2030 falls `0.9 bps` below the refined interval.
+- **Two more 4D regimes:** A has high volatility and steep skew, B has a high fee and penalty and low rates. All six shape networks fail `0/118` slices. The `rwf_mlp` baseline fails `118/118` strictly in both (112 and 114 at the 99% gate). Optimal control is worth `+205.9 bps` over the static policy in A and nothing measurable in B (`+0.02 bps`).
+
 ---
 
 ## Extended Modules (`scripts/run_v3_modules.py`)
 
-Numbers come from [results/v3_modules_metrics.json](results/v3_modules_metrics.json) (full tables: [results/tables/v3_modules_summary.md](results/tables/v3_modules_summary.md)). Total runtime was `667.7 s` on the RTX 2080 with `--sr-points 4096`, seed `2026`.
+Numbers come from [results/v3_modules_metrics.json](results/v3_modules_metrics.json) (full tables: [results/tables/v3_modules_summary.md](results/tables/v3_modules_summary.md)). Total runtime was `664.3 s` on the RTX 2080 with `--sr-points 4096`, seed `2026`.
 
 > **Normalized missing values.** `json_nonfinite_conversions` is now `0`. The 22 unreached raw-CDF diagnostics (`var_995_raw_cdf`) in 32 importance-sampling replicates and the 35 absent surrender-boundary entries at `k = 5` are stored explicitly as `null` before serialization.
 
@@ -681,7 +716,7 @@ The sweep covers all 9 promoted `shape_convex` plain checkpoints and **118 slice
 
 - **PDE gate: 9/9 pass.** The largest slice RMS is `3.77e-03`, against a limit of `5e-03`.
 - **Shape gate: 9/9 pass (0/118 failing slices, strict PASS on every checkpoint).** Before `FLShapePeriodNet`, the superseded `rwf_mlp` checkpoints (`results_exp_shape_v2/old_v3_modules_backup.json`) failed 107 to 118 of 118 slices with worst Γ down to `-24.1`.
-- The older single-slice check ($t = 0.5$, 512 points) also passes strictly in all three dimensions (PDE RMS `1.284e-17` / `4.109e-04` / `8.962e-04`). See [docs/methodology.md](docs/methodology.md#162-sr-26-2-validator).
+- The older single-slice check ($t = 0.5$, 512 points) also passes strictly in all three dimensions (PDE RMS `1.338e-17` / `4.109e-04` / `8.962e-04`). See [docs/methodology.md](docs/methodology.md#162-sr-26-2-validator).
 
 ### 4. IFRS 17 with a Non-Financial Risk Adjustment
 
@@ -731,9 +766,9 @@ The first column is the earlier 10,000-policy run, the others use the 1,000-poli
 |---|---:|---:|---:|---:|---:|
 | 41×14×10 | 1.021757064 | — | — | 0.50 | 0.06 |
 | 81×26×20 | 1.021929385 | +1.7232 | — | 0.50 | 0.15 |
-| 161×51×40 | 1.022123168 | +1.9378 | -0.17 | 0.00 | 0.50 |
-| 321×101×80 | 1.022135986 | +0.1282 | 3.92 | 0.00 | 3.06 |
-| 641×201×160 | 1.022139349 | +0.0336 | 1.93 | 0.00 | 66.02 |
+| 161×51×40 | 1.022123168 | +1.9378 | -0.17 | 0.00 | 0.51 |
+| 321×101×80 | 1.022135986 | +0.1282 | 3.92 | 0.00 | 3.08 |
+| 641×201×160 | 1.022139349 | +0.0336 | 1.93 | 0.00 | 63.90 |
 
 - The standard `161×51×40` grid differs by `-0.173 bps` from a second-order Richardson extrapolation. This is a sensitivity, **not a proven error bound**.
 - Over the inception surface it differs from the `641×201×160` grid by at most `0.780 bps`.
@@ -805,17 +840,17 @@ Errors are against `FD2DSolver` on the final contract period after 25 LM steps, 
 
 | Run | Architecture | Params | ms/step | Final Loss | Median (bps) | Mean (bps) | Max (bps) |
 |---|---|---:|---:|---:|---:|---:|---:|
-| `rwf_mlp` | `rwf_mlp` | 2,370 | 42.3 | 2.59e-05 | 9.68 | 15.9 | 186.4 |
-| `mlp` | `mlp` | 2,273 | 39.0 | 3.34e-05 | 10.55 | 17.2 | 195.6 |
-| `lm_exact` | `mlp` | 521 | 26.9 | 7.83e-05 | 21.41 | 33.9 | 284.2 |
-| `modified_mlp` | `modified_mlp` | 2,529 | 55.0 | 1.88e-04 | 33.98 | 53.0 | 370.5 |
-| `lm_auto` | `modified_mlp` | 2,529 | 53.9 | 1.88e-04 | 33.98 | 53.0 | 370.5 |
-| `lm_woodbury` | `modified_mlp` | 2,529 | 55.4 | 1.88e-04 | 33.98 | 53.0 | 370.5 |
-| `lm_geodesic` | `modified_mlp` | 2,529 | 94.3 | 2.39e-04 | 40.03 | 62.9 | 424.8 |
-| `lm_cg_nystrom` | `modified_mlp` | 2,529 | 183.9 | 4.11e-04 | 45.08 | 80.7 | 548.9 |
-| `lm_cg_kfac` | `modified_mlp` | 2,529 | 240.2 | 5.10e-04 | 83.94 | 124.9 | 646.3 |
-| `lm_ntk_balance` | `modified_mlp` | 2,529 | 59.9 | 1.53e-03 | 177.09 | 240.1 | 1,106.1 |
-| `fourier_mlp` | `fourier_mlp` | 3,201 | 42.1 | 1.13e-05 | 977.82 | 2141.2 | 15,125.7 |
+| `rwf_mlp` | `rwf_mlp` | 2,370 | 42.5 | 2.59e-05 | 9.68 | 15.9 | 186.4 |
+| `mlp` | `mlp` | 2,273 | 36.7 | 3.34e-05 | 10.55 | 17.2 | 195.6 |
+| `lm_exact` | `mlp` | 521 | 26.6 | 7.83e-05 | 21.41 | 33.9 | 284.2 |
+| `modified_mlp` | `modified_mlp` | 2,529 | 54.9 | 1.88e-04 | 33.98 | 53.0 | 370.5 |
+| `lm_auto` | `modified_mlp` | 2,529 | 54.1 | 1.88e-04 | 33.98 | 53.0 | 370.5 |
+| `lm_woodbury` | `modified_mlp` | 2,529 | 54.4 | 1.88e-04 | 33.98 | 53.0 | 370.5 |
+| `lm_geodesic` | `modified_mlp` | 2,529 | 93.8 | 2.39e-04 | 40.03 | 62.9 | 424.8 |
+| `lm_cg_nystrom` | `modified_mlp` | 2,529 | 184.6 | 4.11e-04 | 45.08 | 80.7 | 548.9 |
+| `lm_cg_kfac` | `modified_mlp` | 2,529 | 238.1 | 5.10e-04 | 83.94 | 124.9 | 646.3 |
+| `lm_ntk_balance` | `modified_mlp` | 2,529 | 61.4 | 1.53e-03 | 177.09 | 240.1 | 1,106.1 |
+| `fourier_mlp` | `fourier_mlp` | 3,201 | 37.6 | 1.13e-05 | 977.82 | 2141.2 | 15,125.7 |
 
 - `rwf_mlp`, the production choice, is best by median, but its lead over `mlp` is under `1 bps`.
 - `lm_auto`, `lm_woodbury` and `modified_mlp` are the same computation, so there are nine distinct results. `lm_exact` also uses a smaller network.
@@ -850,7 +885,7 @@ A second audit covered the v3 upgrade: see [docs/v3_audit_report.md](docs/v3_aud
 | **IFRS 17 RA used market risk** | Mortality and lapse shocks, release per group | **Fixed**, shock sizes are illustrative |
 | **PDE checks covered one time slice** | 118-slice SR 26-2 sweep over nine checkpoints (`4,096` pts/slice) | **Fixed: 9/9 pass** (`0/118` failing slices, `0` violations) |
 
-**Test suite:** `429` tests, all passing in the last full CUDA run (`166.6 s`, console result, not stored in JSON).
+**Test suite:** `436` tests, all passing in the last full CUDA run (`170.6 s`, console result, not stored in JSON).
 
 ---
 
@@ -861,7 +896,7 @@ A second audit covered the v3 upgrade: see [docs/v3_audit_report.md](docs/v3_aud
 #    Installs forward-laplacian-torch>=0.4.1,<0.5, which is imported as fltorch.
 pip install -e .
 
-# 2. Run the 429 unit tests (~167 s on RTX 2080)
+# 2. Run the 436 unit tests (~171 s on RTX 2080)
 $env:PYTHONPATH = "src;tests"
 python -m unittest discover -s tests -v
 
@@ -890,7 +925,10 @@ python scripts/run_fltorch_benchmarks.py --mode standard --stages pino_v4 --pino
 python scripts/run_v3_modules.py --sr-points 4096
 python scripts/run_submodularity_kill_test.py
 
-# 10. Figure 8 and dashboard, core tables, and the documentation check
+# 10. Revision studies for the methods paper (~3.9 h). Finished jobs are reused, so use a new --out-dir to rerun them.
+python scripts/run_paper_revision_experiments.py --stages all --device cuda --out-dir results_exp_paper
+
+# 11. Figure 8 and dashboard, core tables, and the documentation check
 python scripts/run_fltorch_benchmarks.py --stages plots dashboard
 python scripts/generate_report.py --metrics results/metrics.json --out-dir results/tables
 python scripts/verify_docs_consistency.py
@@ -932,7 +970,7 @@ PinnSurance/
 │   ├── methodology.md                         # Numerical methods & full results
 │   ├── theory_derivations.md                  # 15 theorems with proofs
 │   ├── pinnsurance_report.tex / .pdf          # Technical report
-│   ├── shape_preserving_fl_qvi_paper.tex / .pdf # Standalone 8-page methods paper (FLShapePeriodNet)
+│   ├── shape_preserving_fl_qvi_paper.tex / .pdf # Standalone methods paper with appendix (FLShapePeriodNet)
 │   └── v3_audit_report.md                     # Historical v3 audit (unchanged)
 ├── scripts/
 │   ├── run_all_experiments.py                 # Core staged CLI runner (quick / standard / paper)
@@ -941,7 +979,8 @@ PinnSurance/
 │   ├── run_v3_modules.py                      # Extended modules CLI (calibration, SR 26-2, IFRS 17, hedging, fair fee, ...)
 │   ├── run_gap_tightening.py                  # High-budget dual brackets & discretization sensitivity
 │   ├── run_submodularity_kill_test.py         # 3-grid 2D FD submodularity (V_wa <= 0) kill-test
-│   ├── build_shape_paper_tables.py            # Reproducible tables, figures & controls for the 8-page paper
+│   ├── build_shape_paper_tables.py            # Reproducible tables, figures & controls for the methods paper
+│   ├── run_paper_revision_experiments.py      # Revision studies: ablation, refined brackets, 5 seeds, 2 regimes
 │   ├── verify_docs_consistency.py             # Checks the docs against the metrics files
 │   └── generate_report.py                     # Core CSV + Markdown report generator
 ├── src/pinnsurance/
@@ -988,10 +1027,11 @@ PinnSurance/
 │       ├── plots_extended.py                  # Extended 300 DPI publication figures (Fig 5-7)
 │       ├── plots_fltorch.py                   # fltorch publication figure (Fig 8)
 │       └── dashboard.py                       # Self-contained offline HTML5 executive dashboard builder
-├── tests/                                     # 429 unit tests covering solvers, models, hedging, S2, extended modules & viz
+├── tests/                                     # 436 unit tests covering solvers, models, hedging, S2, extended modules & viz
 ├── results_exp_gap/                           # Dual-gap and discretization study
 ├── results_exp_plain/                         # Shape-penalty pilot (not promoted)
 ├── results_exp_ratchet/                       # Ratchet counterfactual & pre-fix backup
+├── results_exp_paper/                         # Revision studies: ablation, refined brackets, 5 seeds & 2 regimes
 └── results/
     ├── metrics.json                           # Core machine-readable metrics
     ├── upgrades_metrics.json                  # v2 upgrades machine-readable metrics

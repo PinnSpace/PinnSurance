@@ -44,6 +44,11 @@ SOURCES = {
     "old_fl": "results_exp_shape_v2/old_plain_backup.json",
     "old_v3": "results_exp_shape_v2/old_v3_modules_backup.json",
     "submod": "results/submodularity_kill_test.json",
+    "ablation": "results_exp_paper/controlled_ablation.json",
+    "refine": "results_exp_paper/shape_dual_refinement.json",
+    "seeds5": "results_exp_paper/robustness_seeds5.json",
+    "regimes": "results_exp_paper/robustness_regimes4d.json",
+    "pre_fix": "results_exp_paper/pre_fix_backup/fltorch_metrics.json",
 }
 # Built by a separate job, so they may be missing while the documents already link to them.
 PENDING_TARGETS = {"docs/pinnsurance_report.pdf", "docs/pinnsurance_report.tex"}
@@ -277,11 +282,124 @@ def check_submod(c: Checker, s: dict[str, Any]) -> None:
               f"{ic['max_v_wa']:.2e}", f"{ic['pos_to_neg_ratio']:.2e}",
               f"{ac['max_positive_rect_bps']:.4f}", f"{ac['max_v_wa']:.2e}")
     chk = sub["finest_grid_shape_net_check"]
+    c.source(chk["t0_inception_pinn"] == s["fl"]["pinn2d"]["pinn_price"], "kill-test uses the current 2D checkpoint")
     c.text_in(BOTH, "submod hotspot",
               f"{chk['t0_inception_signed_err_bps']:+.3f}",
-              f"{chk['surface_51x31_t0']['median_abs_err_bps']:.3f}",
+              *(f"{chk['surface_51x31_t0'][k]:.3f}" for k in ("median_abs_err_bps", "mean_abs_err_bps", "max_abs_err_bps")),
               f"{chk['hotspots']['interior_cellwise_v_wa']['signed_err_bps']:+.3f}",
               f"{chk['hotspots']['all_cellwise_v_wa']['signed_err_bps']:+.3f}")
+
+
+def check_revision(c: Checker, s: dict[str, Any]) -> None:
+    """Revision studies in ``results_exp_paper/``."""
+    fl, arms, hardware = s["fl"], s["ablation"]["ablation4d"], s["ablation"]["hardware_rwf"]
+    refine, seeds5, regimes = s["refine"]["dimensions"], s["seeds5"]["dimensions"], s["regimes"]["regimes"]
+
+    def failing(q: dict[str, Any]) -> tuple[int, int]:
+        m = q["shape_audit"]["summary"]
+        return m["n_slices_failing_99pct"], m["n_slices_failing_strict"]
+
+    def run_row(docs: str | Iterable[str], label: str, q: dict[str, Any]) -> None:
+        o = q["oos"]
+        c.row(docs, "revision run " + label, label, f"{q['params_k']:,}", f"{q['rows']:,}", f"{q['config']['w_no_arb']:g}",
+              f"{q['pinn_price']:.5f}", pm(o["price"], o["std_err"]), f"{o['pinn_minus_oos_bps']:+.1f}",
+              f"{q['mean_pde_rmse']:.2e}", "{} / {}".format(*failing(q)), f"{q['train_elapsed_sec']:.1f}")
+
+    # Same-hardware baseline and matched-budget ablation
+    for d, name in LABEL.items():
+        run_row(BOTH, f"{name}, hardware_rwf", hardware[d])
+    for name, q in arms.items():
+        run_row(METHOD, name, q)
+        c.source(failing(q) == ((0, 0) if name.startswith("shape") else (118, 118)), f"{name}: 0/118 or 118/118 slices fail")
+    rwf, shape = arms["rwf_47x3_nopen"], arms["shape_s8_a10"]
+    run_row(README, "4D matched, rwf_47x3_nopen", rwf)
+    run_row(README, "4D matched, shape_s8_a10", shape)
+    c.source(rwf["rows"] == shape["rows"] and rwf["steps"] == shape["steps"] and rwf["solver_k"] == shape["solver_k"]
+             and rwf["config"]["w_no_arb"] == shape["config"]["w_no_arb"] == 0.0, "matched arms share rows, steps and solver")
+    ratio, gain = rwf["mean_pde_rmse"] / shape["mean_pde_rmse"], 1e4 * (shape["oos"]["price"] - rwf["oos"]["price"])
+    times = (f"{shape['train_elapsed_sec']:.1f}", f"{rwf['train_elapsed_sec']:.1f} s")
+    c.row(README, "matched pair", "At matched budget", f"{ratio:.1f}×", f"{gain:.1f} bps",
+          f"{shape['train_elapsed_sec'] / rwf['train_elapsed_sec']:.1f}×", *times, table=False)
+    c.row(METHOD, "matched pair", "Matched pair.", f"{ratio:.1f}×", f"{gain:.1f} bps", *times, table=False)
+    c.row(QUEUE, "matched pair", "hardware_rwf + ablation4d", f"{shape['mean_pde_rmse']:.2e}", f"{rwf['mean_pde_rmse']:.2e}",
+          f"{shape['oos']['price']:.5f}", f"{rwf['oos']['price']:.5f}", "0/118", "118/118", *times)
+    speed = [hardware[d]["train_elapsed_sec"] / fl["pinn" + d]["pinn_history"]["total_elapsed_sec"] for d in DIMS]
+    c.source(round(speed[1], 1) == 1.0, "4D training time equals the same-hardware baseline")
+    c.row(README, "same-hardware times", "Against the same-hardware", f"{speed[0]:.1f}× faster in 2D", f"{1 / speed[2]:.1f}× slower in 5D",
+          f"{hardware['2d']['pinn_price']:.5f}", f"{s['old_fl']['pinn2d']['pinn_price']:.5f}", table=False)
+
+    # Refined brackets, with the two regimes at a smaller budget
+    def bracket_row(label: str, b: dict[str, Any], grid: str, budget: str, inside: dict[str, Any]) -> None:
+        c.row(BOTH, "refined bracket " + label, label, grid, budget, pm(b["lower_bound"], b["lower_se"], 6),
+              pm(b["upper_bound"], b["upper_se"], 6), ci(b["ci95_interval"]), pm(b["mean_gap_bps"], b["gap_se_bps"], 2, True),
+              f"{b['ci95_gap_bps']:.2f}", f"{inside['n_inside']}/{inside['n']}")
+
+    last = []
+    for d, name in LABEL.items():
+        q, held = refine[d], seeds5[d]["summary"]["containment"]
+        b, up = q["final_bracket"], q["final_bracket"]["upper_run"]
+        c.source(q["checkpoint_sha256"] == fl["pinn" + d]["checkpoint_sha256"] and b["point_in_ci95"],
+                 f"{d}: refined bracket holds the current primary checkpoint")
+        bracket_row(name, b, "×".join(map(str, q["selected_grid"])), f"{b['lower_n_paths']:,} / {up['n_outer']}", held["refined"])
+        steps = [q["grid_ladder"]["paired_diffs"][k] for k in ("65x31_minus_51x21", "101x51_minus_65x31", "161x81_minus_101x51")]
+        steps.append(q["finest_grid_check"]["paired_diffs"]["201x101_minus_161x81"])
+        last.append(abs(steps[-1]["mean_diff_bps"]))
+        sub = q["substep_comparison"]
+        c.row(METHOD, "grid ladder " + d, name, *(pm(z["mean_diff_bps"], z["se_diff_bps"], 2, True) for z in steps),
+              pm(sub["mean_diff_bps"], sub["unpaired_se_diff_bps"], 2, True))
+    c.text_in((README, QUEUE), "last grid step", f"{min(last):.2f}-{max(last):.2f} bps")
+    c.text_in(METHOD, "last grid step", f"{min(last):.2f} to {max(last):.2f} bps")
+    c.text_in((README, QUEUE), "refined widths", slashed((refine[d]["final_bracket"]["ci95_gap_bps"] for d in DIMS), ".2f"))
+
+    # Five seeds
+    total = {"shape": 0, "standard": 0, "refined": 0}
+    for d, name in LABEL.items():
+        q = seeds5[d]["summary"]
+        held, n_shape = q["containment"], sum(q["shape_audit"]["passed_strict"].values())
+        c.source(q["seeds"] == ["2026", "2027", "2028", "2029", "2030"], f"{d}: five seeds")
+        total["shape"] += n_shape
+        for k in ("standard", "refined"):
+            total[k] += held[k]["n_inside"]
+        c.row(METHOD, "five seeds " + d, name, seeds_std(q["pinn_price"]), seeds_std(q["oos_price"]), f"{q['mean_pde_rmse']['mean']:.2e}",
+              f"{n_shape}/5", f"{held['standard']['n_inside']}/5", f"{held['refined']['n_inside']}/5")
+        for seed in SEEDS:
+            c.source(seeds5[d]["per_seed"][seed]["pinn_price"] == fl["pinn" + d]["per_seed"][seed]["pinn_price"],
+                     f"{d} seed {seed}: revision study uses the current checkpoint")
+    miss = 1e4 * (refine["4d"]["final_bracket"]["ci95_interval"][0] - seeds5["4d"]["per_seed"]["2030"]["pinn_price"])
+    c.source(miss > 0 and not seeds5["4d"]["summary"]["containment"]["refined"]["price_in_ci95"]["2030"], "4D seed 2030 is below")
+    for doc, start in ((README, "Five seeds, 2026-2030"), (METHOD, "In total"), (QUEUE, "| ✅ | seeds5")):
+        c.row(doc, "five-seed totals", start, *(f"{total[k]}/15" for k in ("shape", "standard", "refined")), f"{miss:.1f} bps", table=False)
+
+    # Two further 4D regimes
+    gains, gate = [], []
+    for k, q in regimes.items():
+        t, w = q["summary"], q["runs"]["rwf_s2026"]
+        shapes = [q["runs"]["shape_s" + x] for x in SEEDS]
+        dual = shapes[0]["dual_refined"]
+        gains.append(f"{t['optimal_control_gain']['shape_s2026']['gain_bps']:+.2f}")
+        gate.append(failing(w)[0])
+        c.source(all(failing(z) == (0, 0) for z in shapes) and failing(w)[1] == 118 and t["containment"]["n_inside"] == 3,
+                 f"regime {k}: 0/118 against 118/118 strict failures, 3/3 seeds inside")
+        bracket_row(f"4D regime {k}", q["refined_bracket"], f"{dual['n_w']}×{dual['n_a']}",
+                    f"{shapes[0]['oos']['n_paths']:,} / {dual['n_outer']}", t["containment"])
+        c.row(METHOD, f"regime {k} shape", f"| {k} | shape_convex", seeds_std(t["shape_pinn_price"]), seeds_std(t["shape_oos_price"]),
+              f"{sum(z['mean_pde_rmse'] for z in shapes) / 3:.2e}", "0 / 0", gains[-1])
+        c.row(METHOD, f"regime {k} rwf", f"| {k} | rwf_mlp", f"{w['pinn_price']:.5f}", pm(w["oos"]["price"], w["oos"]["std_err"]),
+              f"{w['mean_pde_rmse']:.2e}", "{} / {}".format(*failing(w)), f"{t['optimal_control_gain']['rwf_s2026']['gain_bps']:+.2f}")
+    short = f"{float(gains[0]):+.1f} bps"
+    c.row(README, "regimes", "Two more 4D regimes", "0/118", "118/118", f"{gate[0]} and {gate[1]}", short, f"{gains[1]} bps", table=False)
+    c.row(QUEUE, "regimes", "regimes4d", "3/3", *(f"{q['refined_bracket']['ci95_gap_bps']:.2f}" for q in regimes.values()),
+          "0/118", "118/118", f"{gate[0]} og {gate[1]}", short, f"{gains[1]} bps")
+
+    # Effect of the unified 2D formula and of the 5D tail fix
+    before, now = s["pre_fix"], fl
+    peaks = [slashed((x["pinn2d"]["per_seed"][z]["surface_err_max_bps"] for z in SEEDS), ".2f") for x in (before, now)]
+    errors = [seeds_std(x["pinn2d"]["multi_seed_summary"]["pinn_vs_fd_bps"], 2) for x in (before, now)]
+    c.row(BOTH, "unified 2D formula", " → ".join(peaks), " → ".join(errors), table=False)
+    c.source(all(before["pinn5d"]["per_seed"][z]["pinn_price"] == now["pinn5d"]["per_seed"][z]["pinn_price"] for z in SEEDS),
+             "the 5D tail fix left the stored prices unchanged")
+    for doc in BOTH:
+        c.text_in(doc, "5D tail fix", "equity factor $E(\\tau, z)$", "stays convex across $w_{\\max}$")
 
 
 def check_ratchet(c: Checker, s: dict[str, Any]) -> None:
@@ -791,7 +909,7 @@ def check_stale(c: Checker) -> None:
         (r"\b(308|321)(/308|/321)?[ -](unit )?test", "old test count"), (r"308/308", "old test count"),
         (r"2\.1347", "surrender boundary of an old checkpoint"),
         (r"0\.9\s?[x×] lower", "wrong direction of the 2D residual change"),
-        (r"\b1\.02(205|577|129)\b", "LM prices of the previous plain run"),
+        (r"\b1\.02(577|129)\b", "LM prices of the previous plain run"),
         (r"4,608|\b8,962\b|\b9,026\b", "row and parameter counts of the previous plain run"),
         (r"\b(0\.69|19\.7|25\.7) bps", "errors of the previous plain run"),
         (r"31\.4×|12\.8×|12\.9×", "variance reduction of the previous plain run"),
@@ -809,6 +927,9 @@ def check_stale(c: Checker) -> None:
         (r"provably valid|certified (primal|ci|bound|gap|interval|dual)", "brackets are sampling-only"),
         (r"matches the codebase verbatim|verified empirical", "overstated verification"),
         (r">=0\.4\.1(?!,<0\.5)", "unbounded fltorch requirement"),
+        (r"(?<![\d.,])429(?![\d.,]\d)", "old test count"), (r"\b8-(page|sider)", "page count of the first paper version"),
+        (r"retains the zero-mortality baseline slope|linear extension above .{0,20} does not", "5D tail before the fix"),
+        (r"8\.97 / 12\.45|\b9\.0 / 12\.4", "dual widths before the revision"),
     ):
         c.absent(DOCS, pattern, why)
     for pattern, why in (
@@ -816,11 +937,12 @@ def check_stale(c: Checker) -> None:
         (r"1\.13208|1\.12362", "old ratchet prices without context"),
         (r"17\.5 / 21\.1 / 22\.1", "widths from the older penalty without context"),
         (r"274,995", "forward run with double ageing"),
+        (r"\b27\.11|\b38\.73|\b15\.35|\b0\.728\b|31\.97×", "2D errors before the unified formula"),
     ):
         c.absent(DOCS, pattern, why, unless=history + r"|1-Yr Forward BOF 99\.5% VaR SCR|Bias reduced|narrowing from")
     c.text_in(README, "superseded forward run is labelled", "Superseded", "8.87%")
     c.text_in(BOTH, "variance-swap correction", "E[Y^+]")
-    c.text_in(DOCS, "test count", "429")
+    c.text_in(DOCS, "test count", "436")
     c.text_in(README, "requirement", "forward-laplacian-torch>=0.4.1,<0.5")
     c.text_in(README, "provenance", "run_manifest", "stage_runs")
     c.text_in(README, "preset aligned", "matches all 12 published plain and ratchet seeds with zero configuration differences")
@@ -892,9 +1014,11 @@ def check_structure(c: Checker, strict_links: bool) -> None:
                 c.check(f'"{flag}"' in source, "structure", f"{doc}: {script} has no option {flag}")
     c.text_in(README, "commands", "--pinn-seeds 2026 2027 2028", "--ratchet-seeds 2026 2027 2028",
               "--pino-eval-only --pino-refresh-certs", "run_v3_modules.py --sr-points 4096", "scripts/run_gap_tightening.py",
+              "scripts/run_paper_revision_experiments.py --stages all",
               "unittest discover -s tests -v", '"src;tests"', 'method="nested_mc"')
     c.text_in(README, "documents", "docs/theory_derivations.md", "docs/pinnsurance_report.pdf", "docs/pinnsurance_report.tex",
-              "docs/shape_preserving_fl_qvi_paper.pdf", "docs/shape_preserving_fl_qvi_paper.tex")
+              "docs/shape_preserving_fl_qvi_paper.pdf", "docs/shape_preserving_fl_qvi_paper.tex",
+              *(SOURCES[k] for k in ("ablation", "refine", "seeds5", "regimes")))
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -908,7 +1032,7 @@ def main(argv: list[str] | None = None) -> int:
 
     data = {k: json.loads((args.root / p).read_text(encoding="utf-8")) for k, p in SOURCES.items()}
     c = Checker(args.root)
-    for check in (check_plain, check_dual, check_pilot, check_submod, check_ratchet, check_pino, check_modules, check_baselines, check_prose):
+    for check in (check_plain, check_dual, check_pilot, check_submod, check_revision, check_ratchet, check_pino, check_modules, check_baselines, check_prose):
         check(c, data)
     check_stale(c)
     check_structure(c, args.strict_links)

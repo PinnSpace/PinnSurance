@@ -1,12 +1,12 @@
 # PinnSurance v3 Extended Modules Summary
 
-- **Device:** `cuda` | **Seed:** `2026` | **Total Elapsed:** `667.70s`
+- **Device:** `cuda` | **Seed:** `2026` | **Total Elapsed:** `664.30s`
 
 ## 1. Heston + Hull-White 1F Synthetic Market Calibration
 
 - **Quotes:** 5 x 7 synthetic implied vols with `2 bps` Gaussian noise | **Equity model:** hybrid H1-HW
 - **Fit to noisy quotes:** IV RMSE `1.653 bps` (max `3.629 bps`)
-- **Feller Ratio:** `1.7925` | **Min Corr Eig:** `0.27010` | **Runtime:** `2.00s`
+- **Feller Ratio:** `1.7925` | **Min Corr Eig:** `0.27010` | **Runtime:** `2.01s`
 
 ### Parameter Recovery
 
@@ -74,9 +74,9 @@ At-the-forward quotes of the base regime, with one standard error after `±`:
 
 | Metric | Value |
 | --- | ---: |
-| RMS Residual | `1.284e-17` |
-| Relative RMS Residual | `7.045e-18` |
-| Max Abs Residual | `5.551e-17` |
+| RMS Residual | `1.338e-17` |
+| Relative RMS Residual | `7.344e-18` |
+| Max Abs Residual | `4.857e-17` |
 | P95 Abs Residual | `2.776e-17` |
 | Median Abs Residual | `6.939e-18` |
 
@@ -90,11 +90,11 @@ At-the-forward quotes of the base regime, with one standard error after `±`:
 | Fraction V_a >= -1e-3 | `1.0000` |
 | V min | `1.9966e-01` |
 | V max | `3.3993e+00` |
-| delta min | `1.1435e-14` |
+| delta min | `1.1546e-14` |
 | delta max | `8.9328e-01` |
 | gamma min | `4.0673e-19` |
 | gamma p05 | `3.1179e-18` |
-| gamma p95 | `1.3771e+00` |
+| gamma p95 | `1.3687e+00` |
 
 ## Worst No-Arbitrage Violations by Check
 
@@ -102,31 +102,31 @@ A violation is a value below `-1e-3`. Coordinates locate the minimum of each che
 
 | Check | Violations | Min Value | Coordinates |
 | --- | ---: | ---: | --- |
-| delta | 0 | `1.1435e-14` | `w=0.2019, a=0.9037` |
+| delta | 0 | `1.1546e-14` | `w=0.2019, a=0.9037` |
 | gamma | 0 | `4.0673e-19` | `w=3.5112, a=0.0552` |
-| V_a | 0 | `1.5990e-08` | `w=3.7277, a=0.5439` |
+| V_a | 0 | `1.7179e-07` | `w=3.7486, a=0.8068` |
 
 ## Greeks Summary
 
 | Greek | Mean | Std | P05 | P95 |
 | --- | ---: | ---: | ---: | ---: |
-| `value` | `1.8224e+00` | `8.9377e-01` | `5.0924e-01` | `3.2419e+00` |
-| `delta` | `8.1378e-01` | `2.1229e-01` | `1.4308e-01` | `8.9328e-01` |
-| `gamma` | `1.9218e-01` | `5.5661e-01` | `3.1179e-18` | `1.3771e+00` |
-| `sens_a` | `9.9946e-02` | `2.2193e-01` | `4.0280e-08` | `7.9325e-01` |
-| `convex_a` | `2.6747e-01` | `6.1772e-01` | `2.5885e-15` | `1.4984e+00` |
-| `cross_wa` | `-2.0398e-01` | `5.1665e-01` | `-1.3506e+00` | `-1.0490e-16` |
-| `theta` | `2.6675e-02` | `1.4328e-02` | `3.0275e-03` | `4.8776e-02` |
+| `value` | `1.8223e+00` | `8.9381e-01` | `5.0902e-01` | `3.2419e+00` |
+| `delta` | `8.1380e-01` | `2.1230e-01` | `1.4362e-01` | `8.9328e-01` |
+| `gamma` | `1.9205e-01` | `5.5593e-01` | `3.1179e-18` | `1.3687e+00` |
+| `sens_a` | `1.0001e-01` | `2.2189e-01` | `1.7641e-05` | `7.9301e-01` |
+| `convex_a` | `2.6275e-01` | `6.1359e-01` | `2.6013e-15` | `1.3829e+00` |
+| `cross_wa` | `-2.0345e-01` | `5.1486e-01` | `-1.3750e+00` | `-1.0490e-16` |
+| `theta` | `2.6675e-02` | `1.4329e-02` | `3.0157e-03` | `4.8776e-02` |
 
 ## Top Worst-Residual Points
 
 | # | w | a | V | Residual |
 | ---: | ---: | ---: | ---: | ---: |
-| 1 | `0.7145` | `0.8842` | `8.3381e-01` | `-5.551e-17` |
-| 2 | `0.7756` | `0.8942` | `8.6132e-01` | `-4.857e-17` |
-| 3 | `0.3737` | `0.8920` | `8.1330e-01` | `-4.163e-17` |
-| 4 | `0.7622` | `0.8198` | `8.1350e-01` | `-4.163e-17` |
-| 5 | `0.6966` | `0.9411` | `8.7031e-01` | `-4.163e-17` |
+| 1 | `1.1492` | `0.9280` | `1.0945e+00` | `-4.857e-17` |
+| 2 | `0.3111` | `0.8477` | `7.7393e-01` | `-4.510e-17` |
+| 3 | `0.8781` | `0.8689` | `8.9741e-01` | `-4.510e-17` |
+| 4 | `0.7145` | `0.8842` | `8.3374e-01` | `-4.510e-17` |
+| 5 | `0.3633` | `0.9490` | `8.6373e-01` | `-4.163e-17` |
 
 ### SR 11-7 Validation — 4D (`t=0.5`)
 
@@ -452,24 +452,24 @@ All runs use `pino_4d_v4.pt`. Models one GMWB rider portfolio evolved for one ye
 
 ## 4. `fltorch` Architecture & Solver Ablation
 
-### fltorch 2D GMWB Ablation (`mode=standard`, `device=cuda`, `dtype=torch.float64`, `total=23.11s`)
+### fltorch 2D GMWB Ablation (`mode=standard`, `device=cuda`, `dtype=torch.float64`, `total=22.91s`)
 
 - **Best accuracy (median bps)**: `rwf_mlp`
 - **Fastest per step (ms/step)**: `lm_exact`
 
 | Run | Arch | Solver | Precond | Geo | NTK | Params | Steps | Time (s) | ms/step | Final Loss | Median (bps) | Mean (bps) | Max (bps) | RMSE (bps) | Inc (bps) | Status |
 | :--- | :--- | :--- | :--- | :---: | :---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | :--- |
-| rwf_mlp | rwf_mlp | auto | auto | N | N | 2370 | 25 | 1.058 | 42.3 | 2.59e-05 | 9.68 | 15.88 | 186.44 | 25.37 | 9.07 | ok |
-| mlp | mlp | auto | auto | N | N | 2273 | 25 | 0.976 | 39.0 | 3.34e-05 | 10.55 | 17.18 | 195.63 | 27.18 | 11.41 | ok |
-| lm_exact | mlp | exact | auto | N | N | 521 | 25 | 0.671 | 26.9 | 7.83e-05 | 21.41 | 33.94 | 284.21 | 52.90 | 1.69 | ok |
-| lm_auto | modified_mlp | auto | auto | N | N | 2529 | 25 | 1.348 | 53.9 | 1.88e-04 | 33.98 | 53.03 | 370.47 | 77.97 | 29.24 | ok |
-| lm_woodbury | modified_mlp | woodbury | auto | N | N | 2529 | 25 | 1.384 | 55.4 | 1.88e-04 | 33.98 | 53.03 | 370.47 | 77.97 | 29.24 | ok |
-| modified_mlp | modified_mlp | auto | auto | N | N | 2529 | 25 | 1.374 | 55.0 | 1.88e-04 | 33.98 | 53.03 | 370.47 | 77.97 | 29.24 | ok |
-| lm_geodesic | modified_mlp | auto | auto | Y | N | 2529 | 25 | 2.357 | 94.3 | 2.39e-04 | 40.03 | 62.87 | 424.85 | 93.18 | 48.17 | ok |
-| lm_cg_nystrom | modified_mlp | cg | nystrom | N | N | 2529 | 25 | 4.598 | 183.9 | 4.11e-04 | 45.08 | 80.67 | 548.92 | 124.79 | 133.56 | ok |
-| lm_cg_kfac | modified_mlp | cg | kfac | N | N | 2529 | 25 | 6.004 | 240.2 | 5.10e-04 | 83.94 | 124.94 | 646.26 | 172.65 | 303.95 | ok |
-| lm_ntk_balance | modified_mlp | auto | auto | N | Y | 2529 | 25 | 1.498 | 59.9 | 1.53e-03 | 177.09 | 240.12 | 1106.10 | 321.95 | 603.66 | ok |
-| fourier_mlp | fourier_mlp | auto | auto | N | N | 3201 | 25 | 1.053 | 42.1 | 1.13e-05 | 977.82 | 2141.19 | 15125.72 | 3344.54 | 138.58 | ok |
+| rwf_mlp | rwf_mlp | auto | auto | N | N | 2370 | 25 | 1.063 | 42.5 | 2.59e-05 | 9.68 | 15.88 | 186.44 | 25.37 | 9.07 | ok |
+| mlp | mlp | auto | auto | N | N | 2273 | 25 | 0.917 | 36.7 | 3.34e-05 | 10.55 | 17.18 | 195.63 | 27.18 | 11.41 | ok |
+| lm_exact | mlp | exact | auto | N | N | 521 | 25 | 0.666 | 26.6 | 7.83e-05 | 21.41 | 33.94 | 284.21 | 52.90 | 1.69 | ok |
+| lm_auto | modified_mlp | auto | auto | N | N | 2529 | 25 | 1.353 | 54.1 | 1.88e-04 | 33.98 | 53.03 | 370.47 | 77.97 | 29.24 | ok |
+| lm_woodbury | modified_mlp | woodbury | auto | N | N | 2529 | 25 | 1.360 | 54.4 | 1.88e-04 | 33.98 | 53.03 | 370.47 | 77.97 | 29.24 | ok |
+| modified_mlp | modified_mlp | auto | auto | N | N | 2529 | 25 | 1.372 | 54.9 | 1.88e-04 | 33.98 | 53.03 | 370.47 | 77.97 | 29.24 | ok |
+| lm_geodesic | modified_mlp | auto | auto | Y | N | 2529 | 25 | 2.345 | 93.8 | 2.39e-04 | 40.03 | 62.87 | 424.85 | 93.18 | 48.17 | ok |
+| lm_cg_nystrom | modified_mlp | cg | nystrom | N | N | 2529 | 25 | 4.616 | 184.6 | 4.11e-04 | 45.08 | 80.67 | 548.92 | 124.79 | 133.56 | ok |
+| lm_cg_kfac | modified_mlp | cg | kfac | N | N | 2529 | 25 | 5.952 | 238.1 | 5.10e-04 | 83.94 | 124.94 | 646.26 | 172.65 | 303.95 | ok |
+| lm_ntk_balance | modified_mlp | auto | auto | N | Y | 2529 | 25 | 1.534 | 61.4 | 1.53e-03 | 177.09 | 240.12 | 1106.10 | 321.95 | 603.66 | ok |
+| fourier_mlp | fourier_mlp | auto | auto | N | N | 3201 | 25 | 0.940 | 37.6 | 1.13e-05 | 977.82 | 2141.19 | 15125.72 | 3344.54 | 138.58 | ok |
 
 ## 4b. Convergence Analysis
 
@@ -477,11 +477,11 @@ All runs use `pino_4d_v4.pt`. Models one GMWB rider portfolio evolved for one ye
 
 | Grid | Inception price | Change (bps) | Observed order | Kink offset (cells) | Seconds |
 |:---|---:|---:|---:|---:|---:|
-| 41×14×10 | 1.021757064 | n/a | n/a | 0.50 | 0.060 |
-| 81×26×20 | 1.021929385 | +1.7232 | n/a | 0.50 | 0.148 |
-| 161×51×40 | 1.022123168 | +1.9378 | -0.17 | 0.00 | 0.504 |
-| 321×101×80 | 1.022135986 | +0.1282 | 3.92 | 0.00 | 3.064 |
-| 641×201×160 | 1.022139349 | +0.0336 | 1.93 | 0.00 | 66.022 |
+| 41×14×10 | 1.021757064 | n/a | n/a | 0.50 | 0.061 |
+| 81×26×20 | 1.021929385 | +1.7232 | n/a | 0.50 | 0.151 |
+| 161×51×40 | 1.022123168 | +1.9378 | -0.17 | 0.00 | 0.507 |
+| 321×101×80 | 1.022135986 | +0.1282 | 3.92 | 0.00 | 3.077 |
+| 641×201×160 | 1.022139349 | +0.0336 | 1.93 | 0.00 | 63.901 |
 
 2nd-order Richardson sensitivity (not a proven error bound): price 1.022140470, assuming p = 2. Observed order of the finest three grids 1.930. The observed orders do not settle near 2, so the grids may still be pre-asymptotic. Payoff and withdrawal kinks limit smoothness. The kink offset is the largest distance from a multiple of the free withdrawal G to the guarantee grid. When it changes between levels, part of the price change is a kink-alignment effect rather than truncation error.
 
@@ -504,10 +504,10 @@ Fine-grid 2D FD reference 241×76×60. Price errors are absolute in bps on the 5
 
 | PDE points | Budget (first/warm) | Steps taken | PDE RMSE | Terminal RMSE | Inception | Median | Mean | Max | Train (s) |
 |---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| 256 | 20/12 | 20 | 7.668e-03 | 5.395e-03 | 112.608 | 29.759 | 39.175 | 318.099 | 1.71 |
-| 512 | 35/20 | 35 | 5.305e-03 | 2.148e-03 | 65.974 | 15.942 | 23.582 | 133.228 | 2.44 |
-| 1024 | 55/30 | 55 | 3.241e-03 | 9.765e-04 | 1.614 | 9.440 | 12.081 | 65.489 | 4.28 |
-| 2048 | 80/45 | 80 | 1.757e-03 | 4.949e-04 | 1.957 | 4.533 | 5.451 | 27.778 | 10.07 |
+| 256 | 20/12 | 20 | 7.668e-03 | 5.395e-03 | 112.608 | 29.759 | 39.175 | 318.099 | 1.59 |
+| 512 | 35/20 | 35 | 5.305e-03 | 2.148e-03 | 65.974 | 15.942 | 23.582 | 133.228 | 2.48 |
+| 1024 | 55/30 | 55 | 3.241e-03 | 9.765e-04 | 1.614 | 9.440 | 12.081 | 65.489 | 4.19 |
+| 2048 | 80/45 | 80 | 1.757e-03 | 4.949e-04 | 1.957 | 4.533 | 5.451 | 27.778 | 10.12 |
 
 Observed log-log OLS slopes against PDE points are PDE RMSE -0.709, inception -2.289, surface median -0.890, surface maximum -1.158.
 
@@ -538,7 +538,7 @@ The 5D row evaluates the stochastic-mortality model at its expected hazard and p
 | 4D, mortality off | 0 | 0 | `pinn_dvr_gamma` | 25.99 | 76.93 | 0.00 | 0.00 | 0.00 | 0.00 | 0.00 | 0.0000 | 0.1845 | 0.4660 | 1.9e-10 |
 | 4D, mortality off | 10 | 0.1 | `pinn_dvr` | 107.99 | 374.90 | 35.50 | 6.06 | 15.10 | 0.00 | 56.65 | 0.5235 | 0.1959 | 0.2533 | 1.6e-10 |
 | 4D, mortality off | 10 | 0.1 | `pinn_dvr_gamma` | 153.66 | 382.36 | 36.82 | 6.04 | 14.04 | 77.49 | 134.39 | 0.0000 | 0.1845 | 0.4660 | 1.5e-10 |
-| 5D, mortality on (expected hazard) | 0 | 0 | `pinn_dvr` | 80.65 | 260.87 | 0.00 | 0.00 | 0.00 | 0.00 | 0.00 | 0.5030 | n/a | n/a | 1.7e-10 |
+| 5D, mortality on (expected hazard) | 0 | 0 | `pinn_dvr` | 80.65 | 260.87 | 0.00 | 0.00 | 0.00 | 0.00 | 0.00 | 0.5030 | n/a | n/a | 2.0e-10 |
 | 5D, mortality on (expected hazard) | 0 | 0 | `pinn_dvr_gamma` | 26.56 | 74.66 | 0.00 | 0.00 | 0.00 | 0.00 | 0.00 | 0.0000 | n/a | n/a | 2.0e-10 |
 | 5D, mortality on (expected hazard) | 10 | 0.1 | `pinn_dvr` | 102.04 | 351.85 | 34.19 | 5.33 | 14.26 | 0.00 | 53.77 | 0.5030 | n/a | n/a | 1.7e-10 |
 | 5D, mortality on (expected hazard) | 10 | 0.1 | `pinn_dvr_gamma` | 142.89 | 355.38 | 35.47 | 5.31 | 13.42 | 72.90 | 127.10 | 0.0000 | n/a | n/a | 1.8e-10 |

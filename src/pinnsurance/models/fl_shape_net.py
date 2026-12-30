@@ -27,7 +27,7 @@ def _puts(t, w, strike, rate, alpha, sigma, *, equity=None):
     """Black-Scholes puts with finite jets even at expiry and the axes."""
     stock = w * (torch.exp(-alpha * t) if equity is None else equity)
     bond = strike * torch.exp(-rate * t)
-    active = ((_value(t) > 0) & (_value(w) > 0) & (_value(strike) > 0)
+    active = ((_value(t) > 0) & (_value(stock) > 0) & (_value(strike) > 0)
               & (_value(sigma) > 0))
     mask = active.to(_value(w).dtype)
     off = 1 - mask
@@ -41,26 +41,43 @@ def _puts(t, w, strike, rate, alpha, sigma, *, equity=None):
 class FLShapePeriodNet(FLPeriodNet):
     r"""A portfolio of puts with learned nondecreasing piecewise linear strikes.
 
-    V = s exp(-alpha t) w + exp(-rt) C(a) + s sum_i p_i P(t,w,K_i(a)).
+    V = E w + exp(-rho_c t) C(a) + (1-eps) sum_i p_i P(w; K_i(a), rho_i, sigma_i)
+        + eps E a^2/(2(1+w+a)),
+
+    P(w; K, rho, sigma) = K exp(-rho t) N(-d2) - E w N(-d1).
+
     Softmax masses sum to one. C and every K start at zero and have softplus
     slopes on a common grid. Network inputs exclude w and a. Thus V_a >= 0
-    since P_K >= 0, and -exp(-alpha t) <= P_w <= 0 gives the delta bounds.
+    since P_K >= 0, and -E <= P_w <= 0 gives the delta bounds 0 <= V_w <= E.
     P_ww >= 0 gives convexity. At expiry these statements concern one-sided
-    slopes and distributional curvature. In 4D and 5D the stock leg of
-    every put is the full equity term E(t,z) w, with no outer s multiplier.
-    Each atom has its own volatility and discount rate. Thus its delta
-    lies in [-E,0]. At a=0 only E w remains. In 5D E can exceed the fee
-    baseline, with the difference included in the trainable correction.
-    The last period uses the contractual strike for every atom.
-    In 2D constant portfolio parameters give exact BS propagation for zero
-    mortality (up to the roundoff reserve below). In higher dimensions the
-    parameters may depend on time and z.
+    slopes and distributional curvature. The stock leg of every put is the
+    full equity term E w, with no outer s multiplier on the puts, and eps
+    does not scale C(a). At a=0 only E w remains.
+    The last period has C=0 and the contractual strike for every atom.
+
+    B = s exp(-alpha t) is the fee baseline. In 2D and 4D E = B. In 5D the
+    death benefit recovers part of the fees, so B < E(t,z) < 1 unless B = 1,
+    with E - B learned through one mortality output.
+    In 2D the masses and strikes are constants, rho_i = rho_c = r and
+    sigma_i = sigma are the market inputs, so every term but the reserve
+    solves the Black-Scholes PDE exactly for zero mortality. The 2D last
+    period is a single put without trainable freedom; its one parameter is
+    kept for checkpoint compatibility and has zero gradient. In 4D and 5D
+    every atom has its own volatility and discount rate, and all parameters
+    may depend on time and z.
 
     To avoid cancellation at zero delta and subnormal BS tail derivatives,
-    reserve b of the put mass for a^2/(2(1+w+a)) times the fee discount.
-    Its w slope is in [-1/2,0], curvature and a derivative are nonnegative.
-    b is 64 machine epsilons and vanishes at maturity expiry. This is a
-    perturbation of the price itself, with no clamping of reported Greeks.
+    eps = 64 machine epsilons of the put mass are replaced by the reserve
+    g = a^2/(2(1+w+a)) times E. Its w slope is in [-1/2,0], curvature and a
+    derivative are nonnegative. This is a perturbation of the price itself,
+    with no clamping of reported Greeks. The maturity payoff is exact in both
+    conventions: the 2D last period uses eps t/(dt+t), which vanishes at
+    expiry, while the 4D/5D last period keeps eps constant for t > 0 and
+    returns the payoff itself at t = 0.
+
+    Above w_max the evaluator continues V linearly in w with slope E, see
+    equity_slope. Since V_w <= E this keeps V convex across w_max; B would
+    make the 5D slope drop.
 
     This also implies V_wa <= 0, an extra assumption. There is no universal
     approximation theorem for the three requested inequalities alone. For
@@ -145,6 +162,10 @@ class FLShapePeriodNet(FLPeriodNet):
             slopes[0].fill_(-5)
             slopes[0, 0] = -3
             levels = torch.linspace(0.7, 1.3, m, device=init.device, dtype=init.dtype)
+            if self.dim == 2:
+                # The 2D stock leg is B w, so strikes start at s times the levels.
+                # The floor only keeps the parameters finite when s = 0.
+                levels = (self.slope * levels).clamp_min(1e-8)
             slopes[1:] = levels.expm1().log()[:, None]
 
     def config(self):
@@ -157,6 +178,38 @@ class FLShapePeriodNet(FLPeriodNet):
 
     def tail_slope(self, tau):
         return self.slope * torch.exp(-self.alpha * tau)
+
+    def _equity(self, t, mu, raw):
+        """Equity factor E(t,z) from the raw network outputs, on tensors or jets."""
+        base = self.tail_slope(t)
+        if self.dim != 5:
+            return base
+        # For small fees and mortality the recovered fraction of lost
+        # fees is approximately mu * remaining life / 2.
+        future = (1 - self.slope) / max(self.alpha, 1e-8)
+        odds = (.5 * (_positive(mu) + .001) * (t + future)
+                * torch.exp(3 * torch.tanh(raw[:, -1:])))
+        return base + (1 - base) * (odds / (1 + odds))
+
+    def equity_slope_from_tz(self, tz):
+        """E at rows (tau, *z), shape (N, 1). Also runs on the jets of fltorch."""
+        if self.dim != 5:
+            return self.tail_slope(tz[:, :1])
+        lo = torch.cat((self.x_low[:1], self.x_low[3:]))
+        hi = torch.cat((self.x_high[:1], self.x_high[3:]))
+        raw = self.net((2 * tz - hi - lo) / (hi - lo))
+        return self._equity(tz[:, :1], tz[:, -1:], raw)
+
+    def equity_slope(self, tau, *z):
+        """Slope E(tau,z) of the linear extension above w_max, shape (N,).
+
+        E is the coefficient of w at a = 0 and bounds V_w for every a. It equals
+        tail_slope except in 5D.
+        """
+        if self.dim != 5:
+            return self.tail_slope(tau.reshape(-1).to(self.dtype))
+        tz = torch.stack([y.reshape(-1).to(self.dtype) for y in (tau, *z)], dim=1)
+        return self.equity_slope_from_tz(tz)[:, 0]
 
     def baseline(self, tau, w, a, *z):
         # Keep the entire put in the correction, including at maturity.
@@ -177,27 +230,26 @@ class FLShapePeriodNet(FLPeriodNet):
         if self.dim != 2:
             return self._factor_correction(x)
         t, w, a = x[:, :1], x[:, 1:2], x[:, 2:3]
-        reserve = 64 * torch.finfo(self.dtype).eps
-        if self.use_put_baseline:
-            reserve = reserve * (t / (self.dt + t))
-        guard = self.tail_slope(t) * a * a / (2 * (1 + w + a))
-        return (1 - reserve) * self._portfolio(x) + reserve * guard
-
-    def _portfolio(self, x):
-        t, w, a = x[:, :1], x[:, 1:2], x[:, 2:3]
+        B = self.tail_slope(t)
+        eps = 64 * torch.finfo(self.dtype).eps
         raw = self.net(t * 0 + 1)
-        rate, sigma = self.bs_r, t * 0 + self.bs_sigma
+        sigma = t * 0 + self.bs_sigma
         if self.use_put_baseline:
+            eps = eps * (t / (self.dt + t))
             strike = a - self.kappa * _positive(a - self.g_step)
-            sigma = sigma * torch.exp(torch.tanh(raw))
-            return self.slope * _puts(t, w, strike, rate, self.alpha, sigma)
-
-        m = self.n_strikes
-        weights = torch.softmax(raw[:, :m], dim=1)
-        curves = self._curves(a, raw[:, m:])
-        puts = _puts(t, w, curves[:, 1:], rate, self.alpha, sigma)
-        return (torch.exp(-rate * t) * curves[:, :1]
-                + self.slope * (weights * puts).sum(dim=1, keepdim=True))
+            cash = 0
+            # The zero factor keeps the volatility fixed and the parameter in the LM graph.
+            put = _puts(t, w, strike, self.bs_r, self.alpha,
+                        sigma * torch.exp(0.0 * raw), equity=B)
+        else:
+            m = self.n_strikes
+            p = torch.softmax(raw[:, :m], dim=1)
+            curves = self._curves(a, raw[:, m:])
+            cash = torch.exp(-self.bs_r * t) * curves[:, :1]
+            puts = _puts(t, w, curves[:, 1:], self.bs_r, self.alpha, sigma, equity=B)
+            put = (p * puts).sum(dim=1, keepdim=True)
+        guard = B * a * a / (2 * (1 + w + a))
+        return cash + (1 - eps) * put + eps * guard
 
     def _curves(self, a, raw):
         slopes = F.softplus(raw).reshape(-1, self.n_strikes + 1, self.n_a_gates)
@@ -218,15 +270,10 @@ class FLShapePeriodNet(FLPeriodNet):
         sigma = torch.sqrt(1e-4 + _positive(v - 1e-4)) * torch.exp(
             1.5 * torch.tanh(raw[:, m:2 * m]))
         base = self.tail_slope(t)
-        equity = base
+        mu = x[:, 5:6]
+        equity = self._equity(t, mu, raw)
         if self.dim == 5:
-            mu = _positive(x[:, 5:6])
-            r = r + mu
-            # For small fees and mortality the recovered fraction of lost
-            # fees is approximately mu * remaining life / 2.
-            future = (1 - self.slope) / max(self.alpha, 1e-8)
-            odds = .5 * (mu + .001) * (t + future) * torch.exp(3 * torch.tanh(raw[:, -1:]))
-            equity = base + (1 - base) * (odds / (1 + odds))
+            r = r + _positive(mu)
         rate = r + .5 * torch.tanh(raw[:, 2 * m:3 * m])
         reserve = 64 * torch.finfo(self.dtype).eps
         if self.use_put_baseline:

@@ -6,7 +6,7 @@
 \usepackage[T1]{fontenc}
 \usepackage[utf8]{inputenc}
 \usepackage{lmodern}
-\usepackage[margin=2.0cm]{geometry}
+\usepackage[margin=2.1cm]{geometry}
 \usepackage{amsmath,amssymb,amsthm,mathtools}
 \usepackage{booktabs,array}
 \usepackage{graphicx}
@@ -46,8 +46,9 @@
 \maketitle
 \vspace{-0.6cm}
 \begin{abstract}\noindent
-We price a guaranteed withdrawal contract, an impulse-control problem with one convex wealth variable and up to three stochastic factors, by a backward sequence of small physics-informed networks. Each network is a mixture of Black--Scholes puts whose strikes are nondecreasing functions of the benefit base. The value then satisfies $0\le V_w\le1$, $V_{ww}\ge0$ and $V_a\ge0$ by construction, without clamping of derivatives, and is trained in double precision by a Levenberg--Marquardt method on forward-Laplacian residuals. Over three seeds in two, four and five dimensions, all nine models pass a shape audit that nine earlier unconstrained networks fail, and the seed-to-seed price deviation falls from \V{old.2d.sd}, \V{old.4d.sd} and \V{old.5d.sd} to \V{new.2d.sd}, \V{new.4d.sd} and \V{new.5d.sd} basis points (bps) of premium. Training takes \V{speed.2d}, \V{speed.4d} and \V{speed.5d} times as long as before, so the five-dimensional model is slower.
-Three limitations qualify these results. (a) The representation also imposes submodularity, $V_{wa}\le0$, which we do not prove for the contract. Finite-difference reference solutions violate it in a thin band near $a-w\approx G$, with $G$ the free withdrawal. A control calculation attributes these small violations to interpolation in the reference solver, but the property remains an assumption. (b) The construction covers one-dimensional convex wealth with multi-dimensional stochastic factors. It does not cover general multi-asset or non-convex payoffs. (c) The accompanying primal--dual brackets are sampling-based estimates with a discretization shift that is not zero and is comparable to the estimated gap.
+We price a guaranteed withdrawal contract, an impulse-control problem with one convex wealth variable and up to three stochastic factors, by a backward sequence of small physics-informed networks. Each network is a mixture of Black--Scholes puts whose strikes are nondecreasing functions of the benefit base. The value then satisfies $0\le V_w\le1$, $V_{ww}\ge0$ and $V_a\ge0$ by construction, without clamping of derivatives, and is trained in double precision by a Levenberg--Marquardt method on forward-Laplacian residuals. The two-dimensional case satisfies the interior PDE up to the machine-scale reserve and isolates the fit at the anniversaries and its backward propagation. The four- and five-dimensional cases test the full PDE solver.
+Over five seeds in each dimension all \V{s5.pass} models pass a shape verification that nine earlier unconstrained networks fail, and seed deviations are \V{s5.2d.sd}, \V{s5.4d.sd} and \V{s5.5d.sd} basis points (bps) of premium. In a 4D ablation on one machine, a control matched in parameters per interior period ($k<M$), residual rows and linear solver has a \V{abl.pde} times larger residual, and the constrained network takes \V{abl.time} times as long to train. Refined primal--dual brackets have estimated gaps of \V{ref.2d.gap}, \V{ref.4d.gap} and \V{ref.5d.gap}~bps.
+Three limitations qualify these results. (a) The representation also imposes submodularity, $V_{wa}\le0$, which we do not prove for the contract. A control calculation attributes small violations in finite-difference solutions to interpolation, but the property remains an assumption. (b) The construction covers one-dimensional convex wealth, not general multi-asset or non-convex payoffs. (c) The brackets are sampling-based estimates. State-grid refinement now changes them by much less than the 4D and 5D gaps, but their time-stepping error is not resolved.
 \end{abstract}
 
 %======================================================================
@@ -56,18 +57,18 @@ Three limitations qualify these results. (a) The representation also imposes sub
 A guaranteed minimum withdrawal benefit lets the holder of an investment account withdraw a guaranteed total amount, whatever the account earns \cite{milevsky,dai}. The holder chooses the withdrawals, so the price solves a quasi-variational inequality (QVI): a linear parabolic equation between anniversaries, coupled by a maximization at each anniversary \cite{chen}. In the state $(w,a)$ of account wealth and remaining benefit base the problem is routine for finite differences (FD). With stochastic variance, interest rate and mortality intensity it has five state variables, and a tensor grid becomes expensive. Physics-informed networks \cite{raissi} avoid the grid but raise three numerical difficulties.
 
 \begin{enumerate}[label=(\roman*)]
-\item \emph{Dimension.} We solve the same contract with state $(w,a)$ under Black--Scholes dynamics (2D), $(w,a,v,r)$ with Heston variance and a Hull--White rate (4D), and $(w,a,v,r,\mu)$ with a stochastic mortality intensity (5D). An FD reference exists only in 2D.
+\item \emph{Dimension.} We solve the same contract with state $(w,a)$ under Black--Scholes dynamics (2D), $(w,a,v,r)$ with Heston variance and a Hull--White rate (4D), and $(w,a,v,r,\mu)$ with a stochastic mortality intensity (5D). An FD reference exists only in 2D. In 2D our representation satisfies the interior PDE up to the machine-scale reserve, so this case isolates the fitting of the anniversary data and the backward propagation of its errors. Only 4D and 5D test the full PINN as a PDE solver.
 \item \emph{Derivatives and convexity.} Policies and dual penalties use $V_w$, $V_{ww}$ and $V_a$, whose signs are known. A network with small residuals can still violate them. Penalizing violations introduces a second objective, which in our experiments competes with the first (Section~\ref{sec:neg}).
 \item \emph{Backward propagation.} Each anniversary applies a maximum to the previous network. Its errors, kinks and spurious curvature become the terminal data of the next problem.
 \end{enumerate}
 
-We address (ii) and (iii) by restricting the function class. Networks that are convex or monotone by construction are well known \cite{amos,dugas}, and a call or put portfolio with positive weights is the classical representation of a convex payoff \cite{breeden}. The contribution here is a portfolio adapted to a two-parameter obstacle problem, an elementary proof of what the class does and does not contain, its training by second-order least squares, and an evaluation that reports the failures alongside the gains.
+We address (ii) and (iii) by restricting the function class. Networks that are convex or monotone by construction are well known \cite{amos,dugas}, and a call or put portfolio with positive weights is the classical representation of a convex payoff \cite{breeden}. The contribution here is a portfolio adapted to a two-parameter obstacle problem, an elementary proof of what the class does and does not contain, its training by second-order least squares, and an evaluation with controlled ablations, several seeds and parameter regimes that reports the failures alongside the gains.
 
 \paragraph{Problem} Let $x^+=\max(x,0)$. The contract has $M=10$ annual periods of length $d$, free withdrawal $G=0.10$, penalty rate $\kappa=0.10$ and fee $\alpha=0.015$. Wealth, base and value are in units of the initial premium. Put $f(x)=x-\kappa(x-G)^+$. In period $k$ write $\tau=kd-t$ and collect the exogenous factors in $z$. Between anniversaries
 \begin{equation}\label{eq:pde}
 \partial_\tau V=\tfrac12\operatorname{tr}\bigl(A\nabla^2V\bigr)+b\cdot\nabla V-(r+\lambda)V+\lambda w ,
 \end{equation}
-where $A$ and $b$ act on $(w,z)$, $\lambda$ is the mortality intensity ($\mu$ in 5D, zero in 2D and 4D) and $\lambda w$ is the death benefit. The base $a$ is a parameter. At maturity $V=\max\{w,f(a)\}$. At an earlier anniversary, with $U$ the value just after the decision,
+where $A$ and $b$ act on $(w,z)$, $\lambda$ is the mortality intensity ($\mu$ in 5D, zero in 2D and 4D) and $\lambda w$ is the death benefit. The base $a$ is a parameter. Appendix~\ref{app:spec} states the dynamics, the PDEs and all parameters. At maturity $V=\max\{w,f(a)\}$. At an earlier anniversary, with $U$ the value just after the decision,
 \begin{equation}\label{eq:jump}
 V(0,w,a,z)=\mathcal H U:=\max\Bigl\{w-\kappa\bigl(w-\min(G,a)\bigr)^+,\ \sup_{0\le\gamma\le a}\bigl[f(\gamma)+U\bigl((w-\gamma)^+,a-\gamma,z\bigr)\bigr]\Bigr\}.
 \end{equation}
@@ -76,7 +77,7 @@ V(0,w,a,z)=\mathcal H U:=\max\Bigl\{w-\kappa\bigl(w-\min(G,a)\bigr)^+,\ \sup_{0\
 Assume integrable payments, exogenous factors and nonnegative wealth multipliers that do not depend on $(w,a)$. The exact value is nondecreasing in $w$ and $a$ and convex in $w$.
 \end{proposition}
 \begin{proof}
-The maturity payoff has these properties. Between decisions wealth is multiplied by a nonnegative factor independent of $(w,a)$, so discounting and taking expectations preserves them. In \eqref{eq:jump}, $w\mapsto(w-\gamma)^+$ is convex and nondecreasing, and so is its composition with $U(\cdot,a-\gamma,z)$. The supremum over $\gamma\in[0,a]$, a set that does not depend on $w$ and grows with $a$, preserves both properties, and a larger $a$ leaves a larger base after any fixed $\gamma$. The first branch of \eqref{eq:jump} is concave in $w$, but with $m=\min(G,a)$ it may be replaced by the affine function $\ell(w)=(1-\kappa)w+\kappa m$. The two agree for $w\ge m$. For $w\le m$ we have $w\le\ell(w)\le m$, and withdrawing $\gamma=m$ already gives at least $m$. Backward induction completes the proof.
+The maturity payoff has these properties. Conditional on the factor path, wealth between decisions is $W_u=wX_u$ with $X_u\ge0$ independent of $(w,a)$, so the discounted death-benefit source $\lambda W_u$ contributes a nonnegative linear function of $w$ that does not depend on $a$. Adding it, discounting and taking expectations therefore preserve monotonicity, wealth convexity and also submodularity between decisions, although this does not show that the intervention maximum preserves submodularity (Section~\ref{sec:kill}). In \eqref{eq:jump}, $w\mapsto(w-\gamma)^+$ is convex and nondecreasing, and so is its composition with $U(\cdot,a-\gamma,z)$. The supremum over $\gamma\in[0,a]$, a set that does not depend on $w$ and grows with $a$, preserves both properties, and a larger $a$ leaves a larger base after any fixed $\gamma$. The first branch of \eqref{eq:jump} is concave in $w$, but with $m=\min(G,a)$ it may be replaced by the affine function $\ell(w)=(1-\kappa)w+\kappa m$. The two agree for $w\ge m$. For $w\le m$ we have $w\le\ell(w)\le m$, and withdrawing $\gamma=m$ already gives at least $m$. Backward induction completes the proof.
 \end{proof}
 
 %======================================================================
@@ -96,33 +97,35 @@ The weights $p=\operatorname{softmax}(\cdot)$ sum to one. With knots $\xi_j$ div
 \begin{equation}\label{eq:strike}
 K_i(a)=\sum_{j=1}^{10}\operatorname{softplus}(\theta_{ij})\bigl[(a-\xi_{j-1})^+-(a-\xi_j)^+\bigr],
 \end{equation}
-and $C$ has the same form, so $C(0)=K_i(0)=0$ and all slopes are nonnegative. The last period sets $C=0$ and uses the contractual strike $K_i=f(a)$. The \emph{tail reserve} $\eps=64\,\eps_{\rm mach}$ replaces a round-off fraction of the puts by the convex function $g$. It keeps $V_w$, $V_{ww}$ and, for $a>0$, $V_a$ positive in floating point where the normal tails underflow. It changes the price, by an amount of order $\eps$, and does not alter reported derivatives. It is switched off at maturity.
+and $C$ has the same form, so $C(0)=K_i(0)=0$ and all slopes are nonnegative. The last period sets $C=0$ and uses the contractual strike $K_i=f(a)$. The \emph{tail reserve} $\eps=64\,\eps_{\rm mach}$ replaces a round-off fraction of the puts by the convex function $g$. It keeps $V_w$, $V_{ww}$ and, for $a>0$, $V_a$ positive in floating point where the normal tails underflow. It changes the price, by an amount of order $\eps$, and does not alter reported derivatives.
 
-\paragraph{Two dimensions} All parameters are constants in $(\tau,w,a)$, with $\rho_i=\rho_c=r$, $\sigma_i=\sigma$ and $E=B$. (In the code the 2D strikes carry a factor $s_k$ and $1-\eps$ also multiplies $C$.) Every term of \eqref{eq:net} except the reserve then solves \eqref{eq:pde} with $\lambda=0$. The network has no interior error to learn, only the anniversary data. The last period is a single Black--Scholes put, exact at initialization, and is not trained.
+\paragraph{Two dimensions} All parameters are constants in $(\tau,w,a)$, with $\rho_i=\rho_c=r$, $\sigma_i=\sigma$ and $E=B$, and the code evaluates \eqref{eq:net} as written. Every term except the reserve then solves \eqref{eq:pde} with $\lambda=0$. Up to the machine-scale reserve, the network has no interior error to learn, only the anniversary data. The last period is a single Black--Scholes put, exact at initialization, and is not trained. One convention still differs between dimensions. In the last period the 2D code replaces $\eps$ by $\eps\,\tau/(d+\tau)$, which vanishes at maturity, whereas the 4D and 5D code keeps $\eps$ constant for $\tau>0$ and returns the payoff itself at $\tau=0$. Both reproduce the payoff exactly.
 
 \paragraph{Four and five dimensions} A SiLU network with two hidden layers and inputs $(\tau,z)$, never $w$ or $a$, produces the logits, the slopes and per-atom parameters
 \begin{equation}\label{eq:atoms}
 \sigma_i(\tau,z)=\sqrt{\max(\bar v,10^{-4})}\;e^{1.5\tanh\eta_i},\qquad
 \rho_i=r_{{\rm eff},i}(\tau,z)=\bar r+\mu^++\tfrac12\tanh\zeta_i ,
 \end{equation}
-and similarly $\rho_c$, without $\mu^+$ in 4D. Here $\bar v$ and $\bar r$ are fixed rational approximations to the time-averaged mean-reverting factors. They set the starting point and are corrected by $\eta_i$ and $\zeta_i$. In 4D again $E=B$. In 5D the death benefit returns full wealth, so the large-wealth slope exceeds $B$, and we use
+and similarly $\rho_c$, without $\mu^+$ in 4D. Here $\bar v$ and $\bar r$ are fixed rational approximations to the time-averaged mean-reverting factors (Appendix~\ref{app:prior}). They set the starting point and are corrected by $\eta_i$ and $\zeta_i$. In 4D again $E=B$. In 5D the death benefit returns full wealth, so the large-wealth slope exceeds $B$, and we use
 \begin{equation}\label{eq:E}
-E(\tau,z)=B+(1-B)\frac{o}{1+o},\qquad o=\tfrac12\bigl(\mu^++10^{-3}\bigr)\Bigl(\tau+\frac{1-s_k}{\alpha}\Bigr)e^{3\tanh\chi},
+E(\tau,z)=B+(1-B)\frac{o}{1+o},\qquad o=\tfrac12\bigl(\mu^++10^{-3}\bigr)\Bigl(\tau+\frac{1-s_k}{\max(\alpha,10^{-8})}\Bigr)e^{3\tanh\chi},
 \end{equation}
 which lies in $[B,1]$ for every output $\chi$. The factor $o$ starts from the first-order fraction of future fees saved by death.
+
+\paragraph{Outside the training box} For $w>w_{\max}$ the evaluator continues the value linearly in $w$ with slope $E(\tau,z)$, and other coordinates are projected onto the box. Since $V_w\le E$ inside, the continued value has a nonnegative slope jump and is convex across $w_{\max}$. The factor derivatives there include the term $(w-w_{\max})\,\partial E/\partial z$, obtained in forward mode by the same operator as the network derivatives and without backpropagation. The derivative with respect to a factor that is itself projected is zero. States with both $w$ and $a$ at most $10^{-7}$ count as exhausted and are assigned the value zero, so the shape statements below hold for the evaluator only outside that corner.
 
 \begin{table}[t]\centering\footnotesize\setlength{\tabcolsep}{4.5pt}
 \caption{Parameters per period, residual rows and linear solver. The number of Levenberg--Marquardt (LM) steps is for fresh and warm-started periods. The last column is the earlier unconstrained network with factorized weights.}\label{tab:arch}
 \Tab{arch}
 \end{table}
 
-\paragraph{Residuals and optimizer} The forward Laplacian \cite{forwardlap} carries $(u,\nabla u,\mathcal Lu)$ through each layer, with $\mathcal Lu=\frac12\operatorname{tr}(A\nabla^2u)+b\cdot\nabla u$ and $\mathcal L\phi(y)=\phi'(y)\mathcal Ly+\frac12\phi''(y)\nabla y^\top A\nabla y$, so one forward pass gives the residual of \eqref{eq:pde}. The loss is a weighted sum of mean squares over fixed scrambled Sobol points: the interior equation (weight 1, tapered by $\tau/(\tau+0.03\,d)$), the equation at $w=0$ (2), $V_{ww}=0$ at $w_{\max}$ (1), the anniversary data (\texttt{w\_term}~$=25$), the homogeneous case $a=0$ (10) and $V=0$ at $w=a=0$ (20). The shape penalty is off (\texttt{w\_no\_arb}~$=0$). Anniversary targets use 41 candidate withdrawals including the kinks, followed by six golden-section steps. A fraction $0.15$ of the interior and anniversary points follows an approximate law of the states reachable from inception, and $0.10$ lies near the inception state.
+\paragraph{Residuals and optimizer} The forward Laplacian \cite{forwardlap} carries $(u,\nabla u,\mathcal Lu)$ through each layer, with $\mathcal Lu=\frac12\operatorname{tr}(A\nabla^2u)+b\cdot\nabla u$ and $\mathcal L\phi(y)=\phi'(y)\mathcal Ly+\frac12\phi''(y)\nabla y^\top A\nabla y$, so one forward pass gives the residual of \eqref{eq:pde}. The loss is a weighted sum of mean squares over fixed scrambled Sobol points. Its blocks are the interior equation, the equation at $w=0$, $V_{ww}=0$ at $w_{\max}$, the anniversary data, the case $a=0$ and $V=0$ at $w=a=0$ (Table~\ref{tab:loss}). The shape penalty is off. Anniversary targets use 41 candidate withdrawals including the kinks, followed by six golden-section steps. A fraction $0.15$ of the interior and anniversary points follows an approximate law of the states reachable from inception, and $0.10$ lies near the inception state.
 
 With residual vector $R$ and exact layerwise Jacobian $J$ in double precision, the \texttt{fltorch} step with identity scaling is
 \begin{equation}\label{eq:lm}
 \delta=-(J^\top J+\nu I)^{-1}J^\top R=-J^\top(JJ^\top+\nu I)^{-1}R .
 \end{equation}
-The first form is solved by Cholesky factorization, the second (Woodbury) form when there are fewer rows than parameters (Table~\ref{tab:arch}). A step is accepted only if it lowers the loss. Points are refreshed by residual size after 60\% of the steps, and the weights with the lowest loss on a separate held-out pool are kept. Earlier periods start from their successor. The layerwise Jacobian was used in all \V{arch.trained} trained periods, with \V{arch.fallback} fallbacks to automatic differentiation.
+The first form is solved by Cholesky factorization, the second (Woodbury) form when there are fewer rows than parameters (Table~\ref{tab:arch}). A step is accepted only if it lowers the loss. Points are refreshed by residual size after 60\% of the steps, and the weights with the lowest loss on a separate held-out pool are kept. Earlier periods start from their successor. The layerwise Jacobian was used in all \V{arch.trained} trained periods of the five seeds, without a fallback to automatic differentiation.
 
 \paragraph{Error propagation} The operator $\mathcal H$ is nonexpansive in the supremum norm. In 2D the propagation between anniversaries is exact up to the reserve and domain truncation. If $e_j$ is the anniversary misfit of period $j<M$, the error at the start of period $k$ is therefore at most $\sum_{j=k}^{M-1}e^{-r(j-k+1)d}\lVert e_j\rVert_\infty$. Errors add but are not amplified, and the propagated data keep the shape of Proposition~\ref{prop:exact}. In 4D and 5D the interior residual adds a further term, for which we have no bound.
 
@@ -134,7 +137,7 @@ Let $w,a\ge0$, $\tau>0$, $\alpha\ge0$, $0\le s_k\le1$, $0\le\kappa\le1$, $\sigma
 \[
 \tfrac{\eps}{2}E\le V_w\le E\le1,\qquad V_{ww}\ge0,\qquad V_a\ge0 .
 \]
-At strike knots, at $a=G$ in the last period, and in degenerate cases of \eqref{eq:put}, the statements hold for one-sided derivatives and the distributional second derivative. They hold in the same sense at $\tau=0$.
+At strike knots, at $a=G$ in the last period, and in degenerate cases of \eqref{eq:put}, the statements hold for one-sided derivatives and the distributional second derivative. At $\tau=0$ the same one-sided and distributional inequalities hold, with effective reserve $\eps=0$ ($0\le V_w\le E\le1$) in the last period.
 \end{theorem}
 \begin{proof}
 The put is convex in $w$ with $P_w=-E\Phi(-d_1)\in[-E,0]$, and $P_K=e^{-\rho\tau}\Phi(-d_2)\ge0$. Direct differentiation gives
@@ -145,10 +148,10 @@ Since $\sum_ip_i=1$, we get $V_w=E-(1-\eps)E\sum_ip_i\Phi(-d_{1,i})+\eps Eg_w$, 
 \[
 V_a=e^{-\rho_c\tau}C'(a)+(1-\eps)\sum_ip_ie^{-\rho_i\tau}\Phi(-d_{2,i})K_i'(a)+\eps Eg_a ,
 \]
-where $C',K_i'\ge0$, because softplus is positive and $f'\in\{1,1-\kappa\}$. In the 2D code the factor $s_k$ on strike and stock leg gives the same bounds with $E=B$. In 5D, \eqref{eq:E} is a convex combination of $B\in[0,1]$ and $1$.
+where $C',K_i'\ge0$, because softplus is positive and $f'\in\{1,1-\kappa\}$. In 2D and 4D, $E=B\in[0,1]$. In 5D, \eqref{eq:E} is a convex combination of $B\in[0,1]$ and $1$.
 \end{proof}
 
-The hypotheses are checked by the constructor or hold by parametrization, for all weights. No derivative is clamped and no penalty is needed. The theorem concerns real arithmetic inside the training box. Section~\ref{sec:neg} discusses the exterior.
+The hypotheses are checked by the constructor or hold by parametrization, for all weights. No derivative is clamped and no penalty is needed. The theorem concerns real arithmetic.
 
 \begin{corollary}[An additional restriction]\label{cor:sub}
 Under the same hypotheses $V(w',a')-V(w',a)-V(w,a')+V(w,a)\le0$ for all $w\le w'$ and $a\le a'$. In particular $V_{wa}\le0$ where it exists.
@@ -163,7 +166,7 @@ F(w,a)=w+\frac{(1-a)e^{-w}}4+\frac a2 .
 \end{equation}
 Then $F_w=1-(1-a)e^{-w}/4\in[\frac34,1]$, $F_{ww}=(1-a)e^{-w}/4\ge0$ and $F_a=\frac12-e^{-w}/4\ge\frac14$, but $F_{wa}=e^{-w}/4>0$. Its rectangle difference over $[0,1]^2$ is $(1-e^{-1})/4$. A function within $\delta$ of $F$ at the four corners has a rectangle difference of at least $(1-e^{-1})/4-4\delta$, so by Corollary~\ref{cor:sub} no function \eqref{eq:net} is closer to $F$ than $(1-e^{-1})/16$. The class is therefore \emph{not} dense in the functions that satisfy the three inequalities of Theorem~\ref{thm:shape}.
 
-The restriction comes from the monotone strikes. At $\tau=0$ let $u=V-s_kw$ be convex and nonincreasing in $w$ with slopes in $[-s_k,0]$, and let $c(a)=\lim_{w\to\infty}u$. Then $u=c(a)+s_k\int(K-w)^+\nu_a(dK)$ for a probability measure $\nu_a$ with $\nu_a((w,\infty))=-u_w(w+,a)/s_k$ \cite{breeden}. The quantiles of $\nu_a$ are nondecreasing in $a$ exactly when $u_w$ is nonincreasing in $a$, that is, when $V$ is submodular. Within that class the approximation is uniform.
+The restriction comes from the monotone strikes. At $\tau=0$ with $s_k>0$, let $u=V-s_kw$ be convex and nonincreasing in $w$ with slopes in $[-s_k,0]$ and finite limit $c(a)=\lim_{w\to\infty}u(w,a)$. Then $u=c(a)+s_k\int(K-w)^+\nu_a(dK)$ for a probability measure $\nu_a$ with $\nu_a((w,\infty))=-u_w(w+,a)/s_k$ \cite{breeden}. The quantiles of $\nu_a$ are nondecreasing in $a$ exactly when $u_w$ is nonincreasing in $a$, that is, when $V$ is submodular. Within that class the approximation is uniform.
 
 \begin{proposition}[Uniform quantile convergence]\label{prop:quantile}
 Fix $\tau$, $z$, $\rho$, $\sigma$ and $E$. For $u\in[0,1]$ and $a\in[0,a_{\max}]$ let the strike quantile $q_u(a)\in[0,\bar K]$ be nondecreasing in $u$ and in $a$ and continuous in $a$, with $q_u(0)=0$. Then, uniformly in $w\ge0$ and $a$,
@@ -180,7 +183,7 @@ This is a statement about values at fixed factors with a common $\rho$ and $\sig
 
 \subsection{Is the contract submodular?}\label{sec:kill}
 
-The maturity payoff is submodular. So is propagation between anniversaries: if $U(\cdot,a')-U(\cdot,a)$ is nonincreasing, so is its expectation after multiplying $w$ by a nonnegative factor that does not depend on $(w,a)$. A violation can thus arise only from the maximum in \eqref{eq:jump}, and maxima do not preserve submodularity in general. We have no proof either way and test it numerically in 2D.
+The maturity payoff is submodular, and propagation between anniversaries preserves this by the argument of Proposition~\ref{prop:exact}. A violation can thus arise only from the maximum in \eqref{eq:jump}, and maxima do not preserve submodularity in general. We have no proof either way and test it numerically in 2D.
 
 \begin{table}[t]\centering\footnotesize\setlength{\tabcolsep}{4pt}
 \caption{Submodularity test on 2D finite-difference solutions over all periods and grid cells. The cell density is the rectangle difference divided by the cell area. The hotspot, in period $k$, is the cell with the largest positive rectangle. ``Control'' is the largest positive rectangle (over all $\tau$) when the anniversary step avoids interpolation in $a$.}\label{tab:kill}
@@ -198,7 +201,7 @@ The maturity payoff is submodular. So is propagation between anniversaries: if $
 
 Two checks support this reading. First, we repeated all three solutions with withdrawals restricted to those that leave the base on a grid node, and with linear interpolation for $\gamma=w$, which is exact at depletion. The largest positive rectangle in any period then falls below \V{ctl.max}~bps, and the inception price moves by less than \V{ctl.shift}~bps. Second, the continuation at the ninth anniversary is a closed-form Black--Scholes price, so \eqref{eq:jump} can be evaluated there without a grid. At that anniversary and at the corners of the \V{cf.cells} period-9 hotspot cells of Table~\ref{tab:kill}, no rectangle exceeds \V{cf.max}~bps. The test therefore gives no evidence that the \emph{contract} violates submodularity in 2D. It is not a proof that the contract satisfies it, and we have made no comparable test in 4D or 5D.
 
-\paragraph{Effect on the network} Against the \V{kill.finest} solution the promoted 2D network (seed 2026) has an inception error of \V{net.t0}~bps. On a $51\times31$ surface at $t=0$ its absolute error has median \V{net.median}, mean \V{net.mean} and maximum \V{net.max}~bps, the last at $(w,a)=\V{net.maxat}$. At the six cells where the reference solver has its largest positive $V_{wa}$ or rectangle the error is \V{net.hotmin}--\V{net.hotmax}~bps, and over the largest cell of each period it is at most \V{net.permax}~bps. The largest errors are thus not located where the constraint conflicts with the reference.
+\paragraph{Effect on the network} Against the \V{kill.finest} solution the promoted 2D network (seed 2026) has an inception error of \V{net.t0}~bps. On a $51\times31$ surface at $t=0$ its absolute error has median \V{net.median}, mean \V{net.mean} and maximum \V{net.max}~bps, the last at $(w,a)=\V{net.maxat}$. At the six cells where the reference solver has its largest positive $V_{wa}$ or rectangle the error is \V{net.hotmin}--\V{net.hotmax}~bps, and over the largest cell of each period it is at most \V{net.permax}~bps. The largest errors are thus not located where the constraint conflicts with the reference (Section~\ref{sec:bench} explains where they are).
 
 %======================================================================
 \section{\emph{A posteriori} primal--dual brackets}\label{sec:dual}
@@ -215,11 +218,11 @@ where $I_k$ marks an active contract, $D_{<k}$ is the past discount and survival
 \begin{gather*}
 m_1=X_j-1,\qquad m_2=m_1^2-(e^{vh}-1),\qquad \eta_i=\varsigma_i\,\Delta B_i,\qquad J_i=m_1\eta_i-\rho_{Si}\varsigma_i\sqrt v\,h,
 \end{gather*}
-for the factors $i\in\{v,r,\mu\}$, with diffusion scales $\varsigma_v=\xi\sqrt v$, $\varsigma_\mu=\sigma_\mu\sqrt\mu$ and $\varsigma_r=\sigma_r\sqrt{(1-e^{-2\kappa_rh})/(2\kappa_rh)}$, and $\rho_{S\mu}=0$. With network derivatives at the left endpoint and local discount $D_j$, the penalty adds
+for the factors $i\in\{v,r,\mu\}$, with diffusion scales $\varsigma_v=\xi\sqrt v$, $\varsigma_\mu=\sigma_\mu\sqrt\mu$ and $\varsigma_r=\sigma_r\sqrt{(1-e^{-2\kappa_rh})/(2\kappa_rh)}$, and $\rho_{S\mu}=0$. With network derivatives $\widehat V_w,\widehat V_{ww},\widehat V_i$ at the left endpoint, cross-derivatives $\widehat V_{wi}$ approximated by finite differences of $\widehat V_i$ along the wealth grid, and local discount $D_j$, the penalty adds
 \begin{equation}\label{eq:pen}
 \Delta M_j=D_jD\Bigl(\widehat V_wFm_1+\tfrac12\widehat V_{ww}F^2m_2+\sum_i\widehat V_i\eta_i+F\sum_i\widehat V_{wi}J_i\Bigr)+D_j\tfrac p2we^{-\alpha h}m_1 .
 \end{equation}
-On the last step before maturity the payoff depends on equity alone. With $K=f(a)$, $u=\sqrt{vh}$ and $d_{1,2}=\log(F/K)/u\pm u/2$, the first bracket of \eqref{eq:pen} is replaced by the exact hedge $\max(FX_j,K)-\{F\Phi(d_1)+K\Phi(-d_2)\}$. The upper estimate $\widehat U$ averages, over outer paths, the pathwise maximum of payoff minus penalty, computed backward on a $(w,a)$ grid with cubic interpolation in $w$, linear interpolation in $a$ and finitely many withdrawals.
+On the last step before maturity the payoff depends on equity alone. With $K=f(a)$, $u=\sqrt{vh}$ and $d_{1,2}=\log(F/K)/u\pm u/2$, the first bracket of \eqref{eq:pen} is replaced by the exact hedge $\max(FX_j,K)-\{F\Phi(d_1)+K\Phi(-d_2)\}$, with the limit $\max(F,K)$ when $F$, $K$ or $vh$ vanishes. The upper estimate $\widehat U$ averages, over outer paths, the pathwise maximum of payoff minus penalty, computed backward on a $(w,a)$ grid with cubic interpolation in $w$, linear interpolation in $a$ and finitely many withdrawals.
 
 \begin{proposition}[Centering and weak duality]\label{prop:dual}
 If the coefficients in \eqref{eq:pen} are predictable and the products are integrable, every increment has conditional mean zero for every $h$, however inaccurate the network. If the pathwise maximum is exact and integrable, its expectation $U_h$ satisfies $U_h\ge V_h^*$.
@@ -234,77 +237,173 @@ The normal moment generating function gives $\E_jX_j=1$ and $\E_jX_j^2=e^{vh}$, 
 \end{equation}
 The sign of $b_{\rm grid}$ is not controlled by shape-preserving interpolation: from the nodal values $0,1,4$ of $x^2$ the monotone cubic interpolant gives $35/16<9/4$ at $x=\frac32$. Hence $\widehat U$ can lie below $U_h$, and even below $V_h^*$. The CI95 limits below are $\widehat L-1.96\,\SE_L$ and $\widehat U+1.96\,\SE_U$. They describe Monte Carlo error only. The time-stepping error $V_h^*-V^*$ cancels in \eqref{eq:gap} but not in the location of the bracket.
 
-\begin{table}[t]\centering\footnotesize\setlength{\tabcolsep}{5pt}
-\caption{Discretization shift of the upper estimate and estimated gaps, in bps with standard errors in parentheses. The first three columns change one setting at a time (paired paths, except for substeps) and were run with the earlier \texttt{rwf\_mlp} checkpoints. The study gap uses \V{set.studylb} fresh lower paths and \V{set.studyub} outer paths. The last two use \V{set.paths} and \V{set.outer}.}\label{tab:bias}
-\Tab{bias}
+\begin{table}[t]\centering\footnotesize\setlength{\tabcolsep}{9pt}
+\caption{Refinement of the upper estimate, computed directly with the promoted shape nets (seed 2026). Every row changes one setting. Differences are paired over 32 antithetic pairs of outer paths, over 16 pairs in the row marked $^\ast$, and unpaired for the substeps. The refined bracket uses \V{set.studylb} fresh lower paths and \V{set.studyub} outer paths. The last row is the measured change to the next finer grid.}\label{tab:refine}
+\Tab{refine}
 \end{table}
 
-Table~\ref{tab:bias} shows the size of these terms. Refining the state grid changes $\widehat U$ by \V{bias.2d.grid} to \V{bias.5d.grid}~bps, and doubling the number of withdrawals changes it by \V{bias.4d.act} to \V{bias.2d.act}~bps. The effect of halving the time step is not resolved. The grid shift is as large as the estimated gaps of the new models. Those gaps are also within about one standard error of zero in 2D, 4D and 5D. We therefore read them as consistency checks and not as error bounds. The shifts were not recomputed for the new checkpoints.
+\begin{figure}[t]\centering
+\includegraphics[width=\textwidth]{shape_paper_refinement_ablation.pdf}
+\caption{(a) Paired change of $\widehat U$ along the grid ladder with 95\% sampling limits. Hollow markers use residual interpolation. (b), (c) Basis sweep in 4D over the number of strikes (circles, ten base segments) and of base segments (squares, eight strikes). Bars in (c) are one standard error on common outer paths.}\label{fig:refine}
+\end{figure}
+
+\paragraph{Refinement study} Table~\ref{tab:refine} and Figure~\ref{fig:refine}(a) measure these terms for the shape nets themselves. From $51\times21$ to $161\times81$ nodes $\widehat U$ moves by \V{ref.2d.total}, \V{ref.4d.total} and \V{ref.5d.total}~bps in 2D, 4D and 5D, as much as the gap we want to measure. The error is mostly made in the decision step. If one interpolates the difference between the continuation and a smooth reference, the mean of $\max\{we^{x},f(a)\}$ over a normal $x$ with $\E e^x=1$ and variance $0.04$, and adds the reference back exactly, the coarsest grid alone recovers \V{ref.2d.res}, \V{ref.4d.res} and \V{ref.5d.res}~bps. At $101\times51$ the same change is worth only \V{ref.2d.resfine}, \V{ref.4d.resfine} and \V{ref.5d.resfine}~bps, so the two interpolations agree where the grid is fine. Doubling the number of withdrawals still raises $\widehat U$ by \V{ref.5d.actfine} to \V{ref.2d.actfine}~bps at $101\times51$.
+
+For the refined bracket we accepted $101\times51$ only if the paired change to $161\times81$ plus $1.96$ standard errors was below half a basis point. This held in 5D. In 2D and 4D we moved to $161\times81$. One further refinement then changes $\widehat U$ by \V{ref.2d.finest}$\,\pm\,$\V{ref.2d.finestse}, \V{ref.4d.finest}$\,\pm\,$\V{ref.4d.finestse} and \V{ref.5d.finest}$\,\pm\,$\V{ref.5d.finestse}~bps. The measured grid shift beyond the grid in use, at most \V{ref.2d.next}, \V{ref.4d.next} and \V{ref.5d.next}~bps at two standard errors, is thus well below the estimated gaps in 4D and 5D. The largest run reserved \V{ref.vram}~GiB of the 8~GiB on the GPU.
+
+\paragraph{Refined brackets} The estimated gaps are \V{ref.2d.gap}$\,\pm\,$\V{ref.2d.gapse}, \V{ref.4d.gap}$\,\pm\,$\V{ref.4d.gapse} and \V{ref.5d.gap}$\,\pm\,$\V{ref.5d.gapse}~bps, that is \V{ref.2d.gapz}, \V{ref.4d.gapz} and \V{ref.5d.gapz} standard errors. The 2D gap is not distinguishable from zero, the 5D gap clearly is. It contains both the loss of the network policy and the slack of the penalty, which we cannot separate. In 2D $\widehat U$ exceeds the finest FD price by \V{ref.2d.ubfd}~bps. The effect of halving the time step, \V{ref.2d.sub}$\,\pm\,$\V{ref.2d.subse}, \V{ref.4d.sub}$\,\pm\,$\V{ref.4d.subse} and \V{ref.5d.sub}$\,\pm\,$\V{ref.5d.subse}~bps, is not resolved: it is below two unpaired standard errors everywhere. It is positive in all three dimensions, so a time-stepping shift of a few basis points cannot be excluded. The brackets remain sampling-based estimates and not error bounds.
 
 %======================================================================
 \section{Empirical benchmark}\label{sec:bench}
 
-\paragraph{Protocol} We compare four solvers for the same contract: the first-order baseline (Adam, one seed), a \texttt{rwf\_mlp} network with factorized weights \cite{rwf} trained by the same LM method with a mild shape penalty, a pilot with stronger soft penalties, and the shape net \eqref{eq:net}. The two main methods use seeds 2026, 2027 and 2028. Policies of the LM methods are valued on \V{set.paths} fresh paths with \V{set.sub} steps per year. Training times are stored wall-clock times. The stored records show GPU runs for Adam, the pilot and the shape net, and do not state the device of the \texttt{rwf\_mlp} training. The runs of the main methods use common simulation seeds, so differences between them are less noisy than the individual standard errors suggest. The network sizes, collocation counts and step budgets also changed together with the architecture (Table~\ref{tab:arch}), so the comparison is between complete configurations and not an ablation.
+\paragraph{Protocol} We compare four solvers for the same contract: a first-order baseline (Adam, one seed), a \texttt{rwf\_mlp} network with factorized weights \cite{rwf} trained by the same LM method with a mild shape penalty, a pilot with stronger soft penalties, and the shape net \eqref{eq:net}. Policies of the LM methods are valued on \V{set.paths} fresh paths with \V{set.sub} steps per year. The archived \texttt{rwf\_mlp} and pilot runs and the shape nets of seeds 2026--2028 are earlier runs. The archived \texttt{rwf\_mlp} configuration was trained again for seed 2026 in every dimension. These reruns, the ablation, the shape nets of seeds 2029 and 2030 and all models of the two further regimes were trained in double precision on one recorded machine: an Intel Core i7-9700K at 3.60\,GHz with \V{hw.threads} CPU threads and an NVIDIA GeForce RTX~2080. All times are wall-clock times. Those of Adam and the pilot are archived GPU times and only indicative.
 
-\begin{table}[t]\centering\footnotesize\setlength{\tabcolsep}{3.1pt}
-\caption{Before and after, primary seed 2026. The seed deviation uses three seeds. PDE RMS is the held-out interior residual, as mean and maximum over the ten periods. OOS is the simulated value of the own policy, and the CV factor is the variance reduction by control variates. Failing slices are out of 118.
-$^\dagger$\,Audited with \V{set.pilotpts} instead of \V{set.points} points per slice. $^\ddagger$\,Earlier estimators without control variates, so not directly comparable.}\label{tab:main}
+\begin{table}[t]\centering\footnotesize\setlength{\tabcolsep}{2.7pt}
+\caption{Before and after, primary seed 2026. The seed deviation uses seeds 2026--2028. PDE RMS is the held-out interior residual, as mean and maximum over the ten periods. OOS is the simulated value of the own policy, and the CV factor is the variance reduction by control variates. Failing slices are out of 118. Gaps in this table use \V{set.paths} lower and \V{set.outer} outer paths on the $51\times21$ grid.
+$^\dagger$\,Audited with \V{set.pilotpts} instead of \V{set.points} points per slice. $^\ddagger$\,Earlier estimators without control variates, not directly comparable. $^\S$\,64 outer paths on the $101\times51$ grid.}\label{tab:main}
 \Tab{main}
 \end{table}
 
-\begin{table}[t]\centering\small\setlength{\tabcolsep}{6pt}
-\caption{2D errors against the \V{fd.std} finite-difference solution, in bps: absolute error at inception, and absolute error on a $51\times31$ grid over $[0,3]\times[0,1]$ at $t=0$.}\label{tab:fd}
+\begin{table}[t]\centering\footnotesize\setlength{\tabcolsep}{3.6pt}
+\caption{Controlled 4D ablation, seed 2026, one machine and one collocation and step budget. Shape arms are labelled (strikes, base segments). Solve is Cholesky (C) or Woodbury (W) for $k<M$ / $k=M$. $\widehat U_{64}$ uses 64 common outer paths on the $101\times51$ grid. The penalty adds rows.}\label{tab:abl}
+\Tab{ablation}
+\end{table}
+
+\paragraph{Controlled 4D ablation} The configurations of Table~\ref{tab:main} differ in several ways at once. Table~\ref{tab:abl} separates them. The first arm removes the penalty and matches the shape net in parameters per interior period $k<M$ (\V{abl.pk.rwf} against \V{abl.pk.shape}; the last period is smaller for the shape net because $C=0$ and $K_i=f(a)$ are fixed), in rows (\V{abl.rows}) and in the Cholesky solve. The shape net then has a \V{abl.pde} times smaller PDE residual, no failing slice against 118, and a simulated policy value that is \V{abl.oos}~bps higher. The last difference has an unpaired standard error of \V{abl.oosse}~bps and is not significant by itself. The price is time: \V{abl.tshape}~s against \V{abl.trwf}~s, a factor of \V{abl.time}. A slightly larger network and the penalty change the residual of \texttt{rwf\_mlp} little and leave every slice failing. For this seed the lower residual and the correct shape thus come from the representation, not from the budget or from dropping the penalty.
+
+In the basis sweep (Figure~\ref{fig:refine}(b),(c)) four strikes are too few: the residual is \V{abl.s4} times that of the default, and $\widehat U_{64}$ is \V{abl.s4ub}~bps higher. The other four arms have residuals between \V{abl.pdelo} and \V{abl.pdehi} and upper estimates within \V{abl.ubspread}~bps, about half a standard error, at training times of \V{abl.tlo} to \V{abl.thi}~s. Twelve strikes still lower the anniversary misfit, from \V{abl.term} to \V{abl.term12}. All shape arms pass the verification with zero shape violations (guaranteed by Theorem~\ref{thm:shape} for any basis size) and with every slice residual below $5\times10^{-3}$.
+
+\begin{table}[t]\centering\footnotesize\setlength{\tabcolsep}{6pt}
+\caption{2D errors against the \V{fd.std} finite-difference solution, in bps: absolute error at inception, and absolute error on a $51\times31$ grid over $[0,3]\times[0,1]$ at $t=0$. The location is given for the current shape nets. ``Before unification'' refers to an earlier 2D code (see text).}\label{tab:fd}
 \Tab{fd}
 \end{table}
 
-\paragraph{Accuracy in 2D} The FD reference price is \V{fd.price}. Its \V{fd.std} grid differs from the \V{kill.finest} grid by \V{fd.err}~bps at inception and at most \V{fd.surfmax}~bps on the surface, with an observed order of \V{fd.order}. The shape net is within \V{new.fdmax}~bps at inception for every seed, against \V{old.fdmax}~bps for the worst \texttt{rwf\_mlp} seed (Table~\ref{tab:fd}). The median surface error falls from \V{old.medlo}--\V{old.medhi} to \V{new.medlo}--\V{new.medhi}~bps. The maximum does not improve uniformly: for seed 2027 it is \V{new.max.2027}~bps, above the \V{old.max.2027}~bps of the earlier network. The 2D interior residual of \V{new.2d.pde} in Table~\ref{tab:main} follows from the representation and says nothing about the quality of the fit. The surface errors do.
+\paragraph{Accuracy in 2D} This case isolates the impulse fit and backward error propagation. The interior residual of \V{new.2d.pde} in Table~\ref{tab:main} follows from the representation and says nothing about the quality of the fit. The surface errors do. The FD reference price is \V{fd.price}. Its \V{fd.std} grid differs from the \V{kill.finest} grid by \V{fd.err}~bps at inception and at most \V{fd.surfmax}~bps on the surface, with an observed order of \V{fd.order}. The shape net is within \V{new.fdmax}~bps at inception for all five seeds, against \V{old.fdmax}~bps for the worst \texttt{rwf\_mlp} seed (Table~\ref{tab:fd}). The median surface error falls from \V{old.medlo}--\V{old.medhi} to \V{new.medlo}--\V{new.medhi}~bps.
 
-\paragraph{Shape audit} The audit evaluates $V_w$, $V_{ww}$ and $V_a$ by reverse-mode differentiation, not by the forward operators used in training, at \V{set.points} points in each of 100 slices (ten periods, five times, two regions), and one-sided secants at 18 anniversary slices. A slice fails if any value is below $-10^{-3}$. The largest slice residual must not exceed $5\times10^{-3}$. We organize it around the model-risk guidance SR~26-2 \cite{sr262}, but the slices and thresholds are ours. All nine shape nets pass with no failing slice, against \V{aud.oldmin} to \V{aud.oldmax} failing slices of 118 for the nine \texttt{rwf\_mlp} models (Table~\ref{tab:seeds}). The most negative audited value is \V{aud.worst}, round-off in a secant, compared with $V_{ww}=\V{aud.oldgamma}$ before. This outcome is expected from Theorem~\ref{thm:shape}. The audit verifies the implementation, not a learned property. It tests neither $V_w\le1$ nor $V_{wa}\le0$.
+\paragraph{The largest 2D error} For all five seeds the largest surface error is negative and lies at the same node, $(w,a)=\V{peak.at}$, with mean \V{peak.mean} and standard deviation \V{peak.sd}~bps. It is an anniversary misfit of period 1. Propagating only the misfit at $t=1$ back to $t=0$ reproduces at least \V{peak.share}\% of it for every seed. The point lies on a kink of the target at $a=2G$: up to there the best action withdraws $G$, beyond it an excess withdrawal of $a-G$ is better, which leaves exactly one free withdrawal. Resolving this in $w$ takes more strikes than the fit places there. At $a=2G$ all but one of the eight strikes lie below $w=\V{peak.klo}$, and the last lies at \V{peak.khilo}--\V{peak.khihi}, where the misfit peaks.
 
-\begin{table}[t]\centering\footnotesize\setlength{\tabcolsep}{2.9pt}
-\caption{Results by seed. ``In'' states whether the price lies inside the CI95 limits of the \emph{primary} seed of the same method. ``Fail'' counts failing audit slices out of 118. OOS, CV and RMS are as in Table~\ref{tab:main}, for the shape net.}\label{tab:seeds}
+An earlier version of the 2D code scaled the strikes by $s_k$ and applied $1-\eps$ to $C$ as well. The function class is the same up to $O(\eps)$, but initialization and training path differ. Moving to \eqref{eq:net} changed the largest surface error for seeds 2026, 2027 and 2028 from \V{pre.max.2026}, \V{pre.max.2027} and \V{pre.max.2028} to \V{new.max.2026}, \V{new.max.2027} and \V{new.max.2028}~bps, lower for two seeds and slightly higher for the third. The earlier outlier of \V{prepeak}~bps on seed 2027, at $(w,a)=\V{prepeak.at}$, had a different origin. At the third anniversary the cash term $C$ was too large by about \V{prepeak.cashlo}~bps at $a=0.4$, independently of $w$. This error was carried back through two withdrawals of $G$, while the misfit of period 1 contributes only \V{prepeak.own}~bps. It illustrates how one poorly fitted anniversary propagates without being amplified.
+
+\paragraph{Shape verification} The verification evaluates $V_w$, $V_{ww}$ and $V_a$ by reverse-mode differentiation, not by the forward operators used in training, at \V{set.points} points in each of 100 slices (ten periods, five times, two regions), and one-sided secants at 18 anniversary slices. A slice fails if any value is below $-10^{-3}$. The largest slice residual must not exceed $5\times10^{-3}$. Slices and thresholds are our own diagnostic for shape and no-arbitrage violations. All \V{s5.pass} shape nets pass with no failing slice (Table~\ref{tab:seeds}), against \V{aud.oldmin} to \V{aud.oldmax} failing slices of 118 for the nine archived \texttt{rwf\_mlp} models. The most negative value found is \V{aud.worst}, round-off in a secant, compared with $V_{ww}=\V{aud.oldgamma}$ before. This outcome is expected from Theorem~\ref{thm:shape}. It verifies the implementation, not a learned property, and it tests neither $V_w\le1$ nor $V_{wa}\le0$.
+
+\begin{table}[t]\centering\footnotesize\setlength{\tabcolsep}{4.2pt}
+\caption{Shape net by seed. ``In'' states whether the price lies inside the CI95 limits of the primary seed 2026, for the standard bracket of Table~\ref{tab:main} and the refined bracket of Table~\ref{tab:refine}. ``Fail'' counts failing slices out of 118. Price $-$ OOS is in bps.}\label{tab:seeds}
 \Tab{seeds}
 \end{table}
 
 \begin{figure}[t]\centering
 \includegraphics[width=\textwidth]{shape_paper_brackets.pdf}
-\caption{Prices of the three seeds and the sampling-based bracket of the primary seed. The shaded bar joins $\widehat L$ and $\widehat U$, and the line shows the CI95 limits, which cover Monte Carlo error only. FD is the \V{kill.finest} solution.}\label{fig:brackets}
+\caption{Prices of the five shape-net seeds with the refined bracket of seed 2026, and of the three archived \texttt{rwf\_mlp} seeds with their standard bracket. The shaded bar joins $\widehat L$ and $\widehat U$, and the line shows the CI95 limits, which cover Monte Carlo error only. Markers are offset vertically for legibility. FD is the \V{kill.finest} solution.}\label{fig:brackets}
 \end{figure}
 
-\paragraph{Seed dispersion and brackets} The standard deviation over seeds falls by factors of \V{sdratio.2d}, \V{sdratio.4d} and \V{sdratio.5d}. With three seeds these ratios are imprecise, but the direction is the same in all dimensions. Now \V{inc.new} of 9 prices lie within the CI95 limits of the primary seed, against \V{inc.old} of 9 before (Figure~\ref{fig:brackets}), although the intervals are narrower. The estimated gaps are \V{new.2d.gap}, \V{new.4d.gap} and \V{new.5d.gap}~bps, down from \V{old.2d.gap}, \V{old.4d.gap} and \V{old.5d.gap}. Part of the change is a lower $\widehat U$ (\V{dub.2d}, \V{dub.4d} and \V{dub.5d}~bps) and part a higher $\widehat L$ (\V{dlb.2d}, \V{dlb.4d} and \V{dlb.5d}~bps). In 2D, $\widehat U$ exceeds the finest FD price by \V{ub.fd}~bps. The variance reduction factors, near 32 in 2D and 13 in 4D and 5D, come from the controls and are nearly unchanged. In 5D the network price exceeds the simulated value of its own policy by \V{new.5d.2027.off} and \V{new.5d.2028.off}~bps for seeds 2027 and 2028, more than two standard errors, so an upward bias of the 5D surface cannot be excluded.
+\paragraph{Five seeds} The standard deviation over five seeds is \V{s5.2d.sd}, \V{s5.4d.sd} and \V{s5.5d.sd}~bps in 2D, 4D and 5D. On the three seeds available for both methods it is \V{sdratio.2d}, \V{sdratio.4d} and \V{sdratio.5d} times smaller than for \texttt{rwf\_mlp}, ratios that are imprecise with so few seeds. All \V{s5.std} prices lie inside the standard CI95 limits of the primary seed, against \V{inc.old} of 9 before, and \V{s5.ref} of \V{s5.pass} inside the narrower refined limits (Figure~\ref{fig:brackets}). The exception is seed 2030 in 4D, \V{s5.miss}~bps below the lower limit. In 4D the price is below the simulated value of its own policy for four of five seeds, with an average difference of \V{s5.4d.offmean}~bps over all five, which suggests a small downward bias of the 4D surface. In 5D the difference averages \V{s5.5d.offmean}~bps with range \V{s5.5d.offlo} to \V{s5.5d.offhi}. Seeds 2027 and 2028 give \V{s5.5d.2027.off} and \V{s5.5d.2028.off}~bps, more than two standard errors, while the added seeds 2029 and 2030 give \V{s5.5d.2029.off} and \V{s5.5d.2030.off}~bps. An upward bias of individual 5D surfaces therefore cannot be excluded.
 
-\paragraph{Runtime} For seed 2026 the shape net trained in \V{new.2d.time}, \V{new.4d.time} and \V{new.5d.time}~s in 2D, 4D and 5D, against \V{old.2d.time}, \V{old.4d.time} and \V{old.5d.time}~s for \texttt{rwf\_mlp} and \V{adam.2d.time}, \V{adam.4d.time} and \V{adam.5d.time}~s for Adam. It is about twice as fast as the earlier LM solver in 2D, equal in 4D and twice as slow in 5D, where per-atom option formulas, more parameters and a larger step budget dominate. It is not faster than Adam in any dimension.
+\begin{table}[t]\centering\footnotesize\setlength{\tabcolsep}{3.8pt}
+\caption{Two further 4D regimes. A has high variance and a steep skew, B a high fee and penalty and a low rate (Table~\ref{tab:params}). ``In'' refers to the CI95 limits of the shape net of seed 2026, with \V{set.outer} outer paths on the $101\times51$ grid. Gains, differences and gaps are in bps. $^\S$\,64 outer paths.}\label{tab:regimes}
+\Tab{regimes}
+\end{table}
+
+\paragraph{Two further 4D regimes} Table~\ref{tab:regimes} repeats the experiment with unchanged settings for two other parameter sets. In both, all three shape nets pass the verification and lie inside the CI95 limits, while \texttt{rwf\_mlp} fails all 118 slices with a \V{reg.A.pde} times larger residual. In regime~A the seed-2026 shape-net policy gains \V{reg.A.gain}~bps over withdrawing $G$ every year, against \V{reg.A.gainrwf}~bps for the \texttt{rwf\_mlp} policy. In regime~B the penalty makes other actions unattractive. The policy withdraws $G$ in \V{reg.B.guar}\% of all decisions and gains \V{reg.B.gain}~bps, which is nothing within the sampling error, so B tests pricing and not control. There the shape prices differ from their policy values by \V{reg.B.off.shape_s2026}, \V{reg.B.off.shape_s2027} and \V{reg.B.off.shape_s2028}~bps, the \texttt{rwf\_mlp} price by \V{reg.B.off.rwf_s2026}~bps.
+
+Three qualifications apply. The estimated gap in B is \V{reg.B.gap}$\,\pm\,$\V{reg.B.gapse}~bps. A negative value is possible because $\widehat U$ and $\widehat L$ come from independent samples, and it is within one standard error of zero. The largest slice residual in B is $\V{reg.B.audit}\times10^{-3}$, only just below the limit. Finally, both regimes inherit the training box and the priors of the default case. Under its stationary law the variance lies below the box limit $v_{\min}=0.005$ for \V{vlow.def}\% of the time in the default case and in B, and \V{vlow.A}\% in A, and the evaluator projects such states onto the box.
+
+\paragraph{Runtime} On the same GPU model the shape net (seed 2026) trained in \V{new.2d.time}, \V{new.4d.time} and \V{new.5d.time}~s in 2D, 4D and 5D, against \V{rerun.2d.time}, \V{rerun.4d.time} and \V{rerun.5d.time}~s for the reruns of the \texttt{rwf\_mlp} configuration, ratios of \V{speed.2d}, \V{speed.4d} and \V{speed.5d}. The parity in 4D reflects the larger row and step budget of that configuration. At equal budget the shape net takes \V{abl.time} times as long (Table~\ref{tab:abl}), because of the per-atom option formulas. It is not faster than Adam in any dimension. The reruns also show the limited reproducibility of the unconstrained network: with identical settings and seed its price moved by \V{rerun.shiftmin} to \V{rerun.shiftmax}~bps from the archived value, for reasons we did not isolate, whereas retraining the 4D shape net reproduced its price.
 
 %======================================================================
-\section{Negative findings, limitations and use of AI tools}\label{sec:neg}
+\section{Negative findings and limitations}\label{sec:neg}
 
-\paragraph{Soft penalties did not work} Before constraining the class we strengthened the hinge penalties on $V_w$, $V_{ww}$ and $V_a$ in the \texttt{rwf\_mlp} network. In all \V{pil.moven} pilot runs the counts of $V_w$ and $V_{ww}$ violations fell, for example from \V{pil.2d_s2026.gamma.old} to \V{pil.2d_s2026.gamma.new} for $V_{ww}$ in 2D, yet \V{pil.min} to \V{pil.max} of 118 slices still failed. For seed 2026 the number of $V_a$ violations rose in 2D and 5D. The price of this partial gain was accuracy. The median 2D surface error grew from \V{old.surf.median} to \V{pilot.surf.median}~bps and the 5D price moved by \V{pil.move5}~bps. In 4D and 5D the pilot price left its own CI95 limits. Within the weights we tried, residual and shape errors were traded against each other and never both removed.
+\paragraph{Soft penalties did not work} Before constraining the class we strengthened the hinge penalties on $V_w$, $V_{ww}$ and $V_a$ in the \texttt{rwf\_mlp} network. In all \V{pil.moven} pilot runs the counts of $V_w$ and $V_{ww}$ violations fell, for example from \V{pil.2d_s2026.gamma.old} to \V{pil.2d_s2026.gamma.new} for $V_{ww}$ in 2D, yet \V{pil.min} to \V{pil.max} of 118 slices still failed. For seed 2026 the number of $V_a$ violations rose in 2D and 5D. The price of this partial gain was accuracy. The median 2D surface error grew from \V{old.med.2026} to \V{pilot.med.2026}~bps and the 5D price moved by \V{pil.move5}~bps. In 4D and 5D the pilot price left its own CI95 limits. Within the weights we tried, residual and shape errors were traded against each other and never both removed.
 
-\paragraph{Scope} The method needs a value that is convex in a single wealth variable, with a dollar-for-dollar base reduction. Contracts whose value is not convex in wealth, such as capped ratchets, some lifetime withdrawal benefits, and general non-convex or multi-asset payoffs, are outside it.
+\paragraph{Scope} The method needs a value that is convex in a single wealth variable, with a dollar-for-dollar base reduction. Contracts whose value is not convex in wealth, such as capped ratchets, and general non-convex or multi-asset payoffs are outside it.
 
 \paragraph{Submodularity} The representation cannot depart from $V_{wa}\le0$, whatever the data. The reference solver shows positive cells whose rectangle defect shrinks on refinement, whose pointwise density at $\tau=0$ grows, and whose location carries only small network errors. The control in Section~\ref{sec:kill} indicates that they are interpolation artifacts. A proof, or a counterexample in the actual contract, is still missing, and for other parameters or for state-dependent factors the assumption could fail without a warning from the loss.
 
-\paragraph{Extrapolation in 5D} For $w>w_{\max}$ the evaluator continues the value linearly with slope $B=s_ke^{-\alpha\tau}$, which ignores mortality, and not with $E(\tau,z)$. In 2D and 4D $E=B$. In 5D the slope drops at $w_{\max}$ by up to \V{tail.jump} percentage points over a grid of the training box (period \V{tail.k}). Theorem~\ref{thm:shape} holds in the box, but convexity across $w_{\max}$ does not hold for the 5D evaluator. The dual grid extends beyond $w_{\max}$ and uses this tail. Replacing $B$ by $E$ there is an obvious correction that we have not tested.
+\paragraph{Extrapolation in 5D} An earlier evaluator continued the 5D value above $w_{\max}$ with the slope $B$, which ignores the death benefit. The slope then dropped at $w_{\max}$ by up to \V{tail.old} percentage points. This is corrected: the slope is now $E(\tau,z)$. On a grid of the box in all ten periods and for all five seeds the evaluator shows no downward slope change at $w_{\max}$ above \V{tail.drop}, and its factor derivatives beyond $w_{\max}$ agree with difference quotients to \V{tail.greek}. The correction restores convexity across $w_{\max}$, which matters for the dual grid on $w\in[0,5]$. It does not explain the 5D offsets of Section~\ref{sec:bench}. In a simulation of \V{tail.n} paths only \V{tail.lo} to \V{tail.hi} of 10{,}000 ever exceed $w_{\max}=4$ under the network policies, and retraining after the correction changed no inception price or policy value by more than \V{tail.moved}~bps.
 
-\paragraph{Brackets and statistics} The brackets rest on finite samples, a simulated time grid and an interpolated maximization, with the shifts of Table~\ref{tab:bias}. Failure of the true price to lie between the limits is possible. Three seeds, one contract and one parameter set support no general statement on robustness. In 4D and 5D there is no independent reference.
+\paragraph{Brackets and statistics} The brackets rest on finite samples, a simulated time grid and an interpolated maximization. Grid refinement now has a small measured effect, but successive differences do not bound the remaining error, and the time-stepping effect is unresolved. Failure of the true price to lie between the limits is possible. The limits belong to one seed, and one of the fifteen prices lies outside the refined ones. Five seeds, one contract design and three 4D parameter sets support no general statement on robustness. In 4D and 5D there is no independent reference.
 
-\paragraph{Use of AI tools} AI assistants were used, under human supervision, to draft mathematical arguments, write and audit code, and prepare this manuscript. The code and the script that generates every reported number, table and figure from the stored results are in the project repository, so that each of them can be traced and rechecked. AI assistance does not replace independent review, which this paper has not had.
+\paragraph{Use of AI tools} AI assistants were used for coding, experiments, and editing; the author verified all mathematical arguments, code, and results and takes full responsibility.
 
-{\footnotesize
-\begin{thebibliography}{99}\setlength{\itemsep}{0pt plus 1pt}
+%======================================================================
+\appendix
+\section{Model specification}\label{app:spec}
+
+\paragraph{Dynamics} Under the pricing measure and between anniversaries, with independent $W^\mu$,
+\begin{align*}
+dw&=(r-\alpha)w\,dt+\sqrt v\,w\,dW^S, & dv&=\kappa_v(\theta_v-v)\,dt+\xi\sqrt v\,dW^v,\\
+dr&=\kappa_r(\theta_r-r)\,dt+\sigma_r\,dW^r, & d\mu&=\kappa_\mu(\theta_\mu(t)-\mu)\,dt+\sigma_\mu\sqrt\mu\,dW^\mu .
+\end{align*}
+The 2D model has constant $r=0.03$ and $\sqrt v=\sigma=0.20$, the 4D model uses the first three equations \cite{heston,hullwhite}, and the 5D model all four, with a square-root intensity \cite{cir}. The Brownian motions $(W^S,W^v,W^r)$ and $(W^S,W^v,W^r,W^\mu)$ have the correlation matrices
+\[
+C_3=\begin{pmatrix}1&\rho_{Sv}&\rho_{Sr}\\ \rho_{Sv}&1&\rho_{vr}\\ \rho_{Sr}&\rho_{vr}&1\end{pmatrix},\qquad
+C_4=\begin{pmatrix}C_3&0\\0&1\end{pmatrix}=\operatorname{diag}(C_3,1).
+\]
+The mean-reversion level is $\theta_\mu(t)=0.008\,e^{0.085\,t}$. The code also allows a deterministic Gompertz hazard $\lambda(t)=0.004\,e^{0.085\,(x_0-60+t)}$ for age $x_0$ in 4D, which is not used here. Simulation uses log-Euler steps for wealth, exact transitions for $r$ and full-truncation Euler steps \cite{lord} for $v$ and $\mu$.
+
+\paragraph{Pricing equations} With $\tau=kd-t$ the residual of \eqref{eq:pde} is $R(V)=V_\tau-\mathcal LV+(r+\lambda)V-\lambda w$, and
+\begin{align*}
+\text{2D:}\quad \mathcal L_2V&=\tfrac12\sigma^2w^2V_{ww}+(r-\alpha)wV_w, &&\lambda=0,\\
+\text{4D:}\quad \mathcal L_4V&=\tfrac12vw^2V_{ww}+\tfrac12\xi^2vV_{vv}+\tfrac12\sigma_r^2V_{rr}+\rho_{Sv}\xi vwV_{wv}+\rho_{Sr}\sigma_r\sqrt v\,wV_{wr}\\
+&\quad+\rho_{vr}\xi\sigma_r\sqrt v\,V_{vr}+(r-\alpha)wV_w+\kappa_v(\theta_v-v)V_v+\kappa_r(\theta_r-r)V_r, &&\lambda=0,\\
+\text{5D:}\quad \mathcal L_5V&=\mathcal L_4V+\tfrac12\sigma_\mu^2\mu V_{\mu\mu}+\kappa_\mu\bigl(\theta_\mu(kd-\tau)-\mu\bigr)V_\mu, &&\lambda=\mu .
+\end{align*}
+
+\begin{table}[t]\centering\footnotesize\setlength{\tabcolsep}{12pt}
+\caption{Contract and market parameters in 4D. The default column also applies to 5D, and its contract rows to 2D.}\label{tab:params}
+\Tab{params}
+\end{table}
+
+\paragraph{Parameters} Table~\ref{tab:params} lists the three parameter sets. The 5D mortality parameters are $\mu_0=0.008$, $\kappa_\mu=0.5$ and $\sigma_\mu=0.02$, and the Feller condition $2\kappa_\mu\theta_\mu(t)>\sigma_\mu^2$ holds from $t=0$, where it reads $\V{mort.lhs}>\V{mort.rhs}$. The contract starts at $w=a=1$. The training box is
+\[
+w\in[0,4],\quad a\in[0,1],\quad v\in[0.005,0.25],\quad r\in[-0.02,0.12],\quad \mu\in[0.001,0.06].
+\]
+
+\section{Interventions and loss}\label{app:loss}
+
+A withdrawal of $\gamma$ pays $f(\gamma)=\gamma-\kappa(\gamma-G)^+$ and moves the state from $(w,a)$ to $((w-\gamma)^+,a-\gamma)$. Full surrender at $t<Md$ pays $w-\kappa(w-\min(G,a))^+$ and ends the contract. At $t=Md$ the holder receives $\max\{w,f(a)\}$. The anniversary target is \eqref{eq:jump} with the network of the following period at $\tau=d$ as $U$.
+
+\begin{table}[t]\centering\footnotesize\setlength{\tabcolsep}{6pt}
+\caption{Loss blocks. Each contributes its weight times the mean square of the residual over its rows.}\label{tab:loss}
+\Tab{loss}
+\end{table}
+
+Table~\ref{tab:loss} lists the loss blocks. The taper $\omega(\tau)=\tau/(\tau+0.03\,d)$ reduces the weight of the equation near the kinks of the anniversary data and applies to both equation blocks. For \eqref{eq:net} the last two blocks vanish identically, since $C(0)=K_i(0)=0$ leaves $V=Ew$. They are kept because all architectures share the loss. No separate boundary residuals are imposed on the faces of the box in $v$, $r$ or $\mu$, where only the interior equation acts.
+
+\section{Priors of the 4D and 5D atoms}\label{app:prior}
+
+Let $\eta_i,\zeta_i,\zeta_c,\chi$ be outputs of the network, which has inputs $(\tau,z)$ scaled to $[-1,1]$. The priors are
+\[
+\bar v=0.04+\frac{v-0.04}{1+\tau+\tau^2/3},\qquad
+\bar r=0.03+\frac{r-0.03}{1+\tau/4+\tau^2/48} .
+\]
+They approximate the time averages of the mean-reverting factors, since $(1-e^{-x})/x\approx(1+x/2+x^2/12)^{-1}$ with $x=\kappa_v\tau=2\tau$ and $x=\kappa_r\tau=\tau/2$. The constants are those of the default case in all regimes. The parameters of \eqref{eq:net} are, with $\mu^+=0$ in 4D,
+\begin{gather*}
+\sigma_i=\sqrt{10^{-4}+(\bar v-10^{-4})^+}\;e^{1.5\tanh\eta_i},\qquad
+\rho_i=\bar r+\mu^++\tfrac12\tanh\zeta_i,\qquad
+\rho_c=\bar r+\mu^++\tfrac12\tanh\zeta_c,\\
+o=\tfrac12\bigl(\mu^++10^{-3}\bigr)\Bigl(\tau+\frac{1-s_k}{\max(\alpha,10^{-8})}\Bigr)e^{3\tanh\chi},\qquad
+E(\tau,z)=B+(1-B)\frac{o}{1+o}\ \text{(5D)},\qquad E=B\ \text{(4D)},
+\end{gather*}
+with $B=s_ke^{-\alpha\tau}$. The softmax logits and the slopes in \eqref{eq:strike} are further outputs of the same network. In the last period $C=0$ and $K_i=f(a)$, so $\zeta_c$ and the slopes are absent.
+
+{\small
+\begin{thebibliography}{99}\setlength{\itemsep}{1pt plus 1pt}
 \bibitem{amos} B.~Amos, L.~Xu and J.~Z.~Kolter. Input convex neural networks. \emph{ICML}, 146--155, 2017.
 \bibitem{breeden} D.~T.~Breeden and R.~H.~Litzenberger. Prices of state-contingent claims implicit in option prices. \emph{Journal of Business}, 51(4):621--651, 1978.
 \bibitem{bss} D.~B.~Brown, J.~E.~Smith and P.~Sun. Information relaxations and duality in stochastic dynamic programs. \emph{Operations Research}, 58(4):785--801, 2010.
 \bibitem{chen} Z.~Chen and P.~A.~Forsyth. A numerical scheme for the impulse control formulation for pricing variable annuities with a guaranteed minimum withdrawal benefit (GMWB). \emph{Numerische Mathematik}, 109(4):535--569, 2008.
+\bibitem{cir} J.~C.~Cox, J.~E.~Ingersoll and S.~A.~Ross. A theory of the term structure of interest rates. \emph{Econometrica}, 53(2):385--407, 1985.
 \bibitem{dai} M.~Dai, Y.~K.~Kwok and J.~Zong. Guaranteed minimum withdrawal benefit in variable annuities. \emph{Mathematical Finance}, 18(4):595--611, 2008.
 \bibitem{dugas} C.~Dugas, Y.~Bengio, F.~B\'elisle, C.~Nadeau and R.~Garcia. Incorporating second-order functional knowledge for better option pricing. \emph{NIPS 13}, 472--478, 2001.
 \bibitem{fritsch} F.~N.~Fritsch and R.~E.~Carlson. Monotone piecewise cubic interpolation. \emph{SIAM Journal on Numerical Analysis}, 17(2):238--246, 1980.
 \bibitem{haughkogan} M.~B.~Haugh and L.~Kogan. Pricing American options: a duality approach. \emph{Operations Research}, 52(2):258--270, 2004.
+\bibitem{heston} S.~L.~Heston. A closed-form solution for options with stochastic volatility with applications to bond and currency options. \emph{Review of Financial Studies}, 6(2):327--343, 1993.
+\bibitem{hullwhite} J.~Hull and A.~White. Pricing interest-rate-derivative securities. \emph{Review of Financial Studies}, 3(4):573--592, 1990.
 \bibitem{forwardlap} R.~Li et al. A computational framework for neural network-based variational Monte Carlo with Forward Laplacian. \emph{Nature Machine Intelligence}, 6:209--219, 2024.
+\bibitem{lord} R.~Lord, R.~Koekkoek and D.~van Dijk. A comparison of biased simulation schemes for stochastic volatility models. \emph{Quantitative Finance}, 10(2):177--194, 2010.
 \bibitem{milevsky} M.~A.~Milevsky and T.~S.~Salisbury. Financial valuation of guaranteed minimum withdrawal benefits. \emph{Insurance: Mathematics and Economics}, 38(1):21--38, 2006.
 \bibitem{raissi} M.~Raissi, P.~Perdikaris and G.~E.~Karniadakis. Physics-informed neural networks. \emph{Journal of Computational Physics}, 378:686--707, 2019.
 \bibitem{rogers} L.~C.~G.~Rogers. Monte Carlo valuation of American options. \emph{Mathematical Finance}, 12(3):271--286, 2002.
-\bibitem{sr262} Board of Governors of the Federal Reserve System. \emph{SR 26-2: Revised Guidance on Model Risk Management}. 17 April 2026.
 \bibitem{rwf} S.~Wang, H.~Wang, J.~H.~Seidman and P.~Perdikaris. Random weight factorization improves the training of continuous neural representations. arXiv:2210.01274, 2022.
 \end{thebibliography}}
 \end{document}
