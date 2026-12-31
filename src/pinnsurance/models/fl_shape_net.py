@@ -53,7 +53,8 @@ class FLShapePeriodNet(FLPeriodNet):
     slopes and distributional curvature. The stock leg of every put is the
     full equity term E w, with no outer s multiplier on the puts, and eps
     does not scale C(a). At a=0 only E w remains.
-    The last period has C=0 and the contractual strike for every atom.
+    The last period has C=0 and contractual positive strikes. In 5D an
+    optional zero-strike put carries the remaining mass 1-S and pays zero.
 
     B = s exp(-alpha t) is the fee baseline. In 2D and 4D E = B. In 5D the
     death benefit recovers part of the fees, so B < E(t,z) < 1 unless B = 1,
@@ -99,7 +100,7 @@ class FLShapePeriodNet(FLPeriodNet):
         bs_r: float = 0.0, bs_sigma: float = 0.0, g_step: float = 0.10,
         kappa: float = 0.10, dt: float = 1.0, head_gain: float = 0.1,
         dtype: torch.dtype = torch.float64, arch: str = "shape_convex",
-        *, n_strikes: int = 8, n_a_gates: int = 10,
+        *, n_strikes: int = 8, n_a_gates: int = 10, death_atom: bool = False,
     ) -> None:
         nn.Module.__init__(self)
         if dim not in (2, 4, 5) or arch != "shape_convex":
@@ -116,6 +117,7 @@ class FLShapePeriodNet(FLPeriodNet):
         self.bs_r, self.bs_sigma = float(bs_r), float(bs_sigma)
         self.g_step, self.kappa = float(g_step), float(kappa)
         self.use_put_baseline = use_put_baseline
+        self.death_atom = bool(death_atom and dim == 5 and use_put_baseline)
         self.n_strikes, self.n_a_gates = n_strikes, n_a_gates
         self.hidden_dim, self.num_layers, self.activation = hidden_dim, num_layers, activation
         self.register_buffer("x_low", lo)
@@ -130,7 +132,7 @@ class FLShapePeriodNet(FLPeriodNet):
         else:
             # Logits, volatility shifts, rate shifts, optional cash rate
             # and slopes, then one mortality adjustment in 5D.
-            size = 3 * n_strikes + int(dim == 5)
+            size = 3 * n_strikes + int(dim == 5) + int(self.death_atom)
             if not use_put_baseline:
                 size += 1 + (n_strikes + 1) * n_a_gates
             self.net = fl.mlp([dim - 1] + [hidden_dim] * num_layers + [size], activation=activation)
@@ -172,7 +174,7 @@ class FLShapePeriodNet(FLPeriodNet):
         """Constructor arguments to store beside state_dict (weights_only safe)."""
         names = ("dim", "slope", "alpha", "hidden_dim", "num_layers", "activation",
                  "use_put_baseline", "bs_r", "bs_sigma", "g_step", "kappa", "dt",
-                 "dtype", "arch", "n_strikes", "n_a_gates")
+                 "dtype", "arch", "n_strikes", "n_a_gates", "death_atom")
         return dict(low=self.x_low.tolist(), high=self.x_high.tolist(),
                     head_gain=float(self.head_gain), **{k: getattr(self, k) for k in names})
 
@@ -272,7 +274,14 @@ class FLShapePeriodNet(FLPeriodNet):
         base = self.tail_slope(t)
         mu = x[:, 5:6]
         equity = self._equity(t, mu, raw)
-        if self.dim == 5:
+        if self.death_atom:
+            # Survival gates the positive strikes. The missing mass has K=0.
+            # Start near the mean-reverting average hazard over the last year.
+            # Do not also discount the strikes by mu: that counts death twice.
+            hazard = (_positive(mu) + .004 * t) / (1 + .25 * t)
+            hazard = hazard * torch.exp(2 * torch.tanh(raw[:, -2:-1]))
+            weights = weights * torch.exp(-t * hazard)
+        elif self.dim == 5:
             r = r + _positive(mu)
         rate = r + .5 * torch.tanh(raw[:, 2 * m:3 * m])
         reserve = 64 * torch.finfo(self.dtype).eps

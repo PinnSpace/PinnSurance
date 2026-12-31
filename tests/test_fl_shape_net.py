@@ -92,6 +92,41 @@ class ShapeTests(unittest.TestCase):
     def setUp(self):
         torch.manual_seed(1234)
 
+    def test_5d_terminal_death_atom(self):
+        b = FLBackwardQVIPINN(5, device="cpu", arch="shape_convex", hidden_dim=12, num_layers=2,
+                              net_kwargs={"death_atom": True})
+        net = b.period_nets[str(b.contract.n_periods)]
+        self.assertFalse(b.period_nets["1"].death_atom)
+        t = torch.tensor([.1, .5, 1.], dtype=torch.float64)
+        w = torch.tensor([0., 1e-10, 1e-7], dtype=t.dtype, requires_grad=True)
+        a = torch.full_like(t, .6)
+        z = (torch.full_like(t, .04), torch.full_like(t, .03), torch.full_like(t, .02))
+        delta, = torch.autograd.grad(net(t, w, a, *z).sum(), w)
+        # At initialization the learned log-hazard adjustment is zero.
+        survival = torch.exp(-t * (.02 + .004 * t) / (1 + .25 * t))
+        self.assertTrue((delta > 0).all())
+        torch.testing.assert_close(delta.flatten(), net.equity_slope(t, *z) * (1 - survival),
+                                   atol=2e-14, rtol=0.)
+        x = torch.tensor([0., .4, 1.], dtype=t.dtype)
+        face = a - net.kappa * (a - net.g_step).relu()
+        torch.testing.assert_close(net(0 * t, x, a, *z).flatten(), torch.maximum(x, face))
+        perturb(b, .15)
+        states = interior(b, 128, 712)
+        states[:, 0].clamp_(min=.01)
+        states[:, 1] = states[:, 2] * .9
+        args = (net, states, b._pde_dims, *b._operator(b.contract.n_periods, states))
+        result = jets(*args)
+        torch.testing.assert_close(result, independent(*args), atol=1e-10, rtol=1e-10)
+        equity = net.equity_slope(states[:, 0], *states[:, 3:].unbind(1))
+        self.assertTrue(((result[:, 2] >= 0) & (result[:, 2] <= equity)).all())
+        self.assertTrue((result[:, [3, -2]] >= 0).all())  # V_a and V_ww
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "atom.pt"
+            b.save(path)
+            copy = FLBackwardQVIPINN.load(path, device="cpu")
+            torch.testing.assert_close(copy.period_nets[str(b.contract.n_periods)](t, w, a, *z),
+                                       net(t, w, a, *z))
+
     def test_2d_exact_propagation(self):
         b = model()
         for k in (1, 2):
